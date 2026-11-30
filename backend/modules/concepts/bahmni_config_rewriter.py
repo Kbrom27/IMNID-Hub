@@ -382,7 +382,11 @@ def rewrite_concept_set_ui(
     out_ui: Dict[str, Any] = {}
 
     for orig_key, cfg in raw_ui.items():
-        t_hint = "c" if (isinstance(cfg, dict) and (cfg.get("multiSelect") or cfg.get("autocomplete"))) else None
+        t_hint = (
+            "c"
+            if (isinstance(cfg, dict) and (cfg.get("multiSelect") or cfg.get("autocomplete") or cfg.get("dropdown")))
+            else None
+        )
         finals, _, found = index.resolve_question(orig_key, t_hint=t_hint)
         if not found:
             out_ui[orig_key] = cfg
