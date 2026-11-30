@@ -55,7 +55,17 @@ const Legacy21ToolsPage = () => {
       .then((data) => {
         if (Array.isArray(data)) {
           const sshEntry = data.find((c) => c.system === 'bahmni_ssh');
-          if (sshEntry) setSavedSshConn(sshEntry);
+          if (sshEntry) {
+            setSavedSshConn(sshEntry);
+            if (sshEntry.has_secret) {
+              setInputs((prev) => ({
+                ...prev,
+                cm16_source_mode: 'ssh',
+                cm16_ssh_deploy: true,
+                cm16_live_ssh_deploy: true,
+              }));
+            }
+          }
         }
       })
       .catch(() => {});
@@ -76,6 +86,7 @@ const Legacy21ToolsPage = () => {
     cm13_output_dir: '/data/exports/legacy-import',
     cm13_strict_set_check: false,
     cm13_add_to_obs_templates: true,
+    cm13_deploy_configs_ssh: true,
     cm13_check_only: false,
     cm13_delay_ms: 200,
     cm13_batch_size: 100,
@@ -98,6 +109,7 @@ const Legacy21ToolsPage = () => {
     cm16_ssh_password: '',
     cm16_ssh_remote_dir: '',
     cm16_ssh_deploy: false,
+    cm16_live_ssh_deploy: false,
   });
 
   const handleInputChange = (field, value) => {
@@ -487,6 +499,7 @@ const Legacy21ToolsPage = () => {
         output_dir: inputs.cm13_output_dir || null,
         strict_set_check: Boolean(inputs.cm13_strict_set_check),
         add_to_obs_templates: Boolean(inputs.cm13_add_to_obs_templates),
+        deploy_configs_ssh: Boolean(inputs.cm13_deploy_configs_ssh),
         check_only: Boolean(inputs.cm13_check_only),
         delay_ms: Number(inputs.cm13_delay_ms) || 200,
         batch_size: Number(inputs.cm13_batch_size) || 100,
@@ -550,7 +563,12 @@ const Legacy21ToolsPage = () => {
         ssh_user: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_user?.trim() || null : null,
         ssh_password: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_password || null : null,
         ssh_remote_dir: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_remote_dir?.trim() || null : null,
-        ssh_deploy: inputs.cm16_source_mode === 'ssh' ? Boolean(inputs.cm16_ssh_deploy) : false,
+        ssh_deploy:
+          inputs.cm16_source_mode === 'ssh'
+            ? Boolean(inputs.cm16_ssh_deploy)
+            : inputs.cm16_source_mode === 'live'
+            ? Boolean(inputs.cm16_live_ssh_deploy && savedSshConn?.has_secret)
+            : false,
       });
     }
   };
@@ -854,7 +872,7 @@ const Legacy21ToolsPage = () => {
                     onChange={(val) => handleInputChange('cm13_output_dir', val)}
                   />
 
-                  <div className="flex flex-col justify-center gap-2.5 pt-4">
+                  <div className="flex flex-col justify-center gap-2.5 pt-2">
                     <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
                       <input
                         type="checkbox"
@@ -866,6 +884,33 @@ const Legacy21ToolsPage = () => {
                         Add imported forms to <strong>All Observation Templates</strong>
                         <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
                           Appends imported top-level form sets after API apply while preserving all existing hospital templates.
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={inputs.cm13_deploy_configs_ssh}
+                        onChange={(e) => handleInputChange('cm13_deploy_configs_ssh', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                      />
+                      <span>
+                        Merge &amp; deploy clinical configs (<strong>app.json</strong> &amp; <strong>formConditions.js</strong>) via SSH
+                        <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {savedSshConn?.has_secret ? (
+                            <>
+                              On Live Apply, backs up originals and deploys to{' '}
+                              <code className="text-[11px]">{savedSshConn.username || 'root'} @ {savedSshConn.base_url}</code>.
+                            </>
+                          ) : (
+                            <>
+                              Configure{' '}
+                              <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">
+                                Bahmni Server (SSH) in Settings &amp; Connections
+                              </Link>{' '}
+                              to auto-deploy on Live Apply (otherwise saved locally).
+                            </>
+                          )}
                         </span>
                       </span>
                     </label>
@@ -948,6 +993,17 @@ const Legacy21ToolsPage = () => {
                     <div className="flex flex-wrap rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
                       <button
                         type="button"
+                        onClick={() => handleInputChange('cm16_source_mode', 'ssh')}
+                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                          inputs.cm16_source_mode === 'ssh'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        SSH (Fetch, Merge &amp; Deploy)
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleInputChange('cm16_source_mode', 'live')}
                         className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
                           inputs.cm16_source_mode === 'live'
@@ -955,7 +1011,7 @@ const Legacy21ToolsPage = () => {
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                         }`}
                       >
-                        Fetch Live via HTTPS (No SSH)
+                        Fetch Live via HTTPS
                       </button>
                       <button
                         type="button"
@@ -966,53 +1022,92 @@ const Legacy21ToolsPage = () => {
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                         }`}
                       >
-                        Upload Existing Files
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleInputChange('cm16_source_mode', 'ssh')}
-                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
-                          inputs.cm16_source_mode === 'ssh'
-                            ? 'bg-teal-600 text-white shadow-2xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                        }`}
-                      >
-                        SSH (Fetch, Merge &amp; Deploy)
+                        Upload Existing Files (Local Only)
                       </button>
                     </div>
                   </div>
 
                   {inputs.cm16_source_mode === 'live' ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-                          Saved Server Connection
-                        </label>
-                        <select
-                          value={inputs.cm16_server_type}
-                          onChange={(e) => handleInputChange('cm16_server_type', e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
-                        >
-                          <option value="bahmni">Bahmni 0.93 (Saved Connection)</option>
-                          <option value="openmrs">OpenMRS Connection</option>
-                        </select>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Automatically reads <code className="text-[11px]">/bahmni_config/openmrs/apps/clinical/app.json</code> &amp;{' '}
-                          <code className="text-[11px]">formConditions.js</code> over HTTPS without SSH.
-                        </p>
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                            Saved Server Connection
+                          </label>
+                          <select
+                            value={inputs.cm16_server_type}
+                            onChange={(e) => handleInputChange('cm16_server_type', e.target.value)}
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
+                          >
+                            <option value="bahmni">Bahmni 0.93 (Saved Connection)</option>
+                            <option value="openmrs">OpenMRS Connection</option>
+                          </select>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Reads <code className="text-[11px]">/bahmni_config/openmrs/apps/clinical/app.json</code> &amp;{' '}
+                            <code className="text-[11px]">formConditions.js</code> live over HTTPS.
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <TextInput
+                            label="Custom Hospital Bahmni URL (Optional Override)"
+                            value={inputs.cm16_base_url}
+                            onChange={(e) => handleInputChange('cm16_base_url', e.target.value)}
+                            placeholder="e.g. https://172.16.75.128 or https://hospital-emr.local/openmrs"
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Leave blank to use the saved Bahmni connection URL, or enter any hospital&apos;s Bahmni IP/URL.
+                          </p>
+                        </div>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <TextInput
-                          label="Custom Hospital Bahmni URL (Optional Override)"
-                          value={inputs.cm16_base_url}
-                          onChange={(e) => handleInputChange('cm16_base_url', e.target.value)}
-                          placeholder="e.g. https://172.16.75.128 or https://hospital-emr.local/openmrs"
-                        />
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Leave blank to use the saved Bahmni connection URL, or enter any hospital&apos;s Bahmni IP/URL.
-                        </p>
-                      </div>
+                      {savedSshConn?.has_secret ? (
+                        <div
+                          className={`p-3 rounded-xl border transition-all ${
+                            inputs.cm16_live_ssh_deploy
+                              ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
+                              : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <span
+                                className={`text-xs font-bold ${
+                                  inputs.cm16_live_ssh_deploy
+                                    ? 'text-amber-800 dark:text-amber-300'
+                                    : 'text-teal-800 dark:text-teal-300'
+                                }`}
+                              >
+                                {inputs.cm16_live_ssh_deploy
+                                  ? '⚠️ Deploy Merged Configs to Server via SSH After HTTPS Merge'
+                                  : '🛡️ Local Merge Only (HTTPS Cannot Write to CentOS Without SSH)'}
+                              </span>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                {inputs.cm16_live_ssh_deploy
+                                  ? `Apache serves /bahmni_config/ read-only over HTTPS. Uses saved SSH (${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}) to back up originals, deploy, and verify HTTP 200.`
+                                  : 'Saves merged files locally only. Enable this toggle to apply them directly to the Bahmni server via SSH.'}
+                              </p>
+                            </div>
+                            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                className="sr-only peer"
+                                checked={inputs.cm16_live_ssh_deploy}
+                                onChange={(e) => handleInputChange('cm16_live_ssh_deploy', e.target.checked)}
+                              />
+                              <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
+                            </label>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+                          <strong>Note:</strong> Apache serves <code className="text-[11px]">/bahmni_config/</code> read-only over HTTPS — HTTPS mode saves merged files locally unless{' '}
+                          <Link to="/settings" className="underline font-bold">
+                            Bahmni Server (SSH) is configured in Settings &amp; Connections
+                          </Link>
+                          .
+                        </div>
+                      )}
                     </div>
                   ) : inputs.cm16_source_mode === 'ssh' ? (
                     <div className="space-y-4">
@@ -1291,7 +1386,9 @@ const Legacy21ToolsPage = () => {
               <Button
                 variant={
                   (inputs.cm13_apply && selectedToolId === 'cm13_legacy_import') ||
-                  (inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_deploy && selectedToolId === 'cm16_legacy_config_merge')
+                  (selectedToolId === 'cm16_legacy_config_merge' &&
+                    ((inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_deploy) ||
+                      (inputs.cm16_source_mode === 'live' && inputs.cm16_live_ssh_deploy && savedSshConn?.has_secret)))
                     ? 'warning'
                     : 'primary'
                 }
@@ -1304,12 +1401,19 @@ const Legacy21ToolsPage = () => {
                   ? 'Operation in Progress...'
                   : selectedToolId === 'cm13_legacy_import'
                   ? inputs.cm13_apply
-                    ? 'Execute Live Bulk Import'
+                    ? inputs.cm13_deploy_configs_ssh && savedSshConn?.has_secret
+                      ? 'Execute Live Import & Deploy Configs'
+                      : 'Execute Live Bulk Import'
                     : 'Run Safe Dry-Run Plan'
                   : selectedToolId === 'cm16_legacy_config_merge' && inputs.cm16_source_mode === 'ssh'
                   ? inputs.cm16_ssh_deploy
                     ? 'Merge & Deploy to CentOS via SSH'
                     : 'Run Safe SSH Fetch & Merge (Dry-Run)'
+                  : selectedToolId === 'cm16_legacy_config_merge' &&
+                    inputs.cm16_source_mode === 'live' &&
+                    inputs.cm16_live_ssh_deploy &&
+                    savedSshConn?.has_secret
+                  ? 'Fetch via HTTPS, Merge & Deploy via SSH'
                   : `Execute ${currentTool.name}`}
               </Button>
             </div>
@@ -1337,7 +1441,8 @@ const Legacy21ToolsPage = () => {
           </div>
         )}
 
-        {selectedToolId === 'cm16_legacy_config_merge' && jobState?.artifacts?.ssh_deployment?.ok && (
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge') &&
+          jobState?.artifacts?.ssh_deployment?.ok && (
           <Card className="border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20">
             <CardHeader>
               <CardTitle className="text-sm text-emerald-800 dark:text-emerald-200 flex items-center gap-2">

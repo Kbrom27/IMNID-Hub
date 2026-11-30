@@ -1067,6 +1067,15 @@ def _resolve_user_output_dir(output_dir: Optional[str], ctx: JobContext) -> Opti
     return path
 
 
+def _append_summary_line(summary_path: Path, line: str) -> None:
+    try:
+        if summary_path.is_file():
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write("\n" + line.strip() + "\n")
+    except Exception:
+        pass
+
+
 # ==============================================================================
 # Worker: OpenMRS 2.1 / Bahmni Bulk Concept Importer (CM-13)
 # ==============================================================================
@@ -1086,6 +1095,7 @@ def run_legacy21_bulk_import_worker(
     delay_ms: int = 200,
     batch_size: int = 100,
     add_to_obs_templates: bool = True,
+    deploy_configs_ssh: bool = True,
 ):
     from backend.modules.concepts import bahmni_concept_importer as bci
 
@@ -1206,12 +1216,126 @@ def run_legacy21_bulk_import_worker(
         ctx.update_progress(progress=10, message="Executing legacy importer logic...")
         exit_code = bci.main(argv)
 
+        config_dir = job_dest_dir / "config"
+        # Optional live SSH clinical config merge & deploy (runs on Live Apply + API mode when enabled)
+        if apply and mode == "api" and deploy_configs_ssh and exit_code != 2 and not ctx.is_canceled():
+            gen_ui = config_dir / "conceptSetUI.json"
+            gen_fc = config_dir / "formConditions.js"
+            if gen_ui.is_file() or gen_fc.is_file():
+                from backend.modules.concepts.bahmni_config_merger import write_merged_configs
+                from backend.modules.concepts.bahmni_ssh_deployer import (
+                    DEFAULT_CLINICAL_DIR,
+                    deploy_configs_via_ssh,
+                    fetch_configs_via_ssh,
+                    parse_ssh_target,
+                )
+
+                saved_ssh = get_server_connection("bahmni_ssh")
+                ssh_host, ssh_port, ssh_remote_dir = parse_ssh_target(
+                    saved_ssh.get("base_url") if saved_ssh else "",
+                    fallback_url=base_url,
+                    default_dir=DEFAULT_CLINICAL_DIR,
+                )
+                ssh_user = (saved_ssh.get("username") if saved_ssh else "") or "root"
+                ssh_password = (saved_ssh.get("secret") if saved_ssh else "") or ""
+
+                if not ssh_host or not ssh_password:
+                    warn_msg = (
+                        "WARNING: Bahmni Server (SSH) credentials are not configured in Settings & Connections — "
+                        "merged clinical configs were saved locally in config/merged/ but NOT deployed to the server. "
+                        "Configure 'Bahmni Server (SSH)' in Settings & Connections or deploy using CM-16."
+                    )
+                    ctx.log(warn_msg)
+                    _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+                else:
+                    try:
+                        ctx.update_progress(
+                            progress=85,
+                            message=f"Fetching & merging clinical configs via SSH on {ssh_host}...",
+                        )
+                        ctx.log(
+                            f"Connecting via SSH to {ssh_user}@{ssh_host}:{ssh_port} ({ssh_remote_dir}) "
+                            "to merge and deploy Bahmni clinical configs..."
+                        )
+                        ex_app_text, ex_fc_text, ssh_warns = fetch_configs_via_ssh(
+                            host=ssh_host,
+                            username=ssh_user,
+                            password=ssh_password,
+                            port=ssh_port,
+                            remote_clinical_dir=ssh_remote_dir,
+                        )
+                        for w_msg in ssh_warns:
+                            ctx.log(f"WARNING (SSH fetch): {w_msg}")
+
+                        new_ui_text = gen_ui.read_text(encoding="utf-8-sig") if gen_ui.is_file() else None
+                        new_fc_text = gen_fc.read_text(encoding="utf-8-sig") if gen_fc.is_file() else None
+
+                        if ex_app_text is not None or ex_fc_text is not None:
+                            m_res = write_merged_configs(
+                                out_dir=str(config_dir),
+                                new_ui_text=new_ui_text,
+                                new_fc_text=new_fc_text,
+                                existing_app_text=ex_app_text,
+                                existing_fc_text=ex_fc_text,
+                                base_url=None,
+                                insecure=True,
+                            )
+                            m_res.source_description = f"Fetched via SSH from {ssh_user}@{ssh_host}:{ssh_remote_dir}"
+                            for w_msg in m_res.warnings:
+                                ctx.log(f"WARNING (config merge): {w_msg}")
+                            ctx.log(m_res.summary_line())
+                            merged_app_p = m_res.merged_app_path
+                            merged_fc_p = m_res.merged_fc_path
+                        else:
+                            cand_app = config_dir / "merged" / "app.json"
+                            cand_fc = config_dir / "merged" / "formConditions.js"
+                            merged_app_p = str(cand_app) if cand_app.is_file() else None
+                            merged_fc_p = (
+                                str(cand_fc)
+                                if cand_fc.is_file()
+                                else (str(gen_fc) if gen_fc.is_file() else None)
+                            )
+
+                        if merged_app_p or merged_fc_p:
+                            ctx.update_progress(
+                                progress=92,
+                                message=f"Deploying merged clinical configs to {ssh_host} via SSH...",
+                            )
+                            dep = deploy_configs_via_ssh(
+                                host=ssh_host,
+                                username=ssh_user,
+                                password=ssh_password,
+                                merged_app_path=merged_app_p,
+                                merged_fc_path=merged_fc_p,
+                                port=ssh_port,
+                                remote_clinical_dir=ssh_remote_dir,
+                            )
+                            ctx.artifacts["ssh_deployment"] = dep
+                            dep_line = (
+                                f"SSH clinical config deploy succeeded on {dep['host']}:{dep['remote_clinical_dir']} "
+                                f"({', '.join(dep['deployed_files'])}) | remote backup: {dep['remote_backup_dir']} | "
+                                f"JSON valid={dep['json_valid']} | HTTP app.json={dep['http_app_status'] or 'n/a'}, "
+                                f"formConditions.js={dep['http_fc_status'] or 'n/a'}"
+                            )
+                            ctx.log(dep_line)
+                            _append_summary_line(job_dest_dir / "summary.txt", dep_line)
+                        else:
+                            warn_msg = "WARNING: No merged app.json or formConditions.js available to deploy via SSH."
+                            ctx.log(warn_msg)
+                            _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+                    except Exception as ssh_exc:
+                        warn_msg = (
+                            f"WARNING: Concepts were imported, but SSH clinical config deploy failed: {ssh_exc}. "
+                            "Merged files are still saved locally in config/merged/ (retry via CM-16)."
+                        )
+                        ctx.log(warn_msg)
+                        _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+
         # Artifacts discovery (reports + adapted & merged Bahmni clinical config files)
         produced_files = sorted(
             list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt")),
             key=lambda p: p.name,
         )
-        config_dir = job_dest_dir / "config"
         config_files = (
             sorted([f for f in config_dir.iterdir() if f.is_file()], key=lambda p: p.name)
             if config_dir.is_dir()
@@ -1308,20 +1432,24 @@ def run_legacy21_bulk_import_worker(
             except Exception:
                 pass
 
+        ssh_dep = ctx.artifacts.get("ssh_deployment")
         if exit_code == 2:
             ctx.status = "failed"
             ctx.message = last_error or "Bulk import stopped due to error or cancellation."
         elif exit_code == 1:
-            ctx.update_progress(
-                progress=100,
-                message="Import process finished with plan warnings or skipped items (see conflicts_and_errors.csv).",
-            )
+            msg = "Import finished with plan warnings or skipped items (see conflicts_and_errors.csv)."
+            if ssh_dep and ssh_dep.get("ok"):
+                msg += f" Merged clinical configs deployed via SSH to {ssh_dep['host']} (hard-refresh Bahmni with Ctrl+Shift+R)."
+            ctx.update_progress(progress=100, message=msg)
             ctx.status = "completed"
         else:
-            ctx.update_progress(
-                progress=100,
-                message="Bulk import process completed successfully.",
-            )
+            msg = "Bulk import process completed successfully."
+            if ssh_dep and ssh_dep.get("ok"):
+                msg = (
+                    f"Bulk import completed and merged clinical configs deployed via SSH to {ssh_dep['host']} "
+                    f"(backup: {ssh_dep['remote_backup_dir']}). Hard-refresh Bahmni (Ctrl+Shift+R)."
+                )
+            ctx.update_progress(progress=100, message=msg)
             ctx.status = "completed"
     except Exception as e:
         err_msg = f"Legacy 2.1 bulk importer failed: {str(e)}"
@@ -1611,25 +1739,48 @@ def run_legacy21_config_merge_worker(
 
         ctx.log(m_res.summary_line())
 
-        # Optional live SSH deployment (with automatic timestamped backup + SELinux preservation + verification)
-        if source_mode == "ssh" and ssh_deploy:
-            ctx.update_progress(progress=80, message=f"Backing up and deploying merged configs to {resolved_ssh_host} via SSH...")
-            ctx.log(f"Deploying merged configs to {resolved_ssh_host}:{resolved_remote_dir} (with remote backup)...")
-            dep = deploy_configs_via_ssh(
-                host=resolved_ssh_host,
-                username=resolved_ssh_user,
-                password=resolved_ssh_password,
-                merged_app_path=m_res.merged_app_path,
-                merged_fc_path=m_res.merged_fc_path,
-                port=resolved_ssh_port,
-                remote_clinical_dir=resolved_remote_dir,
-            )
-            ctx.artifacts["ssh_deployment"] = dep
-            ctx.log(
-                f"SSH deployment succeeded on {dep['host']}: deployed {', '.join(dep['deployed_files'])} | "
-                f"remote backup: {dep['remote_backup_dir']} | JSON valid={dep['json_valid']} | "
-                f"HTTP app.json={dep['http_app_status'] or 'n/a'}, formConditions.js={dep['http_fc_status'] or 'n/a'}"
-            )
+        # Optional live SSH deployment (works in both SSH mode and HTTPS Live mode when enabled)
+        if ssh_deploy and source_mode in ("ssh", "live"):
+            if source_mode == "live":
+                saved_ssh = get_server_connection("bahmni_ssh")
+                saved_host, saved_port, saved_rdir = parse_ssh_target(
+                    saved_ssh.get("base_url") if saved_ssh else "",
+                    fallback_url=resolved_base_url,
+                    default_dir=DEFAULT_CLINICAL_DIR,
+                )
+                # Prefer explicit custom base_url host override if user typed one in Live mode
+                if (base_url or "").strip():
+                    resolved_ssh_host, _, _ = parse_ssh_target(base_url, default_dir=saved_rdir)
+                else:
+                    resolved_ssh_host = saved_host
+                resolved_ssh_port = int(ssh_port or saved_port or 22)
+                resolved_remote_dir = (ssh_remote_dir or "").strip() or saved_rdir or DEFAULT_CLINICAL_DIR
+                resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+                resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+
+            if not resolved_ssh_host or not resolved_ssh_password:
+                ctx.log(
+                    "WARNING: Apache serves /bahmni_config/ read-only over HTTPS and Bahmni Server (SSH) credentials "
+                    "are not configured in Settings & Connections — merged files were saved locally only."
+                )
+            else:
+                ctx.update_progress(progress=80, message=f"Backing up and deploying merged configs to {resolved_ssh_host} via SSH...")
+                ctx.log(f"Deploying merged configs to {resolved_ssh_host}:{resolved_remote_dir} (with remote backup)...")
+                dep = deploy_configs_via_ssh(
+                    host=resolved_ssh_host,
+                    username=resolved_ssh_user,
+                    password=resolved_ssh_password,
+                    merged_app_path=m_res.merged_app_path,
+                    merged_fc_path=m_res.merged_fc_path,
+                    port=resolved_ssh_port,
+                    remote_clinical_dir=resolved_remote_dir,
+                )
+                ctx.artifacts["ssh_deployment"] = dep
+                ctx.log(
+                    f"SSH deployment succeeded on {dep['host']}: deployed {', '.join(dep['deployed_files'])} | "
+                    f"remote backup: {dep['remote_backup_dir']} | JSON valid={dep['json_valid']} | "
+                    f"HTTP app.json={dep['http_app_status'] or 'n/a'}, formConditions.js={dep['http_fc_status'] or 'n/a'}"
+                )
         elif source_mode == "ssh":
             ctx.log("SSH Dry-Run complete: remote server was NOT modified. Enable 'Deploy via SSH' to apply.")
 
@@ -1704,9 +1855,10 @@ def run_legacy21_config_merge_worker(
         ctx.set_result_file(str(zip_path))
 
         done_msg = (
-            f"Merged & deployed to {resolved_ssh_host} via SSH. {m_res.summary_line()}"
-            if (source_mode == "ssh" and ssh_deploy)
-            else m_res.summary_line()
+            f"Merged & deployed to {resolved_ssh_host}:{resolved_remote_dir} via SSH "
+            f"(backup: {ctx.artifacts['ssh_deployment']['remote_backup_dir']}). Hard-refresh Bahmni (Ctrl+Shift+R)."
+            if ctx.artifacts.get("ssh_deployment", {}).get("ok")
+            else f"Local merge only (NOT deployed to Bahmni server) — {m_res.summary_line()}"
         )
         ctx.update_progress(progress=100, message=done_msg)
     except Exception as e:

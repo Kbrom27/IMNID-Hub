@@ -934,6 +934,7 @@ class Legacy21BulkImportRequest(BaseModel):
     delay_ms: int = 200
     batch_size: int = 100
     add_to_obs_templates: bool = True
+    deploy_configs_ssh: bool = True
 
 
 @router.post("/legacy-21/bulk-import")
@@ -967,6 +968,7 @@ async def legacy21_bulk_import(
             delay_ms=req.delay_ms or 200,
             batch_size=req.batch_size or 100,
             add_to_obs_templates=req.add_to_obs_templates,
+            deploy_configs_ssh=req.deploy_configs_ssh,
         ),
     )
     return {"status": "submitted", "job_id": job_id}
