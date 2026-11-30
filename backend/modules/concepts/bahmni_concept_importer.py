@@ -1871,6 +1871,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--check-only", action="store_true",
                    help="compare a fresh export against the plan in --out-dir; makes no server calls")
     p.add_argument("--csv-chunk-size", type=int, default=200, help="rows per CSV upload file (default 200)")
+    p.add_argument("--config-dir",
+                   help="directory containing base Bahmni formConditions.js / conceptSetUI.json templates "
+                        "(defaults to bundled bahmni_config/)")
+    p.add_argument("--no-config", action="store_true",
+                   help="skip generating adapted Bahmni config/formConditions.js and config/conceptSetUI.json")
     return p
 
 
@@ -1977,8 +1982,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         files = write_upload_files(plan, args.out_dir, args.csv_chunk_size)
         say("Wrote %d upload file(s) + upload_order.txt in %s" % (len(files), args.out_dir))
 
-    # ---- reports
+    # ---- reports & adapted Bahmni clinical config files
     write_reports(plan, args.out_dir, exec_logs)
+    cfg_summary: Optional[str] = None
+    if not getattr(args, "no_config", False):
+        try:
+            try:
+                from backend.modules.concepts.bahmni_config_rewriter import write_rewritten_configs
+            except ImportError:
+                from bahmni_config_rewriter import write_rewritten_configs  # type: ignore[no-redef]
+            cfg_res = write_rewritten_configs(
+                plan, args.out_dir, template_dir=getattr(args, "config_dir", None)
+            )
+            if cfg_res is not None:
+                cfg_summary = cfg_res.summary_line()
+                say(cfg_summary)
+        except Exception as exc:                      # noqa: BLE001
+            warn = "WARNING: could not generate Bahmni clinical config files: %s" % exc
+            say(warn)
+            cfg_summary = warn
     info = collections.OrderedDict([
         ("Mode", "%s (%s)" % (args.mode, "APPLY" if args.apply else "DRY RUN - no writes")),
         ("Export", "%s (%d concepts)" % (args.export, len(export.entries))),
@@ -1988,6 +2010,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if export.file_date:
         info["Export file date"] = export.file_date.isoformat()
     extra = list(extra_summary)
+    if cfg_summary:
+        extra.append(cfg_summary)
     reqs = api.requests_made if api else {}
     extra.append("Requests made: %s (throttle events: %d)" % (
         ", ".join("%s=%d" % kv for kv in sorted(reqs.items())) or "none",

@@ -1201,14 +1201,39 @@ def run_legacy21_bulk_import_worker(
         ctx.update_progress(progress=10, message="Executing legacy importer logic...")
         exit_code = bci.main(argv)
 
-        # Artifacts discovery
-        produced_files = list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt"))
-        ctx.artifacts["files"] = [f.name for f in produced_files]
+        # Artifacts discovery (reports + adapted Bahmni clinical config files)
+        produced_files = sorted(
+            list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt")),
+            key=lambda p: p.name,
+        )
+        config_dir = job_dest_dir / "config"
+        config_files = (
+            sorted([f for f in config_dir.iterdir() if f.is_file()], key=lambda p: p.name)
+            if config_dir.is_dir()
+            else []
+        )
+        ctx.artifacts["files"] = [f.name for f in produced_files] + [
+            f"config/{f.name}" for f in config_files
+        ]
+        if config_files:
+            ctx.artifacts["config_files"] = [
+                {
+                    "name": f.name,
+                    "path": f"legacy21_import_{ctx.job_id}/config/{f.name}",
+                }
+                for f in config_files
+            ]
 
         if user_out_path:
             for f in produced_files:
                 shutil.copy2(f, user_out_path / f.name)
-            ctx.log(f"Saved {len(produced_files)} artifact(s) to destination directory: {user_out_path}")
+            if config_files:
+                user_cfg_dir = user_out_path / "config"
+                user_cfg_dir.mkdir(parents=True, exist_ok=True)
+                for f in config_files:
+                    shutil.copy2(f, user_cfg_dir / f.name)
+            total_saved = len(produced_files) + len(config_files)
+            ctx.log(f"Saved {total_saved} artifact(s) to destination directory: {user_out_path}")
 
         # Package artifacts into a zip file for simple download
         zip_path = settings.exports_dir / f"legacy21_import_result_{ctx.job_id}.zip"

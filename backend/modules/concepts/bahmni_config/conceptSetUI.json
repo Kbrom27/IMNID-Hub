@@ -1,0 +1,281 @@
+{
+  "Amniotic fluid abnormalities": {
+    "multiSelect": true
+  },
+  "Any abnormality from System Examination": {
+    "multiSelect": true
+  },
+  "Baby Hospital ID / Registration Number available?": {
+    "multiSelect": true
+  },
+  "Baby placed on CPAP": {
+    "required": true
+  },
+  "birth outcome": {
+    "required": true
+  },
+  "Birth Weight (grams)": {
+    "required": true
+  },
+  "Birth Weight n": {
+    "required": true
+  },
+  "Blood Group and Rh": {
+    "autocomplete": true
+  },
+  "Blood group and Rh n": {
+    "autocomplete": true
+  },
+  "CBC": {
+    "multiSelect": true
+  },
+  "CBC n": {
+    "multiSelect": true
+  },
+  "Cervix cm DMP": {
+    "autocomplete": true
+  },
+  "Cervix hours DMP": {
+    "autocomplete": true
+  },
+  "Co-existing Medical Complications": {
+    "multiSelect": true
+  },
+  "Coagulation profile": {
+    "multiSelect": true
+  },
+  "Condition of Discharge": {
+    "required": true
+  },
+  "Culture Positive Organism (Blood)": {
+    "autocomplete": true
+  },
+  "Culture Positive Organism (CSF)": {
+    "autocomplete": true
+  },
+  "Culture Positive Organism(secondary):": {
+    "autocomplete": true
+  },
+  "Danger sign present": {
+    "multiSelect": true
+  },
+  "Date of Admission n": {
+    "required": true
+  },
+  "Date of Discharge": {
+    "required": true
+  },
+  "Date/stay pp": {
+    "required": true
+  },
+  "Day of Maternal Date of Birth (DOB):": {
+    "autocomplete": true
+  },
+  "Day/Night Local time": {
+    "required": true
+  },
+  "Did breast milk feeding initiated? (either directly from the breast or indirectly expressed breast milk)": {
+    "required": true
+  },
+  "Did direct breast feeding initiated? (put the baby on the chest of the mother with or without breastmilk feeding)": {
+    "required": true
+  },
+  "Episiotomy performed": {
+    "required": true
+  },
+  "Fetal Heart Rate DMP": {
+    "autocomplete": true
+  },
+  "First Reason for Admission": {
+    "autocomplete": true
+  },
+  "FP Counseling and Method Provided pp": {
+    "required": true,
+    "autocomplete": true
+  },
+  "If done tick what was done": {
+    "multiSelect": true
+  },
+  "If multiple - order this newborn was delivered?": {
+    "autocomplete": true
+  },
+  "If outborn - where?": {
+    "autocomplete": true
+  },
+  "If Resuscitated, tick what was done": {
+    "multiSelect": true
+  },
+  "If yes - Apnea Prevention/Treatment Administered": {
+    "multiSelect": true
+  },
+  "If yes - select antibiotic(s)": {
+    "multiSelect": true
+  },
+  "Kmc done": {
+    "required": true
+  },
+  "KMC initiation time": {
+    "required": true
+  },
+  "KMC intiation date": {
+    "required": true
+  },
+  "Liver function n": {
+    "multiSelect": true
+  },
+  "Liver function test": {
+    "multiSelect": true
+  },
+  "Maternal Chronic Conditions:": {
+    "multiSelect": true
+  },
+  "Maternal medication during pregnancy and labor": {
+    "multiSelect": true
+  },
+  "Medication Adminstration route": {
+    "autocomplete": true
+  },
+  "Medication frequency": {
+    "autocomplete": true
+  },
+  "Mode of Delivery maternal": {
+    "required": true
+  },
+  "Month of Maternal Date of Birth (DOB):": {
+    "autocomplete": true
+  },
+  "Mothers occupation": {
+    "autocomplete": true
+  },
+  "Multiple Births:": {
+    "autocomplete": true
+  },
+  "Newborn Immunizations and Interventions": {
+    "required": true,
+    "multiSelect": true
+  },
+  "Newborn Immunizations and Interventions newborn 2": {
+    "multiSelect": true
+  },
+  "Newborn Immunizations and Interventions newborn 3": {
+    "multiSelect": true
+  },
+  "Newborn Immunizations and Interventions newborn 4": {
+    "multiSelect": true
+  },
+  "Newborn status at discharge n": {
+    "required": true
+  },
+  "Number of Newborns": {
+    "required": true
+  },
+  "Obstetric complications": {
+    "required": true,
+    "multiSelect": true
+  },
+  "Obstetric condition at delivery": {
+    "required": true,
+    "multiSelect": true
+  },
+  "Ordered medication frequency": {
+    "autocomplete": true
+  },
+  "Other Laboratory Investigations": {
+    "multiSelect": true
+  },
+  "Past obstetric complications": {
+    "multiSelect": true
+  },
+  "Place of ANC Visit": {
+    "multiSelect": true
+  },
+  "Place of delivery": {
+    "required": true
+  },
+  "Presentation": {
+    "autocomplete": true
+  },
+  "Provisions at the ANC": {
+    "multiSelect": true
+  },
+  "Region": {
+    "autocomplete": true
+  },
+  "Renal function n": {
+    "multiSelect": true
+  },
+  "Renal Function test": {
+    "multiSelect": true
+  },
+  "Second Reason for Admission": {
+    "autocomplete": true
+  },
+  "Serum electrolyte": {
+    "multiSelect": true
+  },
+  "Sign of respiratory distress": {
+    "multiSelect": true
+  },
+  "Significant events during current or previous pregnancy": {
+    "multiSelect": true
+  },
+  "SpO2 at admission": {
+    "required": true
+  },
+  "Sub-Categories of Congenital Malformations n": {
+    "autocomplete": true
+  },
+  "Sub-Categories of Congenital Malformations(secondary):": {
+    "autocomplete": true
+  },
+  "Sub-Categories of Infection n": {
+    "autocomplete": true
+  },
+  "Sub-Categories of Infection(secondary):": {
+    "autocomplete": true
+  },
+  "Supplement kmc f": {
+    "multiSelect": true
+  },
+  "Temperature measured in (°C) or (°F)?": {
+    "required": true
+  },
+  "Third Reason for Admission": {
+    "autocomplete": true
+  },
+  "Time of Administration": {
+    "multiSelect": true
+  },
+  "Transferred to NICU with": {
+    "multiSelect": true
+  },
+  "Twin A Presentation": {
+    "autocomplete": true
+  },
+  "Twin B Presentation": {
+    "autocomplete": true
+  },
+  "Type of feeding": {
+    "multiSelect": true
+  },
+  "Type of KMC Practised": {
+    "required": true,
+    "multiSelect": true
+  },
+  "Uterotonics given": {
+    "required": true,
+    "multiSelect": true
+  },
+  "Weight at admission n": {
+    "required": true
+  },
+  "Weight on discharge": {
+    "required": true
+  },
+  "What anticonvulsants are administered?": {
+    "multiSelect": true
+  },
+  "Year of Maternal Date of Birth (DOB)": {
+    "autocomplete": true
+  }
+}

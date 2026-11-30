@@ -17,6 +17,8 @@ def get_media_type(filename: str) -> str:
         return "text/csv; charset=utf-8"
     if lower.endswith(".json"):
         return "application/json"
+    if lower.endswith(".js"):
+        return "application/javascript; charset=utf-8"
     if lower.endswith(".zip"):
         return "application/zip"
     if lower.endswith(".txt") or lower.endswith(".log"):

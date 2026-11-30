@@ -282,6 +282,35 @@ const Legacy21ToolsPage = () => {
     }
   };
 
+  const downloadConfigFile = async (relPath, fileName) => {
+    try {
+      const encodedPath = String(relPath)
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      const res = await fetch(`/api/concepts/download/${encodedPath}`, {
+        headers: authHeader(),
+      });
+      if (!res.ok) {
+        throw new Error(`Server returned HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 100);
+      showToast(`Downloaded ${fileName}`, 'success');
+    } catch (err) {
+      showToast(`Download failed: ${err.message}`, 'error');
+    }
+  };
+
   const currentTool = TOOLS_21.find((t) => t.id === selectedToolId) || TOOLS_21[0];
   const isRunning =
     isStreaming ||
@@ -749,6 +778,38 @@ const Legacy21ToolsPage = () => {
           }}
           title="Legacy Operation Status"
         />
+
+        {selectedToolId === 'cm13_legacy_import' &&
+          Array.isArray(jobState?.artifacts?.config_files) &&
+          jobState.artifacts.config_files.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Generated Bahmni Clinical Config Files</CardTitle>
+                <CardDescription>
+                  Adapted to this server&apos;s exact imported/reused concept names (suffixes and casing). Copy{' '}
+                  <code className="text-xs">formConditions.js</code> and{' '}
+                  <code className="text-xs">conceptSetUI.json</code> to{' '}
+                  <code className="text-xs">bahmni_config/openmrs/apps/clinical/</code> (also included inside the{' '}
+                  <code className="text-xs">config/</code> folder of the result ZIP).
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="flex flex-wrap gap-2.5">
+                  {jobState.artifacts.config_files.map((cf) => (
+                    <Button
+                      key={cf.path}
+                      variant="secondary"
+                      size="sm"
+                      icon={<Download className="w-4 h-4 mr-1.5" />}
+                      onClick={() => downloadConfigFile(cf.path, cf.name)}
+                    >
+                      {cf.name}
+                    </Button>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
       </div>
     </div>
   );
