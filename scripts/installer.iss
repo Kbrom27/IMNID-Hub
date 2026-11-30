@@ -2,7 +2,12 @@
 ; Produces a single standalone installer (IMNID-Hub-Setup.exe)
 
 #define MyAppName "IMNID Hub"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+#ifndef MyOutputBaseFilename
+  #define MyOutputBaseFilename "IMNID-Hub-Setup"
+#endif
 #define MyAppPublisher "Ministry of Health / IMNID"
 #define MyAppURL "https://github.com/Kbrom27/IMNID-Hub"
 #define MyAppExeName "IMNID-Hub.exe"
@@ -19,7 +24,7 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=..\installer_output
-OutputBaseFilename=IMNID-Hub-Setup
+OutputBaseFilename={#MyOutputBaseFilename}
 SetupIconFile=..\icon.ico
 Compression=lzma2/ultra64
 SolidCompression=yes

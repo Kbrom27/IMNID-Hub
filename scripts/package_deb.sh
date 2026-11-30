@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-VERSION="1.0.0"
+VERSION="${1:-${APP_VERSION:-1.0.0}}"
+VERSION="${VERSION#v}"
 ARCH="amd64"
 PKG_NAME="imnid-hub_${VERSION}_${ARCH}"
 BUILD_ROOT="/tmp/${PKG_NAME}"
