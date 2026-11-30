@@ -19,6 +19,8 @@ def _get_env_url(system: str) -> str:
         return settings.OPENMRS_URL
     elif s == "bahmni":
         return settings.BAHMNI_URL
+    elif s == "bahmni_ssh":
+        return settings.BAHMNI_SSH_URL
     elif s == "dhis2_online":
         return settings.DHIS2_ONLINE_URL or settings.DHIS2_URL
     elif s == "dhis2_offline":
@@ -33,13 +35,15 @@ def _get_env_url(system: str) -> str:
         return settings.MEDIATOR_URL
     return ""
 
-def _is_configured(url: Optional[str], secret: Optional[str] = None) -> bool:
+def _is_configured(url: Optional[str], secret: Optional[str] = None, system: str = "") -> bool:
     if not url or not url.strip():
         return False
     u = url.lower()
     if "example.org" in u or "example.com" in u:
         return False
     if secret and "yourdhis2passwordhere" in secret.lower():
+        return False
+    if system.lower() == "bahmni_ssh" and not (secret or "").strip():
         return False
     return True
 
@@ -54,7 +58,7 @@ def get_all_connection_statuses():
             raw_url = full.get("raw_base_url") or c.get("base_url") or ""
             eff_url = full.get("base_url") or normalize_container_url(raw_url)
             secret_val = full.get("secret")
-            is_conf = _is_configured(raw_url, secret_val)
+            is_conf = _is_configured(raw_url, secret_val, sys_key)
 
             env_val = _get_env_url(sys_key)
             env_url = env_val if (env_val and env_val.rstrip("/") != raw_url.rstrip("/")) else None
@@ -114,7 +118,7 @@ def test_single_connection(req: TestConnectionRequest):
             secret_to_use = saved.get("secret", "")
 
     # If still no URL or placeholder, return status "not_configured" (not an error)
-    if not base_url_to_use or not _is_configured(base_url_to_use, secret_to_use):
+    if not base_url_to_use or not _is_configured(base_url_to_use, secret_to_use, req.system):
         return {
             "ok": False,
             "status": "not_configured",

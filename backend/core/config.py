@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     BAHMNI_USERNAME: str = ""
     BAHMNI_PASSWORD: str = ""
 
+    BAHMNI_SSH_URL: str = "ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical"
+    BAHMNI_SSH_USERNAME: str = "root"
+    BAHMNI_SSH_PASSWORD: str = ""
+
     REDCAP_URL: str = "https://redcap.example.org/api/"
     REDCAP_TOKEN: str = ""
 

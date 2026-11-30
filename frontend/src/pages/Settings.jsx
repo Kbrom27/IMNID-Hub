@@ -12,7 +12,8 @@ import {
   AlertCircle,
   ShieldAlert,
   Edit2,
-  X
+  X,
+  Terminal
 } from 'lucide-react';
 import { PageHeader, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button } from '../ui';
 
@@ -151,7 +152,7 @@ const Settings = () => {
                 <div className="flex items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-center text-teal-700 dark:text-teal-300 flex-shrink-0">
-                      <Server className="w-4 h-4" />
+                      {c.system === 'bahmni_ssh' ? <Terminal className="w-4 h-4" /> : <Server className="w-4 h-4" />}
                     </div>
                     <div>
                       <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">{c.name}</h2>
@@ -173,7 +174,7 @@ const Settings = () => {
                 <div className="space-y-3.5">
                   <div>
                     <label htmlFor={`settings-${c.system}-url`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Base Server URL
+                      {c.system === 'bahmni_ssh' ? 'SSH Host, Port & Remote Clinical Dir' : 'Base Server URL'}
                     </label>
                     <input
                       id={`settings-${c.system}-url`}
@@ -188,9 +189,15 @@ const Settings = () => {
                         c.system === 'dhis2_moh' ? 'https://dhis.moh.gov.et' :
                         c.system === 'openmrs' ? 'http://localhost/openmrs' :
                         c.system === 'bahmni' ? 'http://localhost:8080/openmrs' :
+                        c.system === 'bahmni_ssh' ? 'ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical' :
                         'https://server.example.org'
                       }
                     />
+                    {c.system === 'bahmni_ssh' && (
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Accepts <code className="font-mono">ssh://&lt;host&gt;:&lt;port&gt;/var/www/bahmni_config/openmrs/apps/clinical</code> or a plain IP/hostname (e.g. <code className="font-mono">172.16.75.128</code>). Used by CM-16 for SSH config merge &amp; deploy.
+                      </p>
+                    )}
                     {/* Notice if env_url differs from vault */}
                     {c.env_url && (
                       <p className="mt-1 text-[11px] text-slate-500 italic">
@@ -211,7 +218,7 @@ const Settings = () => {
                         value={c.username || ''}
                         onChange={(e) => handleChange(c.system, 'username', e.target.value)}
                         className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                        placeholder="admin"
+                        placeholder={c.system === 'bahmni_ssh' ? 'root' : 'admin'}
                       />
                     </div>
                   )}
@@ -219,7 +226,11 @@ const Settings = () => {
                   {c.system !== 'mediator' && (
                     <div>
                       <label htmlFor={`settings-${c.system}-secret`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {c.system === 'redcap' ? 'API Token (Encrypted)' : 'Password (Encrypted)'}
+                        {c.system === 'redcap'
+                          ? 'API Token (Encrypted)'
+                          : c.system === 'bahmni_ssh'
+                          ? 'SSH Password (Encrypted)'
+                          : 'Password (Encrypted)'}
                       </label>
 
                       {c.has_secret && !changingSecret[c.system] ? (

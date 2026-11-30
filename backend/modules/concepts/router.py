@@ -37,6 +37,7 @@ from backend.modules.concepts.service import (
     run_generate_schemas_worker,
     run_import_form_schemas_worker,
     run_legacy21_bulk_import_worker,
+    run_legacy21_config_merge_worker,
     run_legacy21_convert_worker,
     run_legacy21_dd_diff_convert_worker,
     run_legacy21_export_worker,
@@ -932,6 +933,7 @@ class Legacy21BulkImportRequest(BaseModel):
     check_only: bool = False
     delay_ms: int = 200
     batch_size: int = 100
+    add_to_obs_templates: bool = True
 
 
 @router.post("/legacy-21/bulk-import")
@@ -964,6 +966,7 @@ async def legacy21_bulk_import(
             check_only=req.check_only,
             delay_ms=req.delay_ms or 200,
             batch_size=req.batch_size or 100,
+            add_to_obs_templates=req.add_to_obs_templates,
         ),
     )
     return {"status": "submitted", "job_id": job_id}
@@ -1009,6 +1012,144 @@ async def legacy21_dd_diff_convert(
     )
     return {"status": "submitted", "job_id": job_id}
 
+
+# ==============================================================================
+# CM-16: Bahmni 0.93 Clinical Config Merger & SSH Deployer (Legacy)
+# ==============================================================================
+class Legacy21SshTestRequest(BaseModel):
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    server_type: Optional[str] = "bahmni"
+
+
+@router.post("/legacy-21/ssh-test")
+@router.post("/legacy-ssh-test")
+async def legacy21_ssh_test(
+    req: Legacy21SshTestRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.core.database import get_server_connection
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        parse_ssh_target,
+        test_ssh_connection,
+    )
+
+    saved_ssh = get_server_connection("bahmni_ssh")
+    saved_host, saved_port, saved_rdir = parse_ssh_target(
+        saved_ssh.get("base_url") if saved_ssh else ""
+    )
+
+    fallback_url = ""
+    if not (req.ssh_host or "").strip() and not saved_host:
+        conn = get_server_connection(req.server_type or "bahmni") or get_server_connection("bahmni")
+        if conn:
+            fallback_url = (conn.get("base_url") or "").strip()
+
+    if (req.ssh_host or "").strip():
+        host, parsed_port, parsed_rdir = parse_ssh_target(req.ssh_host, default_dir=saved_rdir or DEFAULT_CLINICAL_DIR)
+        port = int(req.ssh_port or parsed_port or saved_port or 22)
+        remote_dir = (req.ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or DEFAULT_CLINICAL_DIR
+    else:
+        host = saved_host or parse_ssh_target("", fallback_url or "https://172.16.75.128")[0]
+        port = int(req.ssh_port or saved_port or 22)
+        remote_dir = (req.ssh_remote_dir or "").strip() or saved_rdir or DEFAULT_CLINICAL_DIR
+
+    username = (req.ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+    password = req.ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+
+    if not host:
+        raise HTTPException(status_code=400, detail="SSH host/IP is required (configure Bahmni Server SSH in Settings & Connections).")
+    if not password:
+        raise HTTPException(status_code=400, detail="SSH password is required (configure Bahmni Server SSH in Settings & Connections or provide an override).")
+    try:
+        return test_ssh_connection(
+            host=host,
+            username=username,
+            password=password,
+            port=port,
+            remote_clinical_dir=remote_dir,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"SSH connection failed: {exc}")
+
+
+class Legacy21ConfigMergeRequest(BaseModel):
+    source_mode: str = "live"  # 'live' (fetch via HTTPS) | 'upload' (manual files) | 'ssh' (fetch & deploy via SSH)
+    server_type: Optional[str] = "bahmni"
+    base_url: Optional[str] = None
+    existing_app_file: Optional[str] = None
+    existing_fc_file: Optional[str] = None
+    generated_zip_file: Optional[str] = None
+    generated_ui_file: Optional[str] = None
+    generated_fc_file: Optional[str] = None
+    output_dir: Optional[str] = None
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    ssh_deploy: bool = False
+
+
+@router.post("/legacy-21/config-merge")
+@router.post("/legacy-config-merge")
+async def legacy21_config_merge(
+    req: Legacy21ConfigMergeRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not (
+        (req.generated_zip_file or "").strip()
+        or (req.generated_ui_file or "").strip()
+        or (req.generated_fc_file or "").strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a CM-13 result ZIP archive or at least one generated config file (conceptSetUI.json / formConditions.js).",
+        )
+    if req.source_mode == "upload" and not (
+        (req.existing_app_file or "").strip() or (req.existing_fc_file or "").strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="In upload mode, please provide the hospital's existing app.json and/or formConditions.js.",
+        )
+    if req.source_mode == "ssh":
+        from backend.core.database import get_server_connection
+        saved_ssh = get_server_connection("bahmni_ssh")
+        has_pwd = bool((req.ssh_password or "") or (saved_ssh and saved_ssh.get("secret")))
+        if not has_pwd:
+            raise HTTPException(
+                status_code=400,
+                detail="No SSH password configured. Please save 'Bahmni Server (SSH)' in Settings & Connections or enter an override password.",
+            )
+
+    job_id = job_engine.start_job(
+        module="concepts",
+        action="legacy21_config_merge",
+        target=lambda ctx: run_legacy21_config_merge_worker(
+            ctx,
+            source_mode=req.source_mode or "live",
+            server_type=req.server_type or "bahmni",
+            base_url=req.base_url,
+            existing_app_file=req.existing_app_file,
+            existing_fc_file=req.existing_fc_file,
+            generated_zip_file=req.generated_zip_file,
+            generated_ui_file=req.generated_ui_file,
+            generated_fc_file=req.generated_fc_file,
+            output_dir=req.output_dir,
+            ssh_host=req.ssh_host,
+            ssh_port=req.ssh_port,
+            ssh_user=req.ssh_user,
+            ssh_password=req.ssh_password,
+            ssh_remote_dir=req.ssh_remote_dir,
+            ssh_deploy=req.ssh_deploy,
+        ),
+    )
+    return {"status": "submitted", "job_id": job_id}
 
 
 # ==============================================================================

@@ -138,6 +138,14 @@ export const TOOLS_21 = [
     icon: FileSpreadsheet,
     endpoint: '/api/concepts/legacy-dd-diff-convert',
   },
+  {
+    id: 'cm16_legacy_config_merge',
+    code: 'CM-16',
+    name: 'Bahmni Config Merger & SSH Deployer',
+    desc: 'Fetch a hospital\'s existing app.json and formConditions.js over HTTPS, Upload, or SSH, safely merge IMNID clinical configs with backups, and optionally deploy directly via SSH.',
+    icon: Layers,
+    endpoint: '/api/concepts/legacy-config-merge',
+  },
 ];
 
 export const DEFAULT_BLANK_SCHEMA = {

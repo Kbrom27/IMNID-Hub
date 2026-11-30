@@ -57,6 +57,8 @@ def normalize_container_url(url: str) -> str:
     if not url:
         return url
     url = url.strip()
+    if url.lower().startswith("ssh://"):
+        return url
     if re.match(r"^https?:[^\/]", url):
         url = re.sub(r"^(https?):", r"\1://", url)
     elif not url.startswith("http://") and not url.startswith("https://"):
@@ -174,6 +176,50 @@ def test_bahmni(base_url: str, username: Optional[str], password: Optional[str])
     # Bahmni shares OpenMRS REST session endpoint
     return test_openmrs(base_url, username, password)
 
+def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        parse_ssh_target,
+        test_ssh_connection,
+    )
+
+    host, port, remote_dir = parse_ssh_target(base_url)
+    if not host:
+        return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH host/IP not configured"}
+    if not password:
+        return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH password not configured"}
+
+    start = time.time()
+    try:
+        info = test_ssh_connection(
+            host=host,
+            username=(username or "root").strip() or "root",
+            password=password,
+            port=port,
+            remote_clinical_dir=remote_dir,
+            timeout=10,
+        )
+        elapsed = round((time.time() - start) * 1000, 1)
+        if not info.get("dir_exists"):
+            return {
+                "ok": False,
+                "status": "error",
+                "latency_ms": elapsed,
+                "error": f"SSH login succeeded on {info.get('remote_hostname')}, but directory not found: {remote_dir}",
+            }
+        return {
+            "ok": True,
+            "status": "connected",
+            "latency_ms": elapsed,
+            "details": {
+                "hostname": info.get("remote_hostname", host),
+                "clinical_dir": remote_dir,
+                "app_json_bytes": info.get("app_json_bytes", 0),
+                "formConditions_js_bytes": info.get("form_conditions_bytes", 0),
+            },
+        }
+    except Exception as e:
+        return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": str(e)}
+
 def test_redcap(base_url: str, token: Optional[str]) -> Dict[str, Any]:
     norm_base = normalize_container_url(base_url)
     start = time.time()
@@ -231,6 +277,8 @@ def test_system_connection(system: str, base_url: str, username: Optional[str] =
         return test_openmrs(norm_url, username, secret)
     elif sys_lower == "bahmni":
         return test_bahmni(norm_url, username, secret)
+    elif sys_lower == "bahmni_ssh":
+        return test_bahmni_ssh(base_url, username, secret)
     elif sys_lower == "redcap":
         return test_redcap(norm_url, secret)
     elif sys_lower == "mediator":

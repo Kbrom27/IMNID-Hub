@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon } from 'lucide-react';
 import {
   PageHeader,
   Card,
@@ -15,6 +16,11 @@ import {
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
+import {
+  getStoredDirectoryHandle,
+  saveBlobToDirectory,
+  saveBlobToNestedDirectory,
+} from '../../utils/localFileSystem';
 import { TOOLS_21 } from './schemaConstants';
 
 /**
@@ -33,8 +39,27 @@ const Legacy21ToolsPage = () => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [uploadingField, setUploadingField] = useState(null);
   const [cm13FolderSource, setCm13FolderSource] = useState('folder');
+  const [cm16GeneratedSource, setCm16GeneratedSource] = useState('zip');
+  const [sshTesting, setSshTesting] = useState(false);
+  const [sshTestResult, setSshTestResult] = useState(null);
+  const [localSavedSummary, setLocalSavedSummary] = useState('');
+  const [savedSshConn, setSavedSshConn] = useState(null);
+  const [showSshOverride, setShowSshOverride] = useState(false);
 
   const eventSourceRef = useRef(null);
+  const autoSavedOutputJobsRef = useRef(new Set());
+
+  useEffect(() => {
+    fetch('/api/settings/connections', { headers: authHeader() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data)) {
+          const sshEntry = data.find((c) => c.system === 'bahmni_ssh');
+          if (sshEntry) setSavedSshConn(sshEntry);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const [inputs, setInputs] = useState({
     cm11_server_type: 'bahmni',
@@ -50,6 +75,7 @@ const Legacy21ToolsPage = () => {
     cm13_server_type: 'bahmni',
     cm13_output_dir: '/data/exports/legacy-import',
     cm13_strict_set_check: false,
+    cm13_add_to_obs_templates: true,
     cm13_check_only: false,
     cm13_delay_ms: 200,
     cm13_batch_size: 100,
@@ -57,6 +83,21 @@ const Legacy21ToolsPage = () => {
     cm15_existing_concepts_file: '',
     cm15_parent_folder: 'NCF_Added',
     cm15_output_dir: '/data/exports',
+    cm16_source_mode: 'live',
+    cm16_server_type: 'bahmni',
+    cm16_base_url: '',
+    cm16_existing_app_file: '',
+    cm16_existing_fc_file: '',
+    cm16_generated_zip_file: '',
+    cm16_generated_ui_file: '',
+    cm16_generated_fc_file: '',
+    cm16_output_dir: '/data/exports/bahmni-merged-config',
+    cm16_ssh_host: '',
+    cm16_ssh_port: '',
+    cm16_ssh_user: '',
+    cm16_ssh_password: '',
+    cm16_ssh_remote_dir: '',
+    cm16_ssh_deploy: false,
   });
 
   const handleInputChange = (field, value) => {
@@ -242,6 +283,7 @@ const Legacy21ToolsPage = () => {
 
   const submitJob = async (endpoint, payload) => {
     setLiveLogs([]);
+    setLocalSavedSummary('');
     setJobState({ status: 'queued', progress: 0 });
 
     try {
@@ -295,6 +337,16 @@ const Legacy21ToolsPage = () => {
         throw new Error(`Server returned HTTP ${res.status}`);
       }
       const blob = await res.blob();
+      const stored = getStoredDirectoryHandle();
+      if (stored?.handle) {
+        try {
+          await saveBlobToDirectory(stored.handle, fileName, blob);
+          showToast(`Saved ${fileName} to "${stored.name}"`, 'success');
+          return;
+        } catch (fsErr) {
+          console.warn('Direct local save failed, falling back to browser download:', fsErr);
+        }
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -308,6 +360,94 @@ const Legacy21ToolsPage = () => {
       showToast(`Downloaded ${fileName}`, 'success');
     } catch (err) {
       showToast(`Download failed: ${err.message}`, 'error');
+    }
+  };
+
+  // Auto-save all individual reports & config files directly into the user's chosen local folder
+  useEffect(() => {
+    if (!activeJobId || jobState?.status !== 'completed') return;
+    const outputFiles = jobState?.artifacts?.output_files;
+    if (!Array.isArray(outputFiles) || outputFiles.length === 0) return;
+
+    const activeOutDir =
+      selectedToolId === 'cm13_legacy_import'
+        ? inputs.cm13_output_dir
+        : selectedToolId === 'cm16_legacy_config_merge'
+        ? inputs.cm16_output_dir
+        : '';
+    if (!String(activeOutDir || '').startsWith('[Local')) return;
+
+    const stored = getStoredDirectoryHandle();
+    if (!stored?.handle) return;
+    if (autoSavedOutputJobsRef.current.has(activeJobId)) return;
+    autoSavedOutputJobsRef.current.add(activeJobId);
+
+    const saveAllToLocal = async () => {
+      let savedCount = 0;
+      for (const item of outputFiles) {
+        try {
+          const encodedPath = String(item.path)
+            .split('/')
+            .map((seg) => encodeURIComponent(seg))
+            .join('/');
+          const res = await fetch(`/api/concepts/download/${encodedPath}`, {
+            headers: authHeader(),
+          });
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          await saveBlobToNestedDirectory(stored.handle, item.rel, blob);
+          savedCount += 1;
+        } catch (err) {
+          console.warn(`Failed to save ${item.rel} to local directory:`, err);
+        }
+      }
+      if (savedCount > 0) {
+        const msg = `Saved ${savedCount} report & config file(s) directly into local folder "${stored.name}"`;
+        setLocalSavedSummary(msg);
+        showToast(msg, 'success');
+      }
+    };
+
+    saveAllToLocal();
+  }, [activeJobId, jobState?.status, jobState?.artifacts?.output_files, selectedToolId, inputs.cm13_output_dir, inputs.cm16_output_dir]);
+
+  const handleTestSsh = async () => {
+    if (!inputs.cm16_ssh_password && !savedSshConn?.has_secret) {
+      showToast('Please save Bahmni Server (SSH) in Settings & Connections, or enter an override password.', 'warning');
+      return;
+    }
+    setSshTesting(true);
+    setSshTestResult(null);
+    try {
+      const res = await fetch('/api/concepts/legacy-ssh-test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeader(),
+        },
+        body: JSON.stringify({
+          ssh_host: inputs.cm16_ssh_host?.trim() || null,
+          ssh_port: inputs.cm16_ssh_port ? Number(inputs.cm16_ssh_port) : null,
+          ssh_user: inputs.cm16_ssh_user?.trim() || null,
+          ssh_password: inputs.cm16_ssh_password || null,
+          ssh_remote_dir: inputs.cm16_ssh_remote_dir?.trim() || null,
+          server_type: inputs.cm16_server_type || 'bahmni',
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSshTestResult({ ok: true, ...data });
+        showToast(data.message || 'SSH connection succeeded', 'success');
+      } else {
+        const msg = data.detail || 'SSH connection failed';
+        setSshTestResult({ ok: false, message: msg });
+        showToast(msg, 'error');
+      }
+    } catch (err) {
+      setSshTestResult({ ok: false, message: err.message });
+      showToast('SSH test error: ' + err.message, 'error');
+    } finally {
+      setSshTesting(false);
     }
   };
 
@@ -346,6 +486,7 @@ const Legacy21ToolsPage = () => {
         server_type: inputs.cm13_server_type || 'bahmni',
         output_dir: inputs.cm13_output_dir || null,
         strict_set_check: Boolean(inputs.cm13_strict_set_check),
+        add_to_obs_templates: Boolean(inputs.cm13_add_to_obs_templates),
         check_only: Boolean(inputs.cm13_check_only),
         delay_ms: Number(inputs.cm13_delay_ms) || 200,
         batch_size: Number(inputs.cm13_batch_size) || 100,
@@ -365,6 +506,52 @@ const Legacy21ToolsPage = () => {
         parent_folder: inputs.cm15_parent_folder || 'NCF_Added',
         output_dir: inputs.cm15_output_dir || null,
       });
+    } else if (selectedToolId === 'cm16_legacy_config_merge') {
+      const hasZip = cm16GeneratedSource === 'zip' && Boolean(inputs.cm16_generated_zip_file);
+      const hasIndividual =
+        cm16GeneratedSource === 'files' &&
+        Boolean(inputs.cm16_generated_ui_file || inputs.cm16_generated_fc_file);
+      if (!hasZip && !hasIndividual) {
+        showToast(
+          cm16GeneratedSource === 'zip'
+            ? 'Please upload the CM-13 result .zip archive first.'
+            : 'Please upload at least one generated config file (conceptSetUI.json or formConditions.js).',
+          'warning'
+        );
+        return;
+      }
+      if (
+        inputs.cm16_source_mode === 'upload' &&
+        !inputs.cm16_existing_app_file &&
+        !inputs.cm16_existing_fc_file
+      ) {
+        showToast(
+          'In Upload mode, please upload the hospital\'s existing app.json and/or formConditions.js.',
+          'warning'
+        );
+        return;
+      }
+      if (inputs.cm16_source_mode === 'ssh' && !inputs.cm16_ssh_password && !savedSshConn?.has_secret) {
+        showToast('Please configure "Bahmni Server (SSH)" in Settings & Connections, or expand Override SSH Settings to enter a password.', 'warning');
+        return;
+      }
+      submitJob('/api/concepts/legacy-config-merge', {
+        source_mode: inputs.cm16_source_mode || 'live',
+        server_type: inputs.cm16_server_type || 'bahmni',
+        base_url: inputs.cm16_base_url?.trim() || null,
+        existing_app_file: inputs.cm16_source_mode === 'upload' ? inputs.cm16_existing_app_file || null : null,
+        existing_fc_file: inputs.cm16_source_mode === 'upload' ? inputs.cm16_existing_fc_file || null : null,
+        generated_zip_file: cm16GeneratedSource === 'zip' ? inputs.cm16_generated_zip_file || null : null,
+        generated_ui_file: cm16GeneratedSource === 'files' ? inputs.cm16_generated_ui_file || null : null,
+        generated_fc_file: cm16GeneratedSource === 'files' ? inputs.cm16_generated_fc_file || null : null,
+        output_dir: inputs.cm16_output_dir || null,
+        ssh_host: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_host?.trim() || null : null,
+        ssh_port: inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_port ? Number(inputs.cm16_ssh_port) : null,
+        ssh_user: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_user?.trim() || null : null,
+        ssh_password: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_password || null : null,
+        ssh_remote_dir: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_remote_dir?.trim() || null : null,
+        ssh_deploy: inputs.cm16_source_mode === 'ssh' ? Boolean(inputs.cm16_ssh_deploy) : false,
+      });
     }
   };
 
@@ -381,7 +568,7 @@ const Legacy21ToolsPage = () => {
 
       {/* Top Tool Selector */}
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {TOOLS_21.map((tool) => {
             const isSelected = selectedToolId === tool.id;
             return (
@@ -667,7 +854,21 @@ const Legacy21ToolsPage = () => {
                     onChange={(val) => handleInputChange('cm13_output_dir', val)}
                   />
 
-                  <div className="flex items-center gap-4 pt-6">
+                  <div className="flex flex-col justify-center gap-2.5 pt-4">
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={inputs.cm13_add_to_obs_templates}
+                        onChange={(e) => handleInputChange('cm13_add_to_obs_templates', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                      />
+                      <span>
+                        Add imported forms to <strong>All Observation Templates</strong>
+                        <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          Appends imported top-level form sets after API apply while preserving all existing hospital templates.
+                        </span>
+                      </span>
+                    </label>
                     <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
                       <input
                         type="checkbox"
@@ -735,6 +936,347 @@ const Legacy21ToolsPage = () => {
               </div>
             )}
 
+            {/* CM-16 */}
+            {selectedToolId === 'cm16_legacy_config_merge' && (
+              <div className="space-y-5">
+                {/* Source of Existing Hospital Configs */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                      1. Hospital&apos;s Existing Bahmni Configs (app.json &amp; formConditions.js)
+                    </label>
+                    <div className="flex flex-wrap rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('cm16_source_mode', 'live')}
+                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                          inputs.cm16_source_mode === 'live'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Fetch Live via HTTPS (No SSH)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('cm16_source_mode', 'upload')}
+                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                          inputs.cm16_source_mode === 'upload'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Upload Existing Files
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('cm16_source_mode', 'ssh')}
+                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                          inputs.cm16_source_mode === 'ssh'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        SSH (Fetch, Merge &amp; Deploy)
+                      </button>
+                    </div>
+                  </div>
+
+                  {inputs.cm16_source_mode === 'live' ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                          Saved Server Connection
+                        </label>
+                        <select
+                          value={inputs.cm16_server_type}
+                          onChange={(e) => handleInputChange('cm16_server_type', e.target.value)}
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        >
+                          <option value="bahmni">Bahmni 0.93 (Saved Connection)</option>
+                          <option value="openmrs">OpenMRS Connection</option>
+                        </select>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Automatically reads <code className="text-[11px]">/bahmni_config/openmrs/apps/clinical/app.json</code> &amp;{' '}
+                          <code className="text-[11px]">formConditions.js</code> over HTTPS without SSH.
+                        </p>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <TextInput
+                          label="Custom Hospital Bahmni URL (Optional Override)"
+                          value={inputs.cm16_base_url}
+                          onChange={(e) => handleInputChange('cm16_base_url', e.target.value)}
+                          placeholder="e.g. https://172.16.75.128 or https://hospital-emr.local/openmrs"
+                        />
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Leave blank to use the saved Bahmni connection URL, or enter any hospital&apos;s Bahmni IP/URL.
+                        </p>
+                      </div>
+                    </div>
+                  ) : inputs.cm16_source_mode === 'ssh' ? (
+                    <div className="space-y-4">
+                      {/* Saved Vault SSH Connection Banner */}
+                      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
+                        savedSshConn?.has_secret
+                          ? 'bg-teal-50/60 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200'
+                          : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                      }`}>
+                        <div className="flex items-start gap-2.5">
+                          <Terminal className="w-4 h-4 shrink-0 mt-0.5 text-teal-600 dark:text-teal-400" />
+                          <div className="space-y-0.5">
+                            <div className="font-semibold">
+                              {savedSshConn?.has_secret
+                                ? `Using Saved SSH Connection: ${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}`
+                                : 'Bahmni Server (SSH) password is not saved in Settings & Connections yet'}
+                            </div>
+                            <div className="text-[11px] opacity-80">
+                              {savedSshConn?.has_secret
+                                ? 'Encrypted credentials loaded automatically from Settings & Connections.'
+                                : 'Configure it once in Settings & Connections, or expand the override fields below for a one-off hospital.'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Link
+                            to="/settings"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs"
+                          >
+                            <SettingsIcon className="w-3.5 h-3.5" />
+                            <span>Settings &amp; Connections</span>
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => setShowSshOverride((v) => !v)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-100/60 dark:hover:bg-teal-900/40 cursor-pointer"
+                          >
+                            {showSshOverride ? 'Hide Overrides' : 'Override for this run'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {(showSshOverride || !savedSshConn?.has_secret) && (
+                        <div className="space-y-3 p-3.5 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Optional Per-Run SSH Overrides (leave blank to use Settings &amp; Connections vault)
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <TextInput
+                              label="SSH Host / IP Override"
+                              value={inputs.cm16_ssh_host}
+                              onChange={(e) => handleInputChange('cm16_ssh_host', e.target.value)}
+                              placeholder={savedSshConn?.base_url || '172.16.75.128'}
+                            />
+                            <TextInput
+                              label="SSH Port Override"
+                              value={String(inputs.cm16_ssh_port)}
+                              onChange={(e) => handleInputChange('cm16_ssh_port', e.target.value)}
+                              placeholder="22"
+                            />
+                            <TextInput
+                              label="SSH Username Override"
+                              value={inputs.cm16_ssh_user}
+                              onChange={(e) => handleInputChange('cm16_ssh_user', e.target.value)}
+                              placeholder={savedSshConn?.username || 'root'}
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-1.5">
+                              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                                SSH Password Override
+                              </label>
+                              <input
+                                type="password"
+                                value={inputs.cm16_ssh_password}
+                                onChange={(e) => handleInputChange('cm16_ssh_password', e.target.value)}
+                                placeholder={
+                                  savedSshConn?.has_secret
+                                    ? 'Leave blank to use saved vault password'
+                                    : 'Enter SSH password (or save it in Settings)'
+                                }
+                                autoComplete="new-password"
+                                className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+                              />
+                            </div>
+                            <TextInput
+                              label="Remote Clinical Config Directory Override"
+                              value={inputs.cm16_ssh_remote_dir}
+                              onChange={(e) => handleInputChange('cm16_ssh_remote_dir', e.target.value)}
+                              placeholder="/var/www/bahmni_config/openmrs/apps/clinical"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* SSH Connection Test & Safety Toggle */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            loading={sshTesting}
+                            icon={<Terminal className="w-4 h-4 mr-1.5" />}
+                            onClick={handleTestSsh}
+                          >
+                            Test SSH Connection
+                          </Button>
+                          {sshTestResult && (
+                            <span
+                              className={`text-xs font-medium ${
+                                sshTestResult.ok
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {sshTestResult.message}
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className={`p-3 rounded-xl border transition-all ${
+                            inputs.cm16_ssh_deploy
+                              ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
+                              : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <span
+                                className={`text-xs font-bold ${
+                                  inputs.cm16_ssh_deploy
+                                    ? 'text-amber-800 dark:text-amber-300'
+                                    : 'text-teal-800 dark:text-teal-300'
+                                }`}
+                              >
+                                {inputs.cm16_ssh_deploy
+                                  ? '⚠️ Deploy Merged Configs via SSH (with Remote Backup)'
+                                  : '🛡️ Safe SSH Dry-Run (Fetch & Merge Locally Only)'}
+                              </span>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                {inputs.cm16_ssh_deploy
+                                  ? 'Creates timestamped CentOS backup, writes in-place (SELinux-safe), and verifies JSON + HTTP 200.'
+                                  : 'Reads server configs via SSH and produces merged files locally without modifying CentOS.'}
+                              </p>
+                            </div>
+                            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                className="sr-only peer"
+                                checked={inputs.cm16_ssh_deploy}
+                                onChange={(e) => handleInputChange('cm16_ssh_deploy', e.target.checked)}
+                              />
+                              <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <FileDropzone
+                        id="cm16_existing_app_upload"
+                        label="Hospital's Existing app.json"
+                        accept=".json"
+                        filePath={inputs.cm16_existing_app_file}
+                        uploading={uploadingField === 'cm16_existing_app_file'}
+                        onFileSelect={(file) => handleFileUpload(file, 'cm16_existing_app_file')}
+                        onRemove={() => handleInputChange('cm16_existing_app_file', '')}
+                        helperText="Drop existing /bahmni_config/openmrs/apps/clinical/app.json"
+                      />
+                      <FileDropzone
+                        id="cm16_existing_fc_upload"
+                        label="Hospital's Existing formConditions.js"
+                        accept=".js"
+                        filePath={inputs.cm16_existing_fc_file}
+                        uploading={uploadingField === 'cm16_existing_fc_file'}
+                        onFileSelect={(file) => handleFileUpload(file, 'cm16_existing_fc_file')}
+                        onRemove={() => handleInputChange('cm16_existing_fc_file', '')}
+                        helperText="Drop existing /bahmni_config/openmrs/apps/clinical/formConditions.js"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Source of Generated IMNID Configs */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                      2. Generated IMNID Config Files (from CM-13)
+                    </label>
+                    <div className="flex rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => setCm16GeneratedSource('zip')}
+                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                          cm16GeneratedSource === 'zip'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        CM-13 Result ZIP
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCm16GeneratedSource('files')}
+                        className={`px-3 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                          cm16GeneratedSource === 'files'
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Individual Files
+                      </button>
+                    </div>
+                  </div>
+
+                  {cm16GeneratedSource === 'zip' ? (
+                    <FileDropzone
+                      id="cm16_generated_zip_upload"
+                      label="CM-13 Result ZIP Archive"
+                      accept=".zip"
+                      filePath={inputs.cm16_generated_zip_file}
+                      uploading={uploadingField === 'cm16_generated_zip_file'}
+                      onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_zip_file')}
+                      onRemove={() => handleInputChange('cm16_generated_zip_file', '')}
+                      helperText="Drop legacy21_import_result_*.zip (auto-extracts config/conceptSetUI.json and config/formConditions.js)"
+                    />
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <FileDropzone
+                        id="cm16_generated_ui_upload"
+                        label="Generated conceptSetUI.json"
+                        accept=".json"
+                        filePath={inputs.cm16_generated_ui_file}
+                        uploading={uploadingField === 'cm16_generated_ui_file'}
+                        onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_ui_file')}
+                        onRemove={() => handleInputChange('cm16_generated_ui_file', '')}
+                        helperText="Drop generated config/conceptSetUI.json"
+                      />
+                      <FileDropzone
+                        id="cm16_generated_fc_upload"
+                        label="Generated formConditions.js"
+                        accept=".js"
+                        filePath={inputs.cm16_generated_fc_file}
+                        uploading={uploadingField === 'cm16_generated_fc_file'}
+                        onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_fc_file')}
+                        onRemove={() => handleInputChange('cm16_generated_fc_file', '')}
+                        helperText="Drop generated config/formConditions.js"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <DirectoryPicker
+                  label="Output Destination Directory"
+                  value={inputs.cm16_output_dir}
+                  onChange={(val) => handleInputChange('cm16_output_dir', val)}
+                />
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               {isRunning && (
                 <Button
@@ -747,7 +1289,12 @@ const Legacy21ToolsPage = () => {
               )}
 
               <Button
-                variant={inputs.cm13_apply && selectedToolId === 'cm13_legacy_import' ? 'warning' : 'primary'}
+                variant={
+                  (inputs.cm13_apply && selectedToolId === 'cm13_legacy_import') ||
+                  (inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_deploy && selectedToolId === 'cm16_legacy_config_merge')
+                    ? 'warning'
+                    : 'primary'
+                }
                 icon={<Play className="w-4 h-4 mr-1.5" />}
                 loading={isRunning}
                 disabled={isViewer || isRunning}
@@ -759,6 +1306,10 @@ const Legacy21ToolsPage = () => {
                   ? inputs.cm13_apply
                     ? 'Execute Live Bulk Import'
                     : 'Run Safe Dry-Run Plan'
+                  : selectedToolId === 'cm16_legacy_config_merge' && inputs.cm16_source_mode === 'ssh'
+                  ? inputs.cm16_ssh_deploy
+                    ? 'Merge & Deploy to CentOS via SSH'
+                    : 'Run Safe SSH Fetch & Merge (Dry-Run)'
                   : `Execute ${currentTool.name}`}
               </Button>
             </div>
@@ -779,18 +1330,92 @@ const Legacy21ToolsPage = () => {
           title="Legacy Operation Status"
         />
 
+        {localSavedSummary && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{localSavedSummary}</span>
+          </div>
+        )}
+
+        {selectedToolId === 'cm16_legacy_config_merge' && jobState?.artifacts?.ssh_deployment?.ok && (
+          <Card className="border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20">
+            <CardHeader>
+              <CardTitle className="text-sm text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                SSH Deployment Verified on {jobState.artifacts.ssh_deployment.host}
+              </CardTitle>
+              <CardDescription>
+                Deployed <code className="text-xs">{(jobState.artifacts.ssh_deployment.deployed_files || []).join(', ')}</code> to{' '}
+                <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_clinical_dir}</code>. Remote backup saved at{' '}
+                <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_backup_dir}</code>.
+                {jobState.artifacts.ssh_deployment.http_app_status
+                  ? ` Apache HTTPS check: app.json=${jobState.artifacts.ssh_deployment.http_app_status}, formConditions.js=${jobState.artifacts.ssh_deployment.http_fc_status}.`
+                  : ''}{' '}
+                Hard-refresh Bahmni Clinical Consultation (<strong>Ctrl+Shift+R</strong>).
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        )}
+
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge') &&
+          Array.isArray(jobState?.artifacts?.merged_config_files) &&
+          jobState.artifacts.merged_config_files.length > 0 && (
+            <Card className="border-teal-300 dark:border-teal-800">
+              <CardHeader>
+                <CardTitle className="text-sm text-teal-800 dark:text-teal-200">
+                  Ready-to-Deploy Merged Bahmni Clinical Config Files
+                </CardTitle>
+                <CardDescription>
+                  Safely merged with this hospital&apos;s existing server configs (all existing rules and UI settings preserved; originals saved in{' '}
+                  <code className="text-xs">backup/</code>). Copy <code className="text-xs">app.json</code> and{' '}
+                  <code className="text-xs">formConditions.js</code> to{' '}
+                  <code className="text-xs">/var/www/bahmni_config/openmrs/apps/clinical/</code>.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex flex-wrap gap-2.5">
+                  {jobState.artifacts.merged_config_files.map((cf) => (
+                    <Button
+                      key={cf.path}
+                      variant="primary"
+                      size="sm"
+                      icon={<Download className="w-4 h-4 mr-1.5" />}
+                      onClick={() => downloadConfigFile(cf.path, cf.name)}
+                    >
+                      Merged {cf.name}
+                    </Button>
+                  ))}
+                </div>
+                {Array.isArray(jobState?.artifacts?.backup_config_files) &&
+                  jobState.artifacts.backup_config_files.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Hospital originals (backup):</span>
+                      {jobState.artifacts.backup_config_files.map((bf) => (
+                        <Button
+                          key={bf.path}
+                          variant="secondary"
+                          size="sm"
+                          icon={<Download className="w-3.5 h-3.5 mr-1" />}
+                          onClick={() => downloadConfigFile(bf.path, `backup_${bf.name}`)}
+                        >
+                          {bf.name}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+              </CardContent>
+            </Card>
+          )}
+
         {selectedToolId === 'cm13_legacy_import' &&
           Array.isArray(jobState?.artifacts?.config_files) &&
           jobState.artifacts.config_files.length > 0 && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Generated Bahmni Clinical Config Files</CardTitle>
+                <CardTitle className="text-sm">Adapted IMNID Config Files (Standalone)</CardTitle>
                 <CardDescription>
-                  Adapted to this server&apos;s exact imported/reused concept names (suffixes and casing). Copy{' '}
-                  <code className="text-xs">formConditions.js</code> and{' '}
-                  <code className="text-xs">conceptSetUI.json</code> to{' '}
-                  <code className="text-xs">bahmni_config/openmrs/apps/clinical/</code> (also included inside the{' '}
-                  <code className="text-xs">config/</code> folder of the result ZIP).
+                  Standalone IMNID-only files adapted to this server&apos;s exact imported/reused concept names (also included inside{' '}
+                  <code className="text-xs">config/</code> of the result ZIP).
                 </CardDescription>
               </CardHeader>
               <CardContent>

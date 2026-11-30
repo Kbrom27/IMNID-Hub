@@ -194,6 +194,37 @@ export async function saveBlobToDirectory(dirHandle, fileName, blob) {
 }
 
 /**
+ * Save a Blob into a nested relative path (e.g. "config/merged/app.json") inside
+ * a FileSystemDirectoryHandle, creating subdirectories automatically.
+ */
+export async function saveBlobToNestedDirectory(dirHandle, relativePath, blob) {
+  if (!dirHandle || typeof dirHandle.getDirectoryHandle !== 'function') {
+    throw new Error('Invalid directory handle');
+  }
+  const granted = await verifyDirectoryPermission(dirHandle, true);
+  if (!granted) {
+    throw new Error('Permission to write to the chosen directory was not granted by the browser.');
+  }
+  const parts = String(relativePath || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((p) => p && p !== '.' && p !== '..');
+  if (parts.length === 0) {
+    throw new Error('Invalid relative path');
+  }
+  let currentDir = dirHandle;
+  for (let i = 0; i < parts.length - 1; i++) {
+    currentDir = await currentDir.getDirectoryHandle(parts[i], { create: true });
+  }
+  const fileName = parts[parts.length - 1];
+  const fileHandle = await currentDir.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(blob);
+  await writable.close();
+  return fileHandle;
+}
+
+/**
  * Prompt user to select destination file location using native OS Save As dialog
  */
 export async function saveBlobWithPicker(fileName, blob) {
@@ -220,6 +251,14 @@ export async function saveBlobWithPicker(fileName, blob) {
     json: {
       description: 'JSON Document (*.json)',
       accept: { 'application/json': ['.json'] },
+    },
+    js: {
+      description: 'JavaScript File (*.js)',
+      accept: { 'application/javascript': ['.js'] },
+    },
+    txt: {
+      description: 'Text File (*.txt)',
+      accept: { 'text/plain': ['.txt'] },
     },
     zip: {
       description: 'ZIP Archive (*.zip)',

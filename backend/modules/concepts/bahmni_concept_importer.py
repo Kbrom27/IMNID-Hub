@@ -54,6 +54,7 @@ import re
 import sys
 import time
 import unicodedata
+import urllib.parse
 import uuid as uuidlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -77,6 +78,10 @@ CREATES = ("CREATE", "CREATE_RENAMED")
 
 LIVE_CUSTOM = ("custom:(uuid,name:(name),datatype:(name),set,"
                "setMembers:(uuid,name:(name)),answers:(uuid,name:(name)))")
+
+ALL_OBS_TEMPLATES_NAME = "All Observation Templates"
+OBS_TEMPLATES_CUSTOM = ("custom:(uuid,display,name:(name),names:(name,conceptNameType),"
+                        "set,setMembers:(uuid,display))")
 
 
 # --------------------------------------------------------------------------
@@ -148,9 +153,9 @@ class StopRun(Exception):
 # Phase 0 - the server export
 # --------------------------------------------------------------------------
 class ServerEntry:
-    __slots__ = ("uuid", "name", "short", "cid", "datatype", "answers_raw", "order")
+    __slots__ = ("uuid", "name", "short", "cid", "datatype", "answers_raw", "order", "is_set")
 
-    def __init__(self, uuid, name, short, cid, datatype, answers_raw, order):
+    def __init__(self, uuid, name, short, cid, datatype, answers_raw, order, is_set=None):
         self.uuid = uuid
         self.name = name
         self.short = short
@@ -158,6 +163,18 @@ class ServerEntry:
         self.datatype = datatype
         self.answers_raw = answers_raw
         self.order = order
+        self.is_set = is_set
+
+
+def _parse_optional_bool(val: Any) -> Optional[bool]:
+    if isinstance(val, bool):
+        return val
+    s = str(val or "").strip().lower()
+    if s in ("true", "1", "yes", "y"):
+        return True
+    if s in ("false", "0", "no", "n"):
+        return False
+    return None
 
 
 class ServerExport:
@@ -176,7 +193,7 @@ class ServerExport:
         self._answer_cache: Dict[str, Optional[List[str]]] = {}
 
     def add(self, uuid: str, name: str, short: str, cid: str, datatype: str,
-            answers_raw: str) -> None:
+            answers_raw: str, is_set: Optional[bool] = None) -> None:
         uuid = (uuid or "").strip()
         name = clean(name)
         if not uuid or not name:
@@ -187,7 +204,7 @@ class ServerExport:
             return
         dt = DATATYPES.get((datatype or "").strip().lower(), (datatype or "").strip())
         e = ServerEntry(uuid, name, clean(short), (cid or "").strip(), dt,
-                        answers_raw or "", len(self.entries))
+                        answers_raw or "", len(self.entries), _parse_optional_bool(is_set))
         self.entries.append(e)
         self.by_uuid[uuid.lower()] = e
         self.by_name.setdefault(norm(name), []).append(e)
@@ -197,9 +214,15 @@ class ServerExport:
         """Build from dicts using the canonical column names (used by tests)."""
         ex = cls()
         for r in rows:
+            is_set = (
+                r.get("EMR Concept Is Set")
+                if "EMR Concept Is Set" in r
+                else r.get("Is Set", r.get("is_set", r.get("set")))
+            )
             ex.add(r.get("EMR Concept UUID", ""), r.get("EMR Concept Fully Specified Name", ""),
                    r.get("EMR Concept short name", ""), r.get("EMR Concept ID", ""),
-                   r.get("EMR concept Data Type", ""), r.get("EMR Options (Answers)", ""))
+                   r.get("EMR concept Data Type", ""), r.get("EMR Options (Answers)", ""),
+                   is_set=is_set)
         return ex
 
     @classmethod
@@ -229,6 +252,7 @@ class ServerExport:
             i_id = idx("emr concept id")
             i_dt = idx("emr concept data type")
             i_ans = idx("emr options (answers)")
+            i_set = idx("emr concept is set", "is set", "is_set", "set")
             if i_name is None or i_uuid is None or i_dt is None:
                 raise SystemExit("ERROR: export file is missing one of the columns "
                                  "'EMR Concept Fully Specified Name', 'EMR Concept UUID', "
@@ -241,7 +265,8 @@ class ServerExport:
                 if not any((c or "").strip() for c in cells):
                     continue
                 ex.add(cell(cells, i_uuid), cell(cells, i_name), cell(cells, i_short),
-                       cell(cells, i_id), cell(cells, i_dt), cell(cells, i_ans))
+                       cell(cells, i_id), cell(cells, i_dt), cell(cells, i_ans),
+                       is_set=cell(cells, i_set) if i_set is not None else None)
         return ex
 
     # ------------------------------------------------------------------
@@ -993,8 +1018,19 @@ class Plan:
                                   else "set members differ (live read)")
 
     def not_a_set(self, e: ServerEntry) -> bool:
+        if e.is_set is not None:
+            return not e.is_set
         data = self.live.get(e.uuid)
         return data is not None and not data.get("set")
+
+    def server_is_set(self, e: ServerEntry) -> bool:
+        """Return True if server concept ``e`` has isSet=True (even with 0 members)."""
+        if e.is_set is not None:
+            return e.is_set
+        if self.live.fetch is None:
+            return False
+        data = self.live.get(e.uuid)
+        return bool(data and data.get("set"))
 
     def check_name(self, r: Rec, name: str) -> Tuple[str, Any, str]:
         """-> ('REUSE', entry, why) | ('MERGE', rec, why) | ('FREE', None, '') |
@@ -1014,6 +1050,10 @@ class Plan:
                     why = "plain N/A concept" if ok else "server N/A concept is a set or unverifiable"
                 else:
                     ok, why = True, "same name and datatype"
+                if ok and (r.dtype != "N/A" or e.is_set is True):
+                    if self.server_is_set(e):
+                        ok = False
+                        why = "server concept is a set"
                 if ok:
                     return "REUSE", e, why
                 whys.append("server concept %s: %s" % (e.uuid, why))
@@ -1775,6 +1815,269 @@ def _post_create_numeric(r: Rec, api: ApiClient, res: ExecResult) -> None:
 
 
 # --------------------------------------------------------------------------
+# Post-import registration in 'All Observation Templates'
+# --------------------------------------------------------------------------
+def collect_imported_forms(
+    plan: Plan,
+    require_executed: bool = False,
+    template_set_name: str = ALL_OBS_TEMPLATES_NAME,
+) -> List[Tuple[str, str, str]]:
+    """Return ordered unique ``(uuid, final_name, action)`` tuples for top-level imported forms."""
+    out: List[Tuple[str, str, str]] = []
+    seen_rids: Set[int] = set()
+    seen_uuids: Set[str] = set()
+    skip_norm = norm(template_set_name)
+
+    for r in plan.recs:
+        if not r.is_form:
+            continue
+        c = plan.canon(r)
+        if c.rid in seen_rids:
+            continue
+        seen_rids.add(c.rid)
+        if c.kind != "set" or c.action not in ("CREATE", "CREATE_RENAMED", "REUSE"):
+            continue
+        if not c.final_name or norm(c.final_name) == skip_norm:
+            continue
+        if c.action in CREATES:
+            if require_executed and c.exec_status not in ("CREATED", "ALREADY"):
+                continue
+            fuuid = (c.created_uuid or c.final_uuid or "").strip()
+        else:
+            fuuid = (c.final_uuid or c.matched or "").strip()
+        if not fuuid or fuuid.lower() in seen_uuids:
+            continue
+        seen_uuids.add(fuuid.lower())
+        out.append((fuuid, c.final_name, c.action))
+    return out
+
+
+def _concept_matches_name(concept_obj: dict, target_norm: str) -> bool:
+    name_obj = concept_obj.get("name")
+    if isinstance(name_obj, dict) and norm(name_obj.get("name") or "") == target_norm:
+        return True
+    if norm(concept_obj.get("display") or "") == target_norm:
+        return True
+    for n in (concept_obj.get("names") or []):
+        if isinstance(n, dict) and norm(n.get("name") or "") == target_norm:
+            return True
+    return False
+
+
+def find_obs_templates_concept(
+    api: ApiClient,
+    export: ServerExport,
+    template_set_name: str = ALL_OBS_TEMPLATES_NAME,
+) -> Tuple[Optional[dict], Optional[str]]:
+    """Locate the live 'All Observation Templates' concept set (with full live setMembers)."""
+    target_norm = norm(template_set_name)
+
+    # 1. Fast exact UUID lookup from the server export snapshot, verified live
+    candidates = list(export.by_name.get(target_norm, []))
+    candidates.sort(key=lambda e: (0 if e.is_set is True else (1 if e.datatype == "N/A" else 2)))
+    for ent in candidates:
+        if not ent.uuid:
+            continue
+        try:
+            r = api.get("/concept/%s?v=%s" % (ent.uuid, OBS_TEMPLATES_CUSTOM))
+        except (StopRun, RequestFailed) as exc:
+            return None, str(exc)
+        if r.status == 200 and isinstance(r.data, dict) and isinstance(r.data.get("setMembers"), list):
+            return r.data, None
+
+    # 2. Fallback live search by exact name
+    try:
+        q = urllib.parse.quote(template_set_name, safe="")
+        r = api.get("/concept?q=%s&v=%s" % (q, OBS_TEMPLATES_CUSTOM))
+    except (StopRun, RequestFailed) as exc:
+        return None, str(exc)
+    if r.status != 200 or not isinstance(r.data, dict):
+        return None, "GET /concept?q=... returned HTTP %s" % r.status
+
+    matches = [
+        item for item in (r.data.get("results") or [])
+        if isinstance(item, dict)
+        and item.get("uuid")
+        and isinstance(item.get("setMembers"), list)
+        and _concept_matches_name(item, target_norm)
+    ]
+    if not matches:
+        return None, "concept '%s' not found on server" % template_set_name
+    matches.sort(key=lambda item: (0 if item.get("set") is True else 1))
+    return matches[0], None
+
+
+def _extract_member_uuids(concept_obj: dict) -> List[str]:
+    out: List[str] = []
+    seen: Set[str] = set()
+    for m in (concept_obj.get("setMembers") or []):
+        mu = (m.get("uuid") or "").strip() if isinstance(m, dict) else (m.strip() if isinstance(m, str) else "")
+        if mu and mu.lower() not in seen:
+            out.append(mu)
+            seen.add(mu.lower())
+    return out
+
+
+def _format_form_names(names: List[str], limit: int = 12) -> str:
+    if len(names) <= limit:
+        return ", ".join(names)
+    return "%s (+%d more)" % (", ".join(names[:limit]), len(names) - limit)
+
+
+def _aot_log(
+    exec_logs: List[Dict[str, str]],
+    sev: str,
+    code: str,
+    uuid_str: str,
+    detail: str,
+    template_set_name: str = ALL_OBS_TEMPLATES_NAME,
+) -> None:
+    exec_logs.append({
+        "severity": sev,
+        "code": code,
+        "kind": "set",
+        "file": "",
+        "row": "",
+        "name": template_set_name,
+        "uuid": uuid_str,
+        "detail": detail,
+    })
+
+
+def register_forms_in_obs_templates(
+    plan: Plan,
+    export: ServerExport,
+    api: Optional[ApiClient],
+    apply: bool,
+    mode: str,
+    exec_logs: List[Dict[str, str]],
+    template_set_name: str = ALL_OBS_TEMPLATES_NAME,
+) -> Optional[str]:
+    """Append imported top-level form sets to Bahmni's 'All Observation Templates' concept set.
+
+    Preserves all existing setMembers in their existing order and never modifies anything
+    during dry-runs or CSV mode. Returns a human-readable summary line (or None if no forms).
+    """
+    planned_forms = collect_imported_forms(plan, require_executed=False, template_set_name=template_set_name)
+    if not planned_forms:
+        return None
+
+    if mode != "api":
+        return (
+            "%s: %d top-level form(s) detected (skipped in %s mode; register after uploading CSVs): %s"
+            % (template_set_name, len(planned_forms), mode.upper(),
+               _format_form_names([n for _, n, _ in planned_forms]))
+        )
+
+    if not apply:
+        if api is None:
+            return (
+                "%s (offline dry-run): %d form(s) planned to be added on --apply: %s"
+                % (template_set_name, len(planned_forms),
+                   _format_form_names([n for _, n, _ in planned_forms]))
+            )
+        aot, err = find_obs_templates_concept(api, export, template_set_name)
+        if aot is None:
+            msg = "%s (dry-run): %s" % (template_set_name, err or "not found")
+            _aot_log(exec_logs, "WARNING", "OBS_TEMPLATES_NOT_FOUND", "", msg, template_set_name)
+            return msg
+        aot_uuid = (aot.get("uuid") or "").strip()
+        existing = _extract_member_uuids(aot)
+        existing_set = {u.lower() for u in existing}
+        to_add = [(u, n) for u, n, _ in planned_forms if u.lower() != aot_uuid.lower() and u.lower() not in existing_set]
+        already = [n for u, n, _ in planned_forms if u.lower() in existing_set]
+        if not to_add:
+            return (
+                "%s (dry-run, %s): all %d form(s) already present (%d existing members); no update needed."
+                % (template_set_name, aot_uuid, len(already), len(existing))
+            )
+        return (
+            "%s (dry-run, %s): %d existing member(s); would add %d form(s) (%d already present): %s"
+            % (template_set_name, aot_uuid, len(existing), len(to_add), len(already),
+               _format_form_names([n for _, n in to_add]))
+        )
+
+    # ---- Live API Apply mode ------------------------------------------------
+    if api is None:
+        return None
+    executed_forms = collect_imported_forms(plan, require_executed=True, template_set_name=template_set_name)
+    if not executed_forms:
+        msg = "%s: no successfully imported forms to add (all planned forms failed or were skipped)." % template_set_name
+        _aot_log(exec_logs, "WARNING", "OBS_TEMPLATES_NO_FORMS", "", msg, template_set_name)
+        return msg
+
+    aot, err = find_obs_templates_concept(api, export, template_set_name)
+    if aot is None or not isinstance(aot.get("setMembers"), list):
+        msg = "WARNING: could not locate '%s' on server (%s); forms were imported but not added to observation templates." % (
+            template_set_name, err or "missing setMembers"
+        )
+        _aot_log(exec_logs, "WARNING", "OBS_TEMPLATES_NOT_FOUND", "", msg, template_set_name)
+        return msg
+
+    aot_uuid = (aot.get("uuid") or "").strip()
+    existing = _extract_member_uuids(aot)
+    seen = {u.lower() for u in existing}
+    to_add: List[Tuple[str, str]] = []
+    already: List[str] = []
+    for fuuid, fname, _ in executed_forms:
+        if fuuid.lower() == aot_uuid.lower():
+            continue
+        if fuuid.lower() in seen:
+            already.append(fname)
+            continue
+        seen.add(fuuid.lower())
+        to_add.append((fuuid, fname))
+
+    if not to_add:
+        msg = "%s (%s): all %d imported form(s) already present (%d existing members); no update needed." % (
+            template_set_name, aot_uuid, len(already), len(existing)
+        )
+        _aot_log(exec_logs, "INFO", "OBS_TEMPLATES_ALREADY_PRESENT", aot_uuid, msg, template_set_name)
+        return msg
+
+    merged_members = existing + [u for u, _ in to_add]
+    added_names = [n for _, n in to_add]
+    say("Updating '%s' (%s) with %d new form(s) (existing: %d -> total: %d) ..." % (
+        template_set_name, aot_uuid, len(to_add), len(existing), len(merged_members)
+    ))
+
+    updated_ok = False
+    fail_detail = ""
+    try:
+        resp = api.post("/concept/%s" % aot_uuid, {"set": True, "setMembers": merged_members})
+        if resp.status in (200, 201):
+            updated_ok = True
+        else:
+            fail_detail = "HTTP %s %s" % (resp.status, (resp.text or "")[:300])
+    except PostUncertain as exc:
+        # Verify whether the server actually applied the update before reporting failure
+        try:
+            chk = api.get("/concept/%s?v=%s" % (aot_uuid, OBS_TEMPLATES_CUSTOM))
+            if chk.status == 200 and isinstance(chk.data, dict):
+                live_set = {u.lower() for u in _extract_member_uuids(chk.data)}
+                if all(u.lower() in live_set for u, _ in to_add):
+                    updated_ok = True
+        except Exception:
+            pass
+        if not updated_ok:
+            fail_detail = "POST ended unclearly: %s" % exc
+    except (StopRun, RequestFailed) as exc:
+        fail_detail = str(exc)
+
+    if updated_ok:
+        msg = "%s (%s): added %d form(s) (%d existing -> %d total, %d already present): %s" % (
+            template_set_name, aot_uuid, len(to_add), len(existing), len(merged_members),
+            len(already), _format_form_names(added_names)
+        )
+        _aot_log(exec_logs, "INFO", "OBS_TEMPLATES_UPDATED", aot_uuid, msg, template_set_name)
+        return msg
+
+    msg = "WARNING: failed to update '%s' (%s): %s" % (template_set_name, aot_uuid, fail_detail)
+    _aot_log(exec_logs, "WARNING", "OBS_TEMPLATES_UPDATE_FAILED", aot_uuid, msg, template_set_name)
+    return msg
+
+
+# --------------------------------------------------------------------------
 # --check-only
 # --------------------------------------------------------------------------
 def run_check_only(args: argparse.Namespace) -> int:
@@ -1860,8 +2163,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--batch-pause-s", type=float, default=5, help="pause after each batch (default 5)")
     p.add_argument("--max-latency-ms", type=int, default=1500,
                    help="rolling average latency above which the delay doubles (default 1500)")
-    p.add_argument("--max-live-reads", type=int, default=200,
-                   help="cap on single-concept reads from the live server; -1 = unlimited (default 200)")
+    p.add_argument("--max-live-reads", type=int, default=1000,
+                   help="cap on single-concept reads from the live server; -1 = unlimited (default 1000)")
     p.add_argument("--run-window", help="only send requests between HH:MM-HH:MM (local time)")
     p.add_argument("--export-max-age-days", type=int, default=3,
                    help="warn when the export file is older than this (default 3)")
@@ -1876,6 +2179,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "(defaults to bundled bahmni_config/)")
     p.add_argument("--no-config", action="store_true",
                    help="skip generating adapted Bahmni config/formConditions.js and config/conceptSetUI.json")
+    p.add_argument("--existing-app-json",
+                   help="optional local path to hospital's existing app.json for merging conceptSetUI")
+    p.add_argument("--existing-form-conditions",
+                   help="optional local path to hospital's existing formConditions.js for merging")
+    p.add_argument("--no-obs-templates", action="store_true",
+                   help="skip adding imported top-level forms to 'All Observation Templates'")
     return p
 
 
@@ -1982,9 +2291,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         files = write_upload_files(plan, args.out_dir, args.csv_chunk_size)
         say("Wrote %d upload file(s) + upload_order.txt in %s" % (len(files), args.out_dir))
 
+    # ---- register top-level imported forms in Bahmni 'All Observation Templates'
+    obs_tpl_summary: Optional[str] = None
+    if not getattr(args, "no_obs_templates", False) and not stop_msg:
+        try:
+            obs_tpl_summary = register_forms_in_obs_templates(
+                plan=plan,
+                export=export,
+                api=api,
+                apply=bool(args.apply),
+                mode=args.mode,
+                exec_logs=exec_logs,
+            )
+            if obs_tpl_summary:
+                say(obs_tpl_summary)
+        except Exception as obs_exc:                  # noqa: BLE001
+            obs_tpl_summary = "WARNING: could not update 'All Observation Templates': %s" % obs_exc
+            say(obs_tpl_summary)
+
     # ---- reports & adapted Bahmni clinical config files
     write_reports(plan, args.out_dir, exec_logs)
     cfg_summary: Optional[str] = None
+    merge_summary: Optional[str] = None
     if not getattr(args, "no_config", False):
         try:
             try:
@@ -1997,6 +2325,46 @@ def main(argv: Optional[List[str]] = None) -> int:
             if cfg_res is not None:
                 cfg_summary = cfg_res.summary_line()
                 say(cfg_summary)
+                # Auto-merge into hospital's existing clinical configs when server URL or local files are given
+                ex_app_path = getattr(args, "existing_app_json", None)
+                ex_fc_path = getattr(args, "existing_form_conditions", None)
+                if args.url or ex_app_path or ex_fc_path:
+                    try:
+                        try:
+                            from backend.modules.concepts.bahmni_config_merger import write_merged_configs
+                        except ImportError:
+                            from bahmni_config_merger import write_merged_configs  # type: ignore[no-redef]
+                        cfg_dir_out = cfg_res.output_dir
+                        ui_gen_p = os.path.join(cfg_dir_out, "conceptSetUI.json")
+                        fc_gen_p = os.path.join(cfg_dir_out, "formConditions.js")
+                        def _read_opt(p: Optional[str]) -> Optional[str]:
+                            if not p or not os.path.isfile(p):
+                                return None
+                            with open(p, encoding="utf-8") as _fh:
+                                return _fh.read()
+
+                        new_ui_txt = _read_opt(ui_gen_p)
+                        new_fc_txt = _read_opt(fc_gen_p)
+                        ex_app_txt = _read_opt(ex_app_path)
+                        ex_fc_txt = _read_opt(ex_fc_path)
+                        m_res = write_merged_configs(
+                            out_dir=cfg_dir_out,
+                            new_ui_text=new_ui_txt,
+                            new_fc_text=new_fc_txt,
+                            existing_app_text=ex_app_txt,
+                            existing_fc_text=ex_fc_txt,
+                            base_url=args.url,
+                            insecure=True,
+                        )
+                        if m_res.merged_app_path or m_res.merged_fc_path:
+                            merge_summary = m_res.summary_line()
+                            say(merge_summary)
+                        for w_msg in m_res.warnings:
+                            say("  WARNING (config merge): %s" % w_msg)
+                    except Exception as m_exc:        # noqa: BLE001
+                        m_warn = "WARNING: could not merge with existing hospital clinical configs: %s" % m_exc
+                        say(m_warn)
+                        merge_summary = m_warn
         except Exception as exc:                      # noqa: BLE001
             warn = "WARNING: could not generate Bahmni clinical config files: %s" % exc
             say(warn)
@@ -2010,8 +2378,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if export.file_date:
         info["Export file date"] = export.file_date.isoformat()
     extra = list(extra_summary)
+    if obs_tpl_summary:
+        extra.append(obs_tpl_summary)
     if cfg_summary:
         extra.append(cfg_summary)
+    if merge_summary:
+        extra.append(merge_summary)
     reqs = api.requests_made if api else {}
     extra.append("Requests made: %s (throttle events: %d)" % (
         ", ".join("%s=%d" % kv for kv in sorted(reqs.items())) or "none",

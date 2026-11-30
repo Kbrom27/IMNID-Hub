@@ -7,10 +7,13 @@ from backend.core.security import hash_password, encrypt_secret, decrypt_secret
 from backend.core.connections import normalize_container_url, is_running_in_docker
 import re
 
-def clean_base_url(url: str) -> str:
+def clean_base_url(url: str, system: Optional[str] = None) -> str:
     if not url:
         return url
     url = url.strip()
+    if (system or "").lower() == "bahmni_ssh" or url.lower().startswith("ssh://"):
+        from backend.modules.concepts.bahmni_ssh_deployer import format_ssh_url
+        return format_ssh_url(url)
     if re.match(r"^https?:[^\/]", url):
         url = re.sub(r"^(https?):", r"\1://", url)
     elif not url.startswith("http://") and not url.startswith("https://"):
@@ -123,6 +126,7 @@ def init_db():
             ("dhis2_moh", "DHIS2 MOH (National Aggregate Server)", moh_url, moh_user, encrypt_secret(moh_pwd), 1, now),
             ("openmrs", "OpenMRS 3.x", settings.OPENMRS_URL, settings.OPENMRS_USERNAME, encrypt_secret(settings.OPENMRS_PASSWORD), 1, now),
             ("bahmni", "Bahmni 0.93", settings.BAHMNI_URL, settings.BAHMNI_USERNAME, encrypt_secret(settings.BAHMNI_PASSWORD), 1, now),
+            ("bahmni_ssh", "Bahmni Server (SSH)", settings.BAHMNI_SSH_URL, settings.BAHMNI_SSH_USERNAME, encrypt_secret(settings.BAHMNI_SSH_PASSWORD), 1, now),
             ("redcap", "REDCap", settings.REDCAP_URL, "token_auth", encrypt_secret(settings.REDCAP_TOKEN), 1, now),
             ("mediator", "Mediator", settings.MEDIATOR_URL, "", encrypt_secret(""), 1, now)
         ]
@@ -173,6 +177,16 @@ def init_db():
                 ("dhis2_moh", "DHIS2 MOH (National Aggregate Server)", moh_url, moh_user, encrypt_secret(moh_pwd), 1, now)
             )
 
+        has_bahmni_ssh = conn.execute("SELECT 1 FROM server_connections WHERE system = 'bahmni_ssh'").fetchone()
+        if not has_bahmni_ssh:
+            cursor.execute(
+                """
+                INSERT INTO server_connections (system, name, base_url, username, encrypted_secret, is_active, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("bahmni_ssh", "Bahmni Server (SSH)", settings.BAHMNI_SSH_URL, settings.BAHMNI_SSH_USERNAME, encrypt_secret(settings.BAHMNI_SSH_PASSWORD), 1, now)
+            )
+
         # Clean up legacy host.docker.internal in existing installations running natively
         if not is_running_in_docker():
             cursor.execute("UPDATE server_connections SET base_url = REPLACE(base_url, 'host.docker.internal', 'localhost') WHERE base_url LIKE '%host.docker.internal%'")
@@ -205,7 +219,7 @@ def get_server_connection(system: str) -> Optional[Dict[str, Any]]:
 def update_server_connection(system: str, base_url: str, username: Optional[str], secret: Optional[str], name: Optional[str] = None):
     conn = get_db_connection()
     now = datetime.now(timezone.utc).isoformat()
-    clean_url = clean_base_url(base_url)
+    clean_url = clean_base_url(base_url, system=system)
     existing = conn.execute("SELECT * FROM server_connections WHERE system = ?", (system,)).fetchone()
     if existing:
         enc = encrypt_secret(secret) if secret is not None else existing["encrypted_secret"]

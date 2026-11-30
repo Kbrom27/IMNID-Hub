@@ -238,6 +238,53 @@ class ConceptRules(unittest.TestCase):
         plan, lv = plan_for(tree, ex, Live({uid(900): {"set": True}}), strict=True)
         self.assertEqual(by_name(plan, "a").final_name, "a?")
 
+    def test_non_set_concept_renames_with_question_mark_when_server_same_datatype_is_set(self):
+        ex = [
+            ("Notes", "Text", "", uid(900)),
+            ("PlainText", "Text", "", uid(901)),
+            ("Score", "Numeric", "", uid(902)),
+            ("Yes", "N/A", "", uid(903)),
+            ("Flag", "Coded", "Yes", uid(904)),
+        ]
+        tree = {"f/concepts.csv": ("concept", [
+            C(1, "Notes", "Text"),
+            C(2, "PlainText", "Text"),
+            C(3, "Score", "Numeric"),
+            C(4, "Yes", "N/A"),
+            C(5, "Flag", "Coded", ["Yes"]),
+        ])}
+        live = Live({
+            uid(900): {"datatype": {"name": "Text"}, "set": True, "setMembers": []},
+            uid(901): {"datatype": {"name": "Text"}, "set": False, "setMembers": []},
+            uid(902): {"datatype": {"name": "Numeric"}, "set": True, "setMembers": []},
+            uid(904): {"datatype": {"name": "Coded"}, "set": True, "answers": [{"uuid": uid(903)}], "setMembers": []},
+        })
+        plan, lv = plan_for(tree, ex, live, strict=False)
+        self.assertEqual((by_name(plan, "Notes").action, by_name(plan, "Notes").final_name),
+                         ("CREATE_RENAMED", "Notes?"))
+        self.assertIn("server concept is a set", by_name(plan, "Notes").reason)
+        self.assertEqual((by_name(plan, "PlainText").action, by_name(plan, "PlainText").final_name),
+                         ("REUSE", "PlainText"))
+        self.assertEqual((by_name(plan, "Score").action, by_name(plan, "Score").final_name),
+                         ("CREATE_RENAMED", "Score?"))
+        self.assertEqual((by_name(plan, "Flag").action, by_name(plan, "Flag").final_name),
+                         ("CREATE_RENAMED", "Flag?"))
+        # Offline mode without is_set column keeps existing REUSE behavior
+        plan_off, lv_off = plan_for(tree, ex, None, strict=False)
+        self.assertEqual((by_name(plan_off, "Notes").action, lv_off.count), ("REUSE", 0))
+        # Export CSV carrying optional is_set=True works even offline with 0 live reads
+        ex_with_flag = B.ServerExport.from_rows([
+            {"EMR Concept Fully Specified Name": "Notes", "EMR concept Data Type": "Text",
+             "EMR Options (Answers)": "", "EMR Concept UUID": uid(900), "EMR Concept Is Set": "true"},
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            write_file(td, "f/concepts.csv", "concept", [C(1, "Notes", "Text")])
+            rows = B.scan_folder(td)
+        lv_csv = B.LiveReads(None)
+        plan_csv = B.Plan(rows, ex_with_flag, lv_csv, False)
+        self.assertEqual((by_name(plan_csv, "Notes").action, by_name(plan_csv, "Notes").final_name, lv_csv.count),
+                         ("CREATE_RENAMED", "Notes?", 0))
+
     def test_time_datatype_mapped_to_text_and_avoids_broken_server_time(self):
         tree = {"f/concepts.csv": ("concept", [
             C(1, "Time of Birth", "Time"),
@@ -672,6 +719,215 @@ class Misc(unittest.TestCase):
         ex2 = export_of([("A", "N/A", "", uid(2)), ("B", "N/A", "", uid(3)),
                          ("C", "Coded", "B; A", uid(4))])
         self.assertEqual(ex2.answer_uuids(ex2.by_uuid[uid(4)]), [uid(3), uid(2)])
+
+
+class FakeObsTemplatesApi(FakeApi):
+    """FakeApi extended with All Observation Templates lookup and setMembers update."""
+
+    def __init__(self, aot_uuid=None, aot_members=(), extra_search_results=(), **kwargs):
+        super().__init__(**kwargs)
+        self.aot_uuid = aot_uuid
+        self.aot_members = list(aot_members)
+        self.extra_search_results = list(extra_search_results)
+        self.gets = []
+
+    def _aot_payload(self):
+        return {
+            "uuid": self.aot_uuid,
+            "display": "All Observation Templates",
+            "name": {"name": "All Observation Templates"},
+            "set": True,
+            "setMembers": [{"uuid": u, "display": f"Member {u}"} for u in self.aot_members],
+        }
+
+    def get(self, path):
+        self.gets.append(path)
+        if path.startswith("/concept?q="):
+            results = list(self.extra_search_results)
+            if self.aot_uuid:
+                results.append(self._aot_payload())
+            return B.Resp(200, {"results": results})
+        if self.aot_uuid and path.startswith(f"/concept/{self.aot_uuid}"):
+            return B.Resp(200, self._aot_payload())
+        return super().get(path)
+
+    def post(self, path, body):
+        if self.aot_uuid and path == f"/concept/{self.aot_uuid}":
+            self.posts.append((path, body))
+            self.aot_members = list(body.get("setMembers", []))
+            return B.Resp(200, self._aot_payload())
+        return super().post(path, body)
+
+
+class ObsTemplatesRegistration(unittest.TestCase):
+    def test_adds_only_top_level_forms_preserving_existing_members_and_idempotent(self):
+        aot_uuid = uid(950)
+        hosp_1, hosp_2 = uid(951), uid(952)
+        existing_linked_uuid = uid(953)
+        reused_unlinked_uuid = uid(954)
+        c_bp_srv = uid(955)
+        c_hr_srv = uid(956)
+
+        tree = {
+            "f/concepts.csv": ("concept", [
+                C(1, "BP", "Numeric"),
+                C(2, "HR", "Numeric"),
+                C(3, "New Note", "Text"),
+            ]),
+            "f/concept_sets.csv": ("set", [
+                S(10, "Vitals Section", ["New Note"]),          # child section (is_form=False)
+                S(11, "ANC Form", ["Vitals Section"]),          # top-level CREATE (is_form=True)
+                S(12, "Existing Linked Form", ["BP"]),          # top-level REUSE already in AOT
+                S(13, "Reused Unlinked Form", ["HR"]),          # top-level REUSE not yet in AOT
+            ]),
+        }
+        ex_rows = [
+            ("All Observation Templates", "N/A", "", aot_uuid),
+            ("BP", "Numeric", "", c_bp_srv),
+            ("HR", "Numeric", "", c_hr_srv),
+            ("Existing Linked Form", "N/A", "", existing_linked_uuid),
+            ("Reused Unlinked Form", "N/A", "", reused_unlinked_uuid),
+        ]
+        live = Live({
+            existing_linked_uuid: {"set": True, "setMembers": [{"uuid": c_bp_srv}]},
+            reused_unlinked_uuid: {"set": True, "setMembers": [{"uuid": c_hr_srv}]},
+        })
+        plan, _ = plan_for(tree, ex_rows, live)
+        ex = export_of(ex_rows)
+        api = FakeObsTemplatesApi(
+            aot_uuid=aot_uuid,
+            aot_members=[hosp_1, existing_linked_uuid, hosp_2],
+        )
+        maps = {"datatypes": {}, "classes": {}}
+        with tempfile.TemporaryDirectory() as td:
+            exec_res = B.execute_api(plan, api, B.State(os.path.join(td, "s.jsonl")), maps, 25, 0,
+                                     sleep=lambda s: None)
+            self.assertEqual(exec_res.created, 3)  # New Note, Vitals Section, ANC Form
+            exec_logs = list(exec_res.logs)
+            msg = B.register_forms_in_obs_templates(plan, ex, api, apply=True, mode="api", exec_logs=exec_logs)
+
+        self.assertIn("added 2 form(s) (3 existing -> 5 total, 1 already present)", msg)
+        self.assertIn("ANC Form", msg)
+        self.assertIn("Reused Unlinked Form", msg)
+        self.assertNotIn("Vitals Section", msg)
+
+        aot_posts = [b for p, b in api.posts if p == f"/concept/{aot_uuid}"]
+        self.assertEqual(len(aot_posts), 1)
+        self.assertEqual(
+            aot_posts[0]["setMembers"],
+            [hosp_1, existing_linked_uuid, hosp_2, uid(11), reused_unlinked_uuid],
+        )
+        self.assertTrue(any(l["code"] == "OBS_TEMPLATES_UPDATED" for l in exec_logs))
+
+        # Re-running is idempotent: makes 0 additional POSTs
+        exec_logs_2 = []
+        msg2 = B.register_forms_in_obs_templates(plan, ex, api, apply=True, mode="api", exec_logs=exec_logs_2)
+        self.assertIn("already present", msg2)
+        self.assertEqual(len([b for p, b in api.posts if p == f"/concept/{aot_uuid}"]), 1)
+
+    def test_skips_failed_forms_and_never_posts_when_aot_missing(self):
+        aot_uuid = uid(960)
+        tree = {
+            "f/concepts.csv": ("concept", [C(1, "BadConcept", "Text"), C(2, "GoodConcept", "Text")]),
+            "f/concept_sets.csv": ("set", [
+                S(10, "Failed Form", ["BadConcept"]),
+                S(11, "Good Form", ["GoodConcept"]),
+            ]),
+        }
+        ex = export_of([("All Observation Templates", "N/A", "", aot_uuid)])
+        plan, _ = plan_for(tree, [("All Observation Templates", "N/A", "", aot_uuid)])
+        api = FakeObsTemplatesApi(aot_uuid=aot_uuid, aot_members=[uid(961)], fail_names=["BadConcept"])
+        with tempfile.TemporaryDirectory() as td:
+            exec_res = B.execute_api(plan, api, B.State(os.path.join(td, "s.jsonl")),
+                                     {"datatypes": {}, "classes": {}}, 25, 0, sleep=lambda s: None)
+            exec_logs = list(exec_res.logs)
+            B.register_forms_in_obs_templates(plan, ex, api, apply=True, mode="api", exec_logs=exec_logs)
+        aot_posts = [b for p, b in api.posts if p == f"/concept/{aot_uuid}"]
+        self.assertEqual(len(aot_posts), 1)
+        # Only Good Form added; Failed Form (skipped due to failed dep) is NOT added
+        self.assertEqual(aot_posts[0]["setMembers"], [uid(961), uid(11)])
+
+        # Missing All Observation Templates on server -> 0 POSTs + warning logged
+        api_missing = FakeObsTemplatesApi(aot_uuid=None)
+        logs_missing = []
+        msg_missing = B.register_forms_in_obs_templates(
+            plan, export_of([]), api_missing, apply=True, mode="api", exec_logs=logs_missing
+        )
+        self.assertIn("WARNING", msg_missing)
+        self.assertEqual(api_missing.posts, [])
+        self.assertTrue(any(l["code"] == "OBS_TEMPLATES_NOT_FOUND" for l in logs_missing))
+
+    def test_dry_run_csv_mode_and_search_fallback(self):
+        aot_uuid = uid(970)
+        tree = {
+            "f/concepts.csv": ("concept", [C(1, "A", "Text")]),
+            "f/concept_sets.csv": ("set", [S(2, "My Form", ["A"])]),
+        }
+        plan, _ = plan_for(tree, [])
+        ex = export_of([])  # AOT not in export CSV -> must fall back to ?q= search
+        api = FakeObsTemplatesApi(
+            aot_uuid=aot_uuid,
+            aot_members=[uid(971)],
+            extra_search_results=[
+                {"uuid": uid(979), "display": "All Observation Templates Backup",
+                 "name": {"name": "All Observation Templates Backup"}, "set": True, "setMembers": []}
+            ],
+        )
+
+        # Connected dry-run: reads via ?q= fallback, makes 0 POSTs
+        logs_dry = []
+        msg_dry = B.register_forms_in_obs_templates(plan, ex, api, apply=False, mode="api", exec_logs=logs_dry)
+        self.assertIn("dry-run", msg_dry)
+        self.assertIn("would add 1 form(s)", msg_dry)
+        self.assertIn("My Form", msg_dry)
+        self.assertEqual(api.posts, [])
+        self.assertTrue(any(p.startswith("/concept?q=") for p in api.gets))
+
+        # Offline dry-run: 0 server calls
+        msg_off = B.register_forms_in_obs_templates(plan, ex, None, apply=False, mode="api", exec_logs=[])
+        self.assertIn("offline dry-run", msg_off)
+        self.assertIn("My Form", msg_off)
+
+        # CSV mode: 0 server calls
+        msg_csv = B.register_forms_in_obs_templates(plan, ex, api, apply=True, mode="csv", exec_logs=[])
+        self.assertIn("CSV mode", msg_csv)
+        self.assertEqual(api.posts, [])
+
+    def test_main_preserves_config_rewriting_and_merging_alongside_obs_templates(self):
+        """Verify CM-13 main() keeps config rewriting, config merging, and obs templates working together."""
+        with tempfile.TemporaryDirectory() as td:
+            pkg = os.path.join(td, "pkg")
+            out_dir = os.path.join(td, "out")
+            write_file(pkg, "f/concepts.csv", "concept", [C(1, "Note", "Text")])
+            write_file(pkg, "f/concept_sets.csv", "set", [S(2, "New Clinical Form", ["Note"])])
+            exp_csv = os.path.join(td, "export.csv")
+            with open(exp_csv, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["EMR Concept Fully Specified Name", "EMR Concept UUID",
+                            "EMR concept Data Type", "EMR Options (Answers)"])
+                w.writerow(["All Observation Templates", uid(980), "N/A", ""])
+            ex_app = os.path.join(td, "app.json")
+            with open(ex_app, "w", encoding="utf-8") as fh:
+                fh.write('{"id":"bahmni.clinical","config":{"conceptSetUI":{"Existing":{"allowAddMore":true}}}}')
+            ex_fc = os.path.join(td, "formConditions.js")
+            with open(ex_fc, "w", encoding="utf-8") as fh:
+                fh.write("Bahmni.ConceptSet.FormConditions.rules = {\n  'Existing': function(){ return {}; }\n};\n")
+
+            rc = B.main([
+                "--export", exp_csv,
+                "--folder", pkg,
+                "--out-dir", out_dir,
+                "--existing-app-json", ex_app,
+                "--existing-form-conditions", ex_fc,
+            ])
+            self.assertEqual(rc, 0)
+            summary = open(os.path.join(out_dir, "summary.txt"), encoding="utf-8").read()
+            self.assertIn("All Observation Templates (offline dry-run): 1 form(s)", summary)
+            self.assertIn("New Clinical Form", summary)
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, "config", "conceptSetUI.json")))
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, "config", "formConditions.js")))
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, "config", "merged", "app.json")))
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, "config", "merged", "formConditions.js")))
 
 
 if __name__ == "__main__":

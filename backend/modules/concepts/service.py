@@ -1058,6 +1058,15 @@ def run_legacy21_convert_worker(
         ctx.status = "failed"
 
 
+def _resolve_user_output_dir(output_dir: Optional[str], ctx: JobContext) -> Optional[Path]:
+    from backend.modules.concepts.bahmni_config_merger import resolve_user_output_dir
+
+    path, err = resolve_user_output_dir(output_dir, settings.exports_dir)
+    if err:
+        ctx.log(f"WARNING: {err}")
+    return path
+
+
 # ==============================================================================
 # Worker: OpenMRS 2.1 / Bahmni Bulk Concept Importer (CM-13)
 # ==============================================================================
@@ -1076,6 +1085,7 @@ def run_legacy21_bulk_import_worker(
     check_only: bool = False,
     delay_ms: int = 200,
     batch_size: int = 100,
+    add_to_obs_templates: bool = True,
 ):
     from backend.modules.concepts import bahmni_concept_importer as bci
 
@@ -1086,14 +1096,7 @@ def run_legacy21_bulk_import_worker(
     job_dest_dir = settings.exports_dir / f"legacy21_import_{ctx.job_id}"
     job_dest_dir.mkdir(parents=True, exist_ok=True)
 
-    user_out_path = None
-    if output_dir and not str(output_dir).strip().startswith("[Local"):
-        try:
-            p = Path(output_dir)
-            p.mkdir(parents=True, exist_ok=True)
-            user_out_path = p
-        except Exception:
-            pass
+    user_out_path = _resolve_user_output_dir(output_dir, ctx)
 
     # Resolve export_file
     export_candidate = Path(export_file)
@@ -1184,6 +1187,8 @@ def run_legacy21_bulk_import_worker(
         argv.append("--strict-set-check")
     if check_only:
         argv.append("--check-only")
+    if not add_to_obs_templates:
+        argv.append("--no-obs-templates")
 
     if base_url:
         argv.extend(["--url", base_url])
@@ -1201,7 +1206,7 @@ def run_legacy21_bulk_import_worker(
         ctx.update_progress(progress=10, message="Executing legacy importer logic...")
         exit_code = bci.main(argv)
 
-        # Artifacts discovery (reports + adapted Bahmni clinical config files)
+        # Artifacts discovery (reports + adapted & merged Bahmni clinical config files)
         produced_files = sorted(
             list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt")),
             key=lambda p: p.name,
@@ -1212,9 +1217,24 @@ def run_legacy21_bulk_import_worker(
             if config_dir.is_dir()
             else []
         )
-        ctx.artifacts["files"] = [f.name for f in produced_files] + [
-            f"config/{f.name}" for f in config_files
-        ]
+        merged_dir = config_dir / "merged"
+        merged_files = (
+            sorted([f for f in merged_dir.iterdir() if f.is_file()], key=lambda p: p.name)
+            if merged_dir.is_dir()
+            else []
+        )
+        backup_dir = config_dir / "backup"
+        backup_files = (
+            sorted([f for f in backup_dir.iterdir() if f.is_file()], key=lambda p: p.name)
+            if backup_dir.is_dir()
+            else []
+        )
+        ctx.artifacts["files"] = (
+            [f.name for f in produced_files]
+            + [f"config/{f.name}" for f in config_files]
+            + [f"config/merged/{f.name}" for f in merged_files]
+            + [f"config/backup/{f.name}" for f in backup_files]
+        )
         if config_files:
             ctx.artifacts["config_files"] = [
                 {
@@ -1223,21 +1243,50 @@ def run_legacy21_bulk_import_worker(
                 }
                 for f in config_files
             ]
+        if merged_files:
+            ctx.artifacts["merged_config_files"] = [
+                {
+                    "name": f.name,
+                    "path": f"legacy21_import_{ctx.job_id}/config/merged/{f.name}",
+                }
+                for f in merged_files
+            ]
+        if backup_files:
+            ctx.artifacts["backup_config_files"] = [
+                {
+                    "name": f.name,
+                    "path": f"legacy21_import_{ctx.job_id}/config/backup/{f.name}",
+                }
+                for f in backup_files
+            ]
 
-        if user_out_path:
-            for f in produced_files:
-                shutil.copy2(f, user_out_path / f.name)
-            if config_files:
-                user_cfg_dir = user_out_path / "config"
-                user_cfg_dir.mkdir(parents=True, exist_ok=True)
-                for f in config_files:
-                    shutil.copy2(f, user_cfg_dir / f.name)
-            total_saved = len(produced_files) + len(config_files)
-            ctx.log(f"Saved {total_saved} artifact(s) to destination directory: {user_out_path}")
+        # Full list of generated files with relative paths (so client local-folder save writes all of them)
+        all_output_files = []
+        for f in produced_files:
+            all_output_files.append({"rel": f.name, "path": f"legacy21_import_{ctx.job_id}/{f.name}"})
+        for f in config_files:
+            all_output_files.append({"rel": f"config/{f.name}", "path": f"legacy21_import_{ctx.job_id}/config/{f.name}"})
+        for f in merged_files:
+            all_output_files.append({"rel": f"config/merged/{f.name}", "path": f"legacy21_import_{ctx.job_id}/config/merged/{f.name}"})
+        for f in backup_files:
+            all_output_files.append({"rel": f"config/backup/{f.name}", "path": f"legacy21_import_{ctx.job_id}/config/backup/{f.name}"})
+        ctx.artifacts["output_files"] = all_output_files
 
         # Package artifacts into a zip file for simple download
         zip_path = settings.exports_dir / f"legacy21_import_result_{ctx.job_id}.zip"
         zip_directory(job_dest_dir, zip_path)
+
+        if user_out_path:
+            for f in produced_files:
+                shutil.copy2(f, user_out_path / f.name)
+            if config_dir.is_dir():
+                shutil.copytree(config_dir, user_out_path / "config", dirs_exist_ok=True)
+            try:
+                shutil.copy2(zip_path, user_out_path / zip_path.name)
+            except Exception:
+                pass
+            total_saved = len(produced_files) + len(config_files) + len(merged_files) + len(backup_files)
+            ctx.log(f"Saved {total_saved} artifact(s) + ZIP to destination directory: {user_out_path}")
 
         ctx.set_result_file(str(zip_path))
 
@@ -1316,14 +1365,7 @@ def run_legacy21_dd_diff_convert_worker(
     job_export_dir = settings.exports_dir / f"legacy21_dd_diff_{ctx.job_id}"
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    user_out_path = None
-    if output_dir and not str(output_dir).strip().startswith("[Local"):
-        try:
-            p = Path(output_dir)
-            p.mkdir(parents=True, exist_ok=True)
-            user_out_path = p
-        except Exception:
-            pass
+    user_out_path = _resolve_user_output_dir(output_dir, ctx)
 
     try:
         resolved_dd = _resolve_uploaded_file(dd_file, "DD Differences Excel file")
@@ -1367,6 +1409,308 @@ def run_legacy21_dd_diff_convert_worker(
         )
     except Exception as e:
         err_msg = f"Legacy 2.1 DD Differences conversion failed: {str(e)}"
+        ctx.add_error(err_msg)
+        ctx.message = err_msg
+        ctx.status = "failed"
+
+
+# ==============================================================================
+# Worker: Bahmni 0.93 Clinical Config Merger (CM-16)
+# ==============================================================================
+def _extract_imnid_configs_from_zip(zip_path: Path) -> tuple[Optional[str], Optional[str]]:
+    """Extract adapted `conceptSetUI.json` and `formConditions.js` from a CM-13 result ZIP."""
+    ui_text: Optional[str] = None
+    fc_text: Optional[str] = None
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        # Prefer exact config/conceptSetUI.json and config/formConditions.js (skip merged/ & backup/)
+        ui_cands = [
+            n for n in names
+            if Path(n).name == "conceptSetUI.json"
+            and "/merged/" not in f"/{n}" and "/backup/" not in f"/{n}"
+        ]
+        fc_cands = [
+            n for n in names
+            if Path(n).name == "formConditions.js"
+            and "/merged/" not in f"/{n}" and "/backup/" not in f"/{n}"
+        ]
+        ui_cands.sort(key=lambda s: (0 if s == "config/conceptSetUI.json" else 1, len(s)))
+        fc_cands.sort(key=lambda s: (0 if s == "config/formConditions.js" else 1, len(s)))
+        if ui_cands:
+            ui_text = zf.read(ui_cands[0]).decode("utf-8-sig", errors="replace")
+        if fc_cands:
+            fc_text = zf.read(fc_cands[0]).decode("utf-8-sig", errors="replace")
+    return ui_text, fc_text
+
+
+def run_legacy21_config_merge_worker(
+    ctx: JobContext,
+    source_mode: str = "live",
+    server_type: Optional[str] = "bahmni",
+    base_url: Optional[str] = None,
+    existing_app_file: Optional[str] = None,
+    existing_fc_file: Optional[str] = None,
+    generated_zip_file: Optional[str] = None,
+    generated_ui_file: Optional[str] = None,
+    generated_fc_file: Optional[str] = None,
+    output_dir: Optional[str] = None,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
+    ssh_remote_dir: Optional[str] = None,
+    ssh_deploy: bool = False,
+):
+    from backend.modules.concepts.bahmni_config_merger import write_merged_configs
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        deploy_configs_via_ssh,
+        fetch_configs_via_ssh,
+        parse_ssh_target,
+    )
+
+    mode_label = (
+        f"SSH ({'DEPLOY' if ssh_deploy else 'DRY-RUN'})"
+        if source_mode == "ssh"
+        else source_mode.upper()
+    )
+    ctx.log(f"Starting Bahmni 0.93 Clinical Config Merger (CM-16, {mode_label} mode)...")
+    job_dest_dir = settings.exports_dir / f"legacy21_config_merge_{ctx.job_id}"
+    job_dest_dir.mkdir(parents=True, exist_ok=True)
+
+    user_out_path = _resolve_user_output_dir(output_dir, ctx)
+
+    try:
+        ctx.update_progress(progress=15, message="Reading generated IMNID config files...")
+        new_ui_text: Optional[str] = None
+        new_fc_text: Optional[str] = None
+
+        if generated_zip_file and str(generated_zip_file).strip():
+            resolved_zip = _resolve_uploaded_file(generated_zip_file, "CM-13 Result ZIP")
+            ctx.log(f"Extracting generated configs from archive: {resolved_zip.name}")
+            new_ui_text, new_fc_text = _extract_imnid_configs_from_zip(resolved_zip)
+
+        if generated_ui_file and str(generated_ui_file).strip():
+            resolved_ui = _resolve_uploaded_file(generated_ui_file, "Generated conceptSetUI.json")
+            ctx.log(f"Loaded generated conceptSetUI.json: {resolved_ui.name}")
+            new_ui_text = resolved_ui.read_text(encoding="utf-8-sig")
+
+        if generated_fc_file and str(generated_fc_file).strip():
+            resolved_fc = _resolve_uploaded_file(generated_fc_file, "Generated formConditions.js")
+            ctx.log(f"Loaded generated formConditions.js: {resolved_fc.name}")
+            new_fc_text = resolved_fc.read_text(encoding="utf-8-sig")
+
+        if not new_ui_text and not new_fc_text:
+            raise ValueError(
+                "Please upload a CM-13 result ZIP archive, or at least one generated "
+                "conceptSetUI.json / formConditions.js file."
+            )
+
+        existing_app_text: Optional[str] = None
+        existing_fc_text: Optional[str] = None
+        resolved_base_url: Optional[str] = None
+        resolved_ssh_host = ""
+        resolved_ssh_port = 22
+        resolved_ssh_user = "root"
+        resolved_ssh_password = ""
+        resolved_remote_dir = DEFAULT_CLINICAL_DIR
+
+        if source_mode == "upload":
+            if existing_app_file and str(existing_app_file).strip():
+                p_app = _resolve_uploaded_file(existing_app_file, "Existing hospital app.json")
+                ctx.log(f"Loaded existing hospital app.json: {p_app.name}")
+                existing_app_text = p_app.read_text(encoding="utf-8-sig")
+            if existing_fc_file and str(existing_fc_file).strip():
+                p_fc = _resolve_uploaded_file(existing_fc_file, "Existing hospital formConditions.js")
+                ctx.log(f"Loaded existing hospital formConditions.js: {p_fc.name}")
+                existing_fc_text = p_fc.read_text(encoding="utf-8-sig")
+            if not existing_app_text and not existing_fc_text:
+                raise ValueError(
+                    "In Upload mode, please provide at least one existing hospital file "
+                    "(app.json and/or formConditions.js)."
+                )
+        elif source_mode == "ssh":
+            saved_ssh = get_server_connection("bahmni_ssh")
+            saved_host, saved_port, saved_rdir = parse_ssh_target(
+                saved_ssh.get("base_url") if saved_ssh else ""
+            )
+            fallback_url = (base_url or "").strip()
+            if not fallback_url and not saved_host:
+                conn = (
+                    get_server_connection(server_type or "bahmni")
+                    or get_server_connection("bahmni")
+                )
+                if conn:
+                    fallback_url = (conn.get("base_url") or "").strip()
+
+            if (ssh_host or "").strip():
+                resolved_ssh_host, parsed_port, parsed_rdir = parse_ssh_target(
+                    ssh_host, default_dir=saved_rdir or DEFAULT_CLINICAL_DIR
+                )
+                resolved_ssh_port = int(ssh_port or parsed_port or saved_port or 22)
+                resolved_remote_dir = (ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or DEFAULT_CLINICAL_DIR
+            else:
+                resolved_ssh_host = saved_host or parse_ssh_target("", fallback_url or "https://172.16.75.128")[0]
+                resolved_ssh_port = int(ssh_port or saved_port or 22)
+                resolved_remote_dir = (ssh_remote_dir or "").strip() or saved_rdir or DEFAULT_CLINICAL_DIR
+
+            resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+            resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+
+            if not resolved_ssh_host:
+                raise ValueError("SSH host/IP is required (configure 'Bahmni Server (SSH)' in Settings & Connections).")
+            if not resolved_ssh_password:
+                raise ValueError("SSH password is required (configure 'Bahmni Server (SSH)' in Settings & Connections or provide an override).")
+
+            ctx.update_progress(progress=30, message=f"Fetching existing configs via SSH from {resolved_ssh_host}...")
+            ctx.log(f"Connecting via SSH to {resolved_ssh_user}@{resolved_ssh_host}:{resolved_ssh_port} ({resolved_remote_dir})...")
+            existing_app_text, existing_fc_text, ssh_warns = fetch_configs_via_ssh(
+                host=resolved_ssh_host,
+                username=resolved_ssh_user,
+                password=resolved_ssh_password,
+                port=resolved_ssh_port,
+                remote_clinical_dir=resolved_remote_dir,
+            )
+            for w_msg in ssh_warns:
+                ctx.log(f"WARNING: {w_msg}")
+            if existing_app_text is None and existing_fc_text is None:
+                raise ValueError(
+                    f"Could not read app.json or formConditions.js from {resolved_remote_dir} on {resolved_ssh_host}."
+                )
+        else:
+            raw_url = (base_url or "").strip()
+            if not raw_url:
+                conn = (
+                    get_server_connection(server_type or "bahmni")
+                    or get_server_connection("bahmni")
+                )
+                if conn:
+                    raw_url = (conn.get("base_url") or "").strip()
+            resolved_base_url = normalize_container_url(raw_url or "https://172.16.75.128/openmrs")
+            ctx.log(f"Fetching existing hospital configs over HTTP(S) from: {resolved_base_url}")
+
+        ctx.update_progress(progress=55, message="Merging hospital and IMNID clinical configs...")
+        m_res = write_merged_configs(
+            out_dir=str(job_dest_dir),
+            new_ui_text=new_ui_text,
+            new_fc_text=new_fc_text,
+            existing_app_text=existing_app_text,
+            existing_fc_text=existing_fc_text,
+            base_url=resolved_base_url,
+            insecure=True,
+        )
+        if source_mode == "ssh":
+            m_res.source_description = f"Fetched via SSH from {resolved_ssh_user}@{resolved_ssh_host}:{resolved_remote_dir}"
+
+        for w_msg in m_res.warnings:
+            ctx.log(f"WARNING: {w_msg}")
+
+        if not m_res.merged_app_path and not m_res.merged_fc_path:
+            detail = "; ".join(m_res.warnings) or "No hospital config files could be fetched or merged."
+            raise ValueError(detail)
+
+        ctx.log(m_res.summary_line())
+
+        # Optional live SSH deployment (with automatic timestamped backup + SELinux preservation + verification)
+        if source_mode == "ssh" and ssh_deploy:
+            ctx.update_progress(progress=80, message=f"Backing up and deploying merged configs to {resolved_ssh_host} via SSH...")
+            ctx.log(f"Deploying merged configs to {resolved_ssh_host}:{resolved_remote_dir} (with remote backup)...")
+            dep = deploy_configs_via_ssh(
+                host=resolved_ssh_host,
+                username=resolved_ssh_user,
+                password=resolved_ssh_password,
+                merged_app_path=m_res.merged_app_path,
+                merged_fc_path=m_res.merged_fc_path,
+                port=resolved_ssh_port,
+                remote_clinical_dir=resolved_remote_dir,
+            )
+            ctx.artifacts["ssh_deployment"] = dep
+            ctx.log(
+                f"SSH deployment succeeded on {dep['host']}: deployed {', '.join(dep['deployed_files'])} | "
+                f"remote backup: {dep['remote_backup_dir']} | JSON valid={dep['json_valid']} | "
+                f"HTTP app.json={dep['http_app_status'] or 'n/a'}, formConditions.js={dep['http_fc_status'] or 'n/a'}"
+            )
+        elif source_mode == "ssh":
+            ctx.log("SSH Dry-Run complete: remote server was NOT modified. Enable 'Deploy via SSH' to apply.")
+
+        merged_items = []
+        output_files = []
+        if m_res.merged_app_path:
+            merged_items.append({
+                "name": "app.json",
+                "path": f"legacy21_config_merge_{ctx.job_id}/merged/app.json",
+            })
+            output_files.append({"rel": "merged/app.json", "path": f"legacy21_config_merge_{ctx.job_id}/merged/app.json"})
+        if m_res.merged_fc_path:
+            merged_items.append({
+                "name": "formConditions.js",
+                "path": f"legacy21_config_merge_{ctx.job_id}/merged/formConditions.js",
+            })
+            output_files.append({"rel": "merged/formConditions.js", "path": f"legacy21_config_merge_{ctx.job_id}/merged/formConditions.js"})
+        if m_res.report_path:
+            merged_items.append({
+                "name": "merge_report.csv",
+                "path": f"legacy21_config_merge_{ctx.job_id}/merge_report.csv",
+            })
+            output_files.append({"rel": "merge_report.csv", "path": f"legacy21_config_merge_{ctx.job_id}/merge_report.csv"})
+        if m_res.summary_path:
+            merged_items.append({
+                "name": "merge_summary.txt",
+                "path": f"legacy21_config_merge_{ctx.job_id}/merge_summary.txt",
+            })
+            output_files.append({"rel": "merge_summary.txt", "path": f"legacy21_config_merge_{ctx.job_id}/merge_summary.txt"})
+
+        backup_items = []
+        if m_res.backup_app_path:
+            backup_items.append({
+                "name": "app.json",
+                "path": f"legacy21_config_merge_{ctx.job_id}/backup/app.json",
+            })
+            output_files.append({"rel": "backup/app.json", "path": f"legacy21_config_merge_{ctx.job_id}/backup/app.json"})
+        if m_res.backup_fc_path:
+            backup_items.append({
+                "name": "formConditions.js",
+                "path": f"legacy21_config_merge_{ctx.job_id}/backup/formConditions.js",
+            })
+            output_files.append({"rel": "backup/formConditions.js", "path": f"legacy21_config_merge_{ctx.job_id}/backup/formConditions.js"})
+
+        ctx.artifacts["merged_config_files"] = merged_items
+        ctx.artifacts["backup_config_files"] = backup_items
+        ctx.artifacts["output_files"] = output_files
+        ctx.artifacts["merge_stats"] = {
+            "source": m_res.source_description,
+            "ui_existing_total": m_res.ui_existing_total,
+            "ui_final_total": m_res.ui_final_total,
+            "ui_added": m_res.ui_added,
+            "ui_merged": m_res.ui_merged,
+            "ui_unchanged": m_res.ui_unchanged,
+            "rules_existing_count": m_res.rules_existing_count,
+            "rules_imnid_count": m_res.rules_imnid_count,
+            "rules_chained_count": m_res.rules_chained_count,
+            "previous_imnid_replaced": m_res.previous_imnid_replaced,
+        }
+
+        zip_path = settings.exports_dir / f"bahmni_merged_config_{ctx.job_id}.zip"
+        zip_directory(job_dest_dir, zip_path)
+
+        if user_out_path:
+            shutil.copytree(job_dest_dir, user_out_path, dirs_exist_ok=True)
+            try:
+                shutil.copy2(zip_path, user_out_path / zip_path.name)
+            except Exception:
+                pass
+            ctx.log(f"Saved merged config bundle + ZIP to destination directory: {user_out_path}")
+
+        ctx.set_result_file(str(zip_path))
+
+        done_msg = (
+            f"Merged & deployed to {resolved_ssh_host} via SSH. {m_res.summary_line()}"
+            if (source_mode == "ssh" and ssh_deploy)
+            else m_res.summary_line()
+        )
+        ctx.update_progress(progress=100, message=done_msg)
+    except Exception as e:
+        err_msg = f"Bahmni clinical config merge failed: {str(e)}"
         ctx.add_error(err_msg)
         ctx.message = err_msg
         ctx.status = "failed"

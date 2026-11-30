@@ -21,6 +21,16 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 MAX_RETRIES = 3
 PAGE_LIMIT = 100
 
+# Ordered fallback representations for GET /ws/rest/v1/form across OpenMRS 1.9+/2.1/Bahmni servers.
+# Note: org.openmrs.FormField does NOT have a direct `concept` property — concepts live on `field.concept`.
+# Omitting `v` (None) uses OpenMRS's default ref representation (explicit `?v=ref` is rejected by OpenMRS).
+FORM_REPRESENTATIONS: tuple[Optional[str], ...] = (
+    "custom:(uuid,name,resources:(uuid,name),formFields:(uuid,field:(concept:(uuid))))",
+    "custom:(uuid,name,formFields:(uuid,field:(concept:(uuid))))",
+    "custom:(uuid,name)",
+    None,
+)
+
 
 def _get_with_retry(
     url: str,
@@ -164,15 +174,42 @@ def fetch_all_concepts(
     return all_concepts
 
 
+def _extract_concept_uuids_from_form(form_obj: dict) -> list[str]:
+    """Extract unique concept UUIDs linked to an OpenMRS form across supported JSON shapes."""
+    concept_uuids: list[str] = []
+
+    def _add_concept(c) -> None:
+        if isinstance(c, dict) and c.get("uuid"):
+            concept_uuids.append(c["uuid"])
+        elif isinstance(c, str) and c:
+            concept_uuids.append(c)
+
+    # Standard OpenMRS 2.x shape: formField -> field -> concept (plus defensive direct concept)
+    for ff in (form_obj.get("formFields") or []):
+        if isinstance(ff, dict):
+            field = ff.get("field")
+            if isinstance(field, dict):
+                _add_concept(field.get("concept"))
+            _add_concept(ff.get("concept"))
+
+    # Also inspect resources for any concept associations
+    for item in (form_obj.get("resources") or []):
+        if isinstance(item, dict):
+            _add_concept(item.get("concept"))
+
+    return list(set(concept_uuids))
+
+
 def fetch_forms(
     base_url: str,
     auth: HTTPBasicAuth,
     log_fn: Callable[[str], None],
     is_canceled_fn: Callable[[], bool],
 ) -> Optional[dict[str, dict]]:
-    """Fetch all forms from OpenMRS with pagination matching original script."""
-    all_forms = {}
+    """Fetch all forms from OpenMRS with pagination and representation fallbacks."""
+    all_forms: dict[str, dict] = {}
     start_index = 0
+    active_rep_idx = 0
 
     log_fn(f"Fetching forms from {base_url}/form")
 
@@ -181,55 +218,77 @@ def fetch_forms(
             log_fn("Forms fetch stopped by user.")
             break
 
-        params = {
-            "v": "custom:(uuid,name,resources:(uuid,name),formFields:(uuid,concept:(uuid)))",
-            "limit": PAGE_LIMIT,
-            "startIndex": start_index,
-        }
-
         try:
             log_fn(f"Fetching forms batch: startIndex={start_index}")
-            response = _get_with_retry(
-                f"{base_url}/form",
-                auth,
-                params,
-                f"Fetching forms (startIndex={start_index})",
-                log_fn,
-            )
+            response = None
+            reached_end = False
 
-            if response is None:
-                return None
+            for rep_idx in range(active_rep_idx, len(FORM_REPRESENTATIONS)):
+                if is_canceled_fn():
+                    log_fn("Forms fetch stopped by user.")
+                    return all_forms
 
-            log_fn(f"Response status: {response.status_code}")
+                rep_value = FORM_REPRESENTATIONS[rep_idx]
+                params: dict[str, object] = {
+                    "limit": PAGE_LIMIT,
+                    "startIndex": start_index,
+                }
+                if rep_value:
+                    params["v"] = rep_value
 
-            if response.status_code in (401, 403):
-                log_fn("Authentication/permission error fetching forms.")
-                return None
+                response = _get_with_retry(
+                    f"{base_url}/form",
+                    auth,
+                    params,
+                    f"Fetching forms (startIndex={start_index})",
+                    log_fn,
+                )
 
-            if response.status_code == 500:
-                error_text = response.text
-                if "fromIndex" in error_text and "toIndex" in error_text:
-                    log_fn("Reached end of forms list (500 error indicates no more data)")
+                if response is None:
+                    return all_forms if all_forms else None
+
+                log_fn(f"Response status: {response.status_code}")
+
+                if response.status_code in (401, 403):
+                    log_fn("Authentication/permission error fetching forms.")
+                    return all_forms if all_forms else None
+
+                if response.status_code == 500:
+                    error_text = response.text or ""
+                    if "fromIndex" in error_text and "toIndex" in error_text:
+                        log_fn("Reached end of forms list (500 error indicates no more data)")
+                        reached_end = True
+                        break
+
+                if response.status_code == 200:
+                    if rep_idx > active_rep_idx and start_index == 0:
+                        active_rep_idx = rep_idx
                     break
-                else:
-                    error_msg = f"Error fetching forms: {response.status_code}"
-                    if response.text:
-                        error_msg += f"\nResponse: {response.text[:500]}"
-                    log_fn(error_msg)
-                    return None
 
-            if response.status_code != 200:
+                if response.status_code in (400, 500) and rep_idx + 1 < len(FORM_REPRESENTATIONS):
+                    log_fn(
+                        f"Forms batch (startIndex={start_index}) returned HTTP {response.status_code} "
+                        f"with representation #{rep_idx + 1}; retrying with simpler form representation..."
+                    )
+                    continue
+
                 error_msg = f"Error fetching forms: {response.status_code}"
                 if response.text:
                     error_msg += f"\nResponse: {response.text[:500]}"
                 log_fn(error_msg)
-                return None
+                return all_forms if all_forms else None
+
+            if reached_end:
+                break
+
+            if response is None or response.status_code != 200:
+                return all_forms if all_forms else None
 
             try:
                 data = response.json()
             except ValueError:
                 log_fn(f"Server returned a non-JSON response: {response.text[:300]}")
-                return None
+                return all_forms if all_forms else None
 
             results = data.get("results", [])
             log_fn(f"Fetched {len(results)} forms in this batch")
@@ -239,31 +298,15 @@ def fetch_forms(
                 break
 
             for f in results:
+                if not isinstance(f, dict):
+                    continue
                 form_uuid = f.get("uuid")
-                form_name = f.get("name")
-                concept_uuids = []
-
-                # Collect concepts from formFields (standard OpenMRS 2.x forms)
-                for ff in f.get("formFields", []):
-                    if isinstance(ff, dict):
-                        c = ff.get("concept")
-                        if isinstance(c, dict) and c.get("uuid"):
-                            concept_uuids.append(c["uuid"])
-                        elif isinstance(c, str):
-                            concept_uuids.append(c)
-
-                # Also inspect resources for concept associations
-                for item in f.get("resources", []):
-                    if isinstance(item, dict):
-                        c = item.get("concept")
-                        if isinstance(c, dict) and c.get("uuid"):
-                            concept_uuids.append(c["uuid"])
-                        elif isinstance(c, str):
-                            concept_uuids.append(c)
-
+                if not form_uuid:
+                    continue
+                form_name = f.get("name") or f.get("display") or ""
                 all_forms[form_uuid] = {
                     "name": form_name,
-                    "concepts": list(set(concept_uuids)),
+                    "concepts": _extract_concept_uuids_from_form(f),
                 }
 
             start_index += PAGE_LIMIT
@@ -273,10 +316,10 @@ def fetch_forms(
 
         except requests.exceptions.Timeout:
             log_fn("Timeout while fetching forms")
-            return None
+            return all_forms if all_forms else None
         except Exception as e:
             log_fn(f"Error fetching forms: {str(e)}")
-            return None
+            return all_forms if all_forms else None
 
     log_fn(f"Total forms fetched: {len(all_forms)}")
     return all_forms
@@ -353,10 +396,15 @@ def export_legacy21_concepts(
 
     internal_progress(40)
 
-    # Step 2: Fetch forms
+    # Step 2: Fetch forms (best-effort so a /form issue never discards already-fetched concepts)
     forms_dict = fetch_forms(base, auth, log, is_canceled)
+    if is_canceled():
+        return {"status": "canceled", "total_concepts": 0, "output_file": ""}
     if forms_dict is None:
-        raise RuntimeError("Failed to fetch forms from OpenMRS 2.1.")
+        log(
+            "[WARN] Could not fetch forms from OpenMRS 2.1; continuing concept export without form mappings."
+        )
+        forms_dict = {}
 
     internal_progress(70)
 
@@ -407,7 +455,7 @@ def export_legacy21_concepts(
             datatype_name = datatype.get("name", "") if datatype else ""
 
             # Names
-            names_list = c.get("names", [])
+            names_list = c.get("names") or []
             fully_specified_name = ""
             short_name = ""
 

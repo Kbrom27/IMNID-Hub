@@ -51,13 +51,15 @@ const DirectoryPicker = ({
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const storedFolder = useStoredDirectoryHandle();
-  const [localFolderName, setLocalFolderName] = useState(() => storedFolder?.name || '');
+  const [localFolderName, setLocalFolderName] = useState(() =>
+    !allowFileUpload && storedFolder?.name ? storedFolder.name : ''
+  );
 
   useEffect(() => {
-    if (storedFolder?.name) {
+    if (!allowFileUpload && storedFolder?.name && String(value || '').startsWith('[Local')) {
       setLocalFolderName(storedFolder.name);
     }
-  }, [storedFolder]);
+  }, [allowFileUpload, storedFolder, value]);
 
   const fileInputRef = useRef(null);
   const singleFileInputRef = useRef(null);
@@ -190,9 +192,9 @@ const DirectoryPicker = ({
           }
         } else {
           // Upload / Import source folder mode (e.g. schemas, concept trees)
+          // IMPORTANT: Do NOT overwrite storedDirectoryHandle (which belongs to Output Destination).
           const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
           if (dirHandle && dirHandle.name) {
-            setStoredDirectoryHandle(dirHandle, dirHandle.name);
             const files = await collectFilesFromHandle(dirHandle);
             if (files.length > 0) {
               const ok = await uploadFolderFiles(dirHandle.name, files);
@@ -277,7 +279,9 @@ const DirectoryPicker = ({
   const handleSelectPreset = (dirPath) => {
     onChange(dirPath);
     setLocalFolderName('');
-    clearStoredDirectoryHandle();
+    if (!allowFileUpload) {
+      clearStoredDirectoryHandle();
+    }
     setShowServerMenu(false);
   };
 
@@ -291,7 +295,9 @@ const DirectoryPicker = ({
     }
     onChange(fullPath);
     setNewSubfolder('');
-    clearStoredDirectoryHandle();
+    if (!allowFileUpload) {
+      clearStoredDirectoryHandle();
+    }
     setShowNewFolderInput(false);
     setShowServerMenu(false);
   };
@@ -357,7 +363,9 @@ const DirectoryPicker = ({
               type="button"
               onClick={() => {
                 setLocalFolderName('');
-                clearStoredDirectoryHandle();
+                if (!allowFileUpload) {
+                  clearStoredDirectoryHandle();
+                }
                 onChange('/data/exports');
               }}
               className="text-slate-400 hover:text-rose-500 transition-colors ml-1"
