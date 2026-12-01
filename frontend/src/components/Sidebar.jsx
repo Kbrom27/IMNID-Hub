@@ -337,20 +337,26 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
 
       {/* Pinned Footer: Version ONLY */}
       <div className="py-2 px-3.5 border-t border-slate-800 bg-slate-950 text-xs text-slate-400 flex flex-col items-center flex-shrink-0">
-        {!isCollapsed ? (
-          <div className="w-full flex items-center justify-between">
-            <span className="font-semibold text-slate-300 text-xs">
-              IMNID Hub
+        {(() => {
+          const appVersion =
+            typeof __APP_VERSION__ !== 'undefined'
+              ? __APP_VERSION__
+              : `v${pkg.version || '1.0.0'}`;
+          return !isCollapsed ? (
+            <div className="w-full flex items-center justify-between">
+              <span className="font-semibold text-slate-300 text-xs">
+                IMNID Hub
+              </span>
+              <span className="font-sans tabular-nums text-slate-400 font-medium text-xs">
+                {appVersion}
+              </span>
+            </div>
+          ) : (
+            <span className="font-sans tabular-nums text-[10px] text-slate-500">
+              {appVersion}
             </span>
-            <span className="font-sans tabular-nums text-slate-400 font-medium text-xs">
-              v{pkg.version || '1.0.0'}
-            </span>
-          </div>
-        ) : (
-          <span className="font-sans tabular-nums text-[10px] text-slate-500">
-            v{pkg.version || '1.0'}
-          </span>
-        )}
+          );
+        })()}
       </div>
     </aside>
   );

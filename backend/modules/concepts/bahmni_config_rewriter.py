@@ -317,31 +317,35 @@ class _PlanNameIndex:
         self,
         orig_section: str,
         target_orig_names: List[str],
-    ) -> Tuple[str, bool]:
-        """Resolve a top-level section set trigger (e.g. 'Newborn Information', 'Delivery') in form scope."""
+    ) -> Tuple[str, str, bool]:
+        """Resolve a top-level section set trigger (e.g. 'Newborn Information', 'Delivery') in form scope.
+
+        Returns `(final_section_name, final_form_name, found)`.
+        """
         sk = _norm(orig_section)
         target_keys = {_norm(t) for t in target_orig_names if t}
 
         # 1. Prefer a form tree that contains BOTH this section set and at least one of its targets
-        best_any: Optional[str] = None
-        for fidx in self.form_trees.values():
+        best_any: Optional[Tuple[str, str]] = None
+        for fk, fidx in self.form_trees.items():
             sec_entries = [e for e in fidx.members.get(sk, []) if e[0] == "set"]
             if not sec_entries:
                 continue
+            form_fin = self.form_names.get(fk, "")
             if best_any is None:
-                best_any = sec_entries[0][1]
+                best_any = (sec_entries[0][1], form_fin)
             if target_keys and any(tk in fidx.members for tk in target_keys):
-                return sec_entries[0][1], True
+                return sec_entries[0][1], form_fin, True
 
         if best_any is not None:
-            return best_any, True
+            return best_any[0], best_any[1], True
 
         # 2. Global sets fallback (for partial folders without top-level form)
         s_hits = self.global_sets.get(sk, [])
         if s_hits:
-            return s_hits[0][1], True
+            return s_hits[0][1], "", True
 
-        return orig_section, False
+        return orig_section, "", False
 
     def resolve_target(
         self,
@@ -461,6 +465,7 @@ _RULE_LINE_RE = re.compile(
 _AP_CALL_RE = re.compile(
     rf"(ap\(c,\s*formName,\s*f,\s*)({_JS_STR_RE})(,\s*P\[)({_JS_STR_RE})(\]\))"
 )
+_NE_CALL_RE = re.compile(rf"(ne\(c,\s*f,\s*)({_JS_STR_RE})(\))")
 
 
 def _js_str(value: str) -> str:
@@ -665,6 +670,8 @@ def rewrite_form_conditions(
     rewritten_p_region = "".join(rewritten_p_parts)
 
     # 4. Rewrite the `return { ... };` trigger rules block
+    cross_section_parents: Dict[str, str] = {}
+
     def _repl_rule_line(rm: re.Match) -> str:
         indent, orig_trig_lit, mid, body, tail = (
             rm.group(1), rm.group(2), rm.group(3), rm.group(4), rm.group(5)
@@ -673,12 +680,34 @@ def rewrite_form_conditions(
         if orig_trig in q_final_map:
             final_trig = q_final_map[orig_trig]
         else:
-            finals, _, q_found = index.resolve_question(orig_trig)
+            has_ne = bool(_NE_CALL_RE.search(body))
+            finals, _, q_found = index.resolve_question(orig_trig, t_hint="c" if has_ne else None)
             if q_found:
                 final_trig = finals[0]
+                if has_ne:
+                    entries.append(RewriteEntry(
+                        file="formConditions.js",
+                        section="validation_trigger",
+                        context="none_exclusivity",
+                        original_name=orig_trig,
+                        final_name=final_trig,
+                        status="RENAMED" if final_trig != orig_trig else "UNCHANGED",
+                    ))
+            elif has_ne:
+                final_trig = orig_trig
+                entries.append(RewriteEntry(
+                    file="formConditions.js",
+                    section="validation_trigger",
+                    context="none_exclusivity",
+                    original_name=orig_trig,
+                    final_name=final_trig,
+                    status="NOT_IN_IMPORT",
+                ))
             else:
                 orig_targets = [json.loads(am.group(2)) for am in _AP_CALL_RE.finditer(body)]
-                final_trig, sec_found = index.resolve_section_trigger(orig_trig, orig_targets)
+                final_trig, owner_form, sec_found = index.resolve_section_trigger(orig_trig, orig_targets)
+                if sec_found and owner_form:
+                    cross_section_parents[final_trig] = owner_form
                 entries.append(RewriteEntry(
                     file="formConditions.js",
                     section="section_trigger",
@@ -702,14 +731,59 @@ def rewrite_form_conditions(
             lit = _js_str(ft)
             return f"{am.group(1)}{lit}{am.group(3)}{lit}{am.group(5)}"
 
+        def _repl_ne(nm: re.Match) -> str:
+            return f"{nm.group(1)}{_js_str(final_trig)}{nm.group(3)}"
+
         new_body = _AP_CALL_RE.sub(_repl_ap, body)
+        new_body = _NE_CALL_RE.sub(_repl_ne, new_body)
         return f"{indent}{_js_str(final_trig)}{mid}{new_body}{tail}"
 
     rewritten_ret_section = _RULE_LINE_RE.sub(_repl_rule_line, ret_section)
 
-    # Assemble final JS with an informative top comment + exact hospital-adapted IMNID form names list
+    # Assemble final JS with an informative top comment + exact hospital-adapted IMNID metadata
     renamed_in_js = sum(1 for e in entries if e.file == "formConditions.js" and e.status == "RENAMED")
     imnid_form_names = sorted({fn for fn in index.form_names.values() if fn})
+
+    # If the template uses `var _rf = function (fn) { return fn; };`, embed a lightweight
+    # Bahmni 0.93 runtime bridge (no-op if bahmni_config_merger already installed it) so
+    # cross-section triggers (Number of Newborns, Instrumental delivery) and fn=== guards also
+    # work when used standalone or merged by an earlier CM-16 version.
+    _rf_marker = "  var _rf = function (fn) { return fn; };"
+    if _rf_marker in rewritten_p_region and (imnid_form_names or cross_section_parents):
+        forms_map_js = json.dumps({n: True for n in imnid_form_names}, ensure_ascii=False)
+        cs_map_js = json.dumps(dict(sorted(cross_section_parents.items())), ensure_ascii=False)
+        bridge_js = "\n".join([
+            "  var _imF = " + forms_map_js + ", _imCS = " + cs_map_js + ", _imCurR = null, _imCurS = null, _imTmr = null;",
+            "  var _rf = function (fn) { return (_imCurR && (fn === _imCurS || fn === _imCurR)) ? _imCurR : fn; };",
+            "  function _imStamp(n, r) {",
+            "    if (!n || typeof n !== 'object') return;",
+            "    try { Object.defineProperty(n, '__imnidFormRoot', { value: r, configurable: true, writable: true, enumerable: false }); } catch (e) {}",
+            "    if (n.groupMembers) for (var i = 0; i < n.groupMembers.length; i++) _imStamp(n.groupMembers[i], r);",
+            "  }",
+            "  function _imClr() { if (_imTmr || typeof setTimeout !== 'function') return; _imTmr = setTimeout(function () { _imCurR = null; _imCurS = null; _imTmr = null; }, 0); }",
+            "  if (typeof Bahmni !== 'undefined') {",
+            "    if (Bahmni.ConceptSet && typeof Bahmni.ConceptSet.ObservationMapper === 'function' && !Bahmni.ConceptSet.ObservationMapper.__imnidWrapped) {",
+            "      var _OM = Bahmni.ConceptSet.ObservationMapper;",
+            "      var _WM = function () { var ins = new _OM(); if (ins && typeof ins.map === 'function') { var om = ins.map; ins.map = function () { var ro = om.apply(ins, arguments); if (ro && ro.concept && _imF[ro.concept.name]) _imStamp(ro, ro); return ro; }; } return ins; };",
+            "      _WM.__imnidWrapped = true; Bahmni.ConceptSet.ObservationMapper = _WM;",
+            "    }",
+            "    if (Bahmni.Common && Bahmni.Common.Obs && Bahmni.Common.Obs.ObservationUtil && typeof Bahmni.Common.Obs.ObservationUtil.flattenObsToArray === 'function' && !Bahmni.Common.Obs.ObservationUtil.flattenObsToArray.__imnidWrapped) {",
+            "      var _OF = Bahmni.Common.Obs.ObservationUtil.flattenObsToArray;",
+            "      var _WF = function (obs) {",
+            "        if (obs && obs.length === 1 && obs[0] && obs[0].concept) {",
+            "          var s = obs[0], sn = s.concept.name;",
+            "          if (_imF[sn]) { _imStamp(s, s); _imCurR = sn; _imCurS = sn; _imClr(); }",
+            "          else if (s.__imnidFormRoot && s.__imnidFormRoot.concept) { var rf = s.__imnidFormRoot, rn = rf.concept.name; _imCurR = rn; _imCurS = sn; _imClr(); if (_imCS[sn] === rn) return _OF.call(this, [rf]); }",
+            "          else { _imCurR = null; _imCurS = null; }",
+            "        }",
+            "        return _OF.apply(this, arguments);",
+            "      };",
+            "      _WF.__imnidWrapped = true; Bahmni.Common.Obs.ObservationUtil.flattenObsToArray = _WF;",
+            "    }",
+            "  }",
+        ])
+        rewritten_p_region = rewritten_p_region.replace(_rf_marker, bridge_js, 1)
+
     header_prefix = template_text[:c_match.start()]
     banner = (
         f"// Adapted for target Bahmni server by bahmni_concept_importer (Legacy 2.1): "
@@ -717,6 +791,8 @@ def rewrite_form_conditions(
     )
     if imnid_form_names:
         banner += f"// IMNID_FORM_NAMES: {json.dumps(imnid_form_names, ensure_ascii=False)}\n"
+    if cross_section_parents:
+        banner += f"// IMNID_CROSS_SECTION_PARENTS: {json.dumps(dict(sorted(cross_section_parents.items())), ensure_ascii=False)}\n"
     return banner + header_prefix + c_match.group(1) + formatted_c + c_match.group(3) + rewritten_p_region + rewritten_ret_section
 
 

@@ -219,7 +219,13 @@ class BahmniConfigMergerTests(unittest.TestCase):
         self.assertEqual(stats["merged"], 3)
 
     def test_hospital_rule_guard_and_bahmni_recursive_simulation(self):
-        """Simulates Bahmni 0.93 conceptSet.js end-to-end: zero 'No element found' errors!"""
+        """Simulates exact Bahmni 0.93 observation.html + conceptSet.js lifecycle end-to-end!
+
+        Crucially, in Bahmni 0.93 `observation.html`, every nested field receives
+        `root-observation="observation"` (its immediate parent section, NOT the top-level form),
+        so on user click `event:observationUpdated` passes `(conceptName, parentSection)` and
+        sets `formName = parentSection.concept.name`!
+        """
         from pathlib import Path
 
         cfg_dir = Path(__file__).resolve().parent / "bahmni_config"
@@ -250,124 +256,222 @@ class BahmniConfigMergerTests(unittest.TestCase):
             self.assertIsNone(M.validate_js_syntax(fc_path))
 
             node_script = f"""
-            global.Bahmni = {{ ConceptSet: {{ FormConditions: {{}} }} }};
+            // Set up authentic Bahmni 0.93 globals BEFORE requiring formConditions.js (exact index.html load order)
+            function realFlatten(observations) {{
+              let out = [].concat(observations);
+              observations.forEach(o => {{
+                if (o.groupMembers && o.groupMembers.length) out = out.concat(realFlatten(o.groupMembers));
+              }});
+              return out;
+            }}
+            global.Bahmni = {{
+              Common: {{ Obs: {{ ObservationUtil: {{ flattenObsToArray: realFlatten }} }} }},
+              ConceptSet: {{
+                FormConditions: {{}},
+                ObservationMapper: function () {{
+                  this.map = function (_saved, rootTree) {{ return rootTree; }};
+                }}
+              }}
+            }};
+
             require({json.dumps(fc_path)});
             const rules = Bahmni.ConceptSet.FormConditions.rules;
+            const ObservationUtil = Bahmni.Common.Obs.ObservationUtil;
             const assert = require('assert');
 
-            // Exact mirror of Bahmni 0.93 conceptSet.js flattenObsToArray + getFlattenedObsValues + runner
             let seq = 0;
             function mkObs(name, members, value) {{
               return {{ concept: {{ name }}, uniqueId: 'observation_' + (++seq), value, groupMembers: members || [], hide: false, disabled: false }};
-            }}
-            function flattenObsToArray(arr) {{
-              let out = [].concat(arr);
-              arr.forEach(o => {{ if (o.groupMembers && o.groupMembers.length) out = out.concat(flattenObsToArray(o.groupMembers)); }});
-              return out;
             }}
             function buildValueMap(flattened) {{
               const m = {{}};
               flattened.forEach(o => {{ m[o.concept.name] = o.value; }});
               return m;
             }}
-            function runOnTree(rootForm, errors) {{
+            function setObsState(obs, hidden) {{
+              obs.hide = hidden;
+              obs.disabled = hidden;
+              (obs.groupMembers || []).forEach(ch => setObsState(ch, hidden));
+            }}
+            function applyConditions(flattened, res, formName, trigName, errors) {{
+              for (const [k, hidden] of [['show', false], ['hide', true]]) {{
+                (res[k] || []).forEach(target => {{
+                  const hits = flattened.filter(o => o.concept.name === target);
+                  if (!hits.length) errors.push(formName + ' :: ' + trigName + ' -> No element found with name : ' + target);
+                  else hits.forEach(h => setObsState(h, hidden));
+                }});
+              }}
+            }}
+            // Mirrors Bahmni 0.93 conceptSet.js init: mapper.map() -> runFormConditionForAllObsRecursively()
+            function openForm(rootTree, errors) {{
+              const mapper = new Bahmni.ConceptSet.ObservationMapper();
+              const rootForm = mapper.map([], rootTree, {{}});
+              // Verify JSON.stringify never trips on non-enumerable __imnidFormRoot circular ref!
+              JSON.stringify(rootForm);
               function recurse(formName, rootObs) {{
                 rootObs.groupMembers.forEach(obs => {{
                   const fn = rules[obs.concept.name];
                   if (fn) {{
-                    const flattened = flattenObsToArray([rootObs]);
+                    const flattened = ObservationUtil.flattenObsToArray([rootObs]);
                     const res = fn(formName, buildValueMap(flattened), {{}}) || {{}};
-                    for (const [k, hidden] of [['show', false], ['hide', true]]) {{
-                      (res[k] || []).forEach(target => {{
-                        const hits = flattened.filter(o => o.concept.name === target);
-                        if (!hits.length) errors.push(formName + ' :: ' + obs.concept.name + ' -> No element found with name : ' + target);
-                        else hits.forEach(h => {{ h.hide = hidden; }});
-                      }});
-                    }}
+                    applyConditions(flattened, res, formName, obs.concept.name, errors);
                   }}
                   if (obs.groupMembers && obs.groupMembers.length) recurse(formName, obs);
                 }});
               }}
               recurse(rootForm.concept.name, rootForm);
+              return rootForm;
             }}
-            function fireUserChange(rootForm, conceptName, newValue, errors) {{
-              const flattened = flattenObsToArray([rootForm]);
-              const targetObs = flattened.find(o => o.concept.name === conceptName);
+            // Mirrors Bahmni 0.93 observation.html + deregisterObservationUpdated:
+            // passes IMMEDIATE PARENT SECTION (NOT rootForm!) as rootObservation AND formName = parentSection.concept.name!
+            function clickFieldInSection(parentSection, conceptName, newValue, errors) {{
+              const targetObs = parentSection.groupMembers.find(o => o.concept.name === conceptName);
+              assert.ok(targetObs, 'Field not found in section: ' + conceptName);
               targetObs.value = newValue;
+              const formName = parentSection.concept.name; // EXACT Bahmni 0.93 behavior!
               const fn = rules[conceptName];
-              const res = fn(rootForm.concept.name, buildValueMap(flattened), {{}}) || {{}};
-              for (const [k, hidden] of [['show', false], ['hide', true]]) {{
-                (res[k] || []).forEach(target => {{
-                  const hits = flattened.filter(o => o.concept.name === target);
-                  if (!hits.length) errors.push(rootForm.concept.name + ' (click) :: ' + conceptName + ' -> No element found with name : ' + target);
-                  else hits.forEach(h => {{ h.hide = hidden; }});
-                }});
-              }}
+              if (!fn) return;
+              const flattened = ObservationUtil.flattenObsToArray([parentSection]);
+              const res = fn(formName, buildValueMap(flattened), {{}}) || {{}};
+              applyConditions(flattened, res, formName, conceptName, errors);
             }}
 
-            // 1. Delivery summary: initial open hides Newborn 2/3/4 with ZERO errors; selecting 2 shows Newborn 2 only
-            const nb2 = mkObs('Newborn 2 Information');
-            const nb3 = mkObs('Newborn 3 Information');
-            const nb4 = mkObs('Newborn 4 Information');
-            const deliverySummary = mkObs('Delivery summary', [
-              mkObs('Newborn Information', [mkObs('Number of Newborns', [], undefined)]),
-              nb2, nb3, nb4,
-            ]);
+            // 1. Delivery summary: open hides Newborn 2/3/4 + Other; clicking Twin/Triplet/other/Single toggles sections!
+            const otherNb = mkObs('Other Number of Newborns');
+            const nb1Sec = mkObs('Newborn Information', [mkObs('Number of Newborns', [], undefined), otherNb]);
+            const nb2 = mkObs('Newborn 2 Information', [mkObs('Sex newborn 2')]);
+            const nb3 = mkObs('Newborn 3 Information', [mkObs('Sex newborn 3')]);
+            const nb4 = mkObs('Newborn 4 Information', [mkObs('Sex newborn 4')]);
+            const deliverySummary = mkObs('Delivery summary', [nb1Sec, nb2, nb3, nb4]);
             const err1 = [];
-            runOnTree(deliverySummary, err1);
+            openForm(deliverySummary, err1);
             assert.deepStrictEqual(err1, []);
             assert.strictEqual(nb2.hide, true);
             assert.strictEqual(nb3.hide, true);
             assert.strictEqual(nb4.hide, true);
-            fireUserChange(deliverySummary, 'Number of Newborns', '2', err1);
+            assert.strictEqual(otherNb.hide, true);
+
+            // Click Twin -> Newborn 2 shown, 3 & 4 stay hidden!
+            clickFieldInSection(nb1Sec, 'Number of Newborns', 'Twin', err1);
             assert.deepStrictEqual(err1, []);
             assert.strictEqual(nb2.hide, false);
+            assert.strictEqual(nb2.groupMembers[0].hide, false);
             assert.strictEqual(nb3.hide, true);
             assert.strictEqual(nb4.hide, true);
+            assert.strictEqual(otherNb.hide, true);
 
-            // 2. Instrumental Delivery form: initial open hides all 5 sibling sections with ZERO errors
+            // Click Triplet -> Newborn 2 & 3 shown, 4 hidden!
+            clickFieldInSection(nb1Sec, 'Number of Newborns', 'Triplet', err1);
+            assert.deepStrictEqual(err1, []);
+            assert.strictEqual(nb2.hide, false);
+            assert.strictEqual(nb3.hide, false);
+            assert.strictEqual(nb4.hide, true);
+            assert.strictEqual(otherNb.hide, true);
+
+            // Click other -> Newborn 2, 3, 4 & Other Number of Newborns all shown!
+            clickFieldInSection(nb1Sec, 'Number of Newborns', 'other', err1);
+            assert.deepStrictEqual(err1, []);
+            assert.strictEqual(nb2.hide, false);
+            assert.strictEqual(nb3.hide, false);
+            assert.strictEqual(nb4.hide, false);
+            assert.strictEqual(otherNb.hide, false);
+
+            // Click Single -> all hidden again!
+            clickFieldInSection(nb1Sec, 'Number of Newborns', 'Single', err1);
+            assert.deepStrictEqual(err1, []);
+            assert.strictEqual(nb2.hide, true);
+            assert.strictEqual(nb3.hide, true);
+            assert.strictEqual(nb4.hide, true);
+            assert.strictEqual(otherNb.hide, true);
+
+            // 2. Instrumental Delivery form: open hides all 5 sibling sections; clicking Yes shows ALL 5 (including fn-guarded Delivery Details)!
+            const delSec = mkObs('Delivery', [mkObs('Instrumental delivery', [], undefined)]);
             const dd = mkObs('Delivery Details');
             const iu = mkObs('Instrument Used');
             const ido = mkObs('Instrumental Delivery Outcome');
             const nc = mkObs('Newborn Complications');
             const pda = mkObs('Prerequisite during application');
-            const instForm = mkObs('Instrumental Delivery form', [
-              mkObs('Delivery', [mkObs('Instrumental delivery', [], undefined)]),
-              dd, iu, ido, nc, pda,
-            ]);
+            const instForm = mkObs('Instrumental Delivery form', [delSec, dd, iu, ido, nc, pda]);
             const err2 = [];
-            runOnTree(instForm, err2);
+            openForm(instForm, err2);
             assert.deepStrictEqual(err2, []);
             assert.strictEqual(dd.hide, true);
             assert.strictEqual(iu.hide, true);
             assert.strictEqual(ido.hide, true);
             assert.strictEqual(nc.hide, true);
             assert.strictEqual(pda.hide, true);
-            fireUserChange(instForm, 'Instrumental delivery', 'Yes', err2);
+
+            clickFieldInSection(delSec, 'Instrumental delivery', 'Yes', err2);
             assert.deepStrictEqual(err2, []);
             assert.strictEqual(dd.hide, false);
             assert.strictEqual(iu.hide, false);
+            assert.strictEqual(ido.hide, false);
+            assert.strictEqual(nc.hide, false);
+            assert.strictEqual(pda.hide, false);
 
-            // 3. NICU Admission Careform (and renamed 'NICU Admission Careform form'): hospital Maternal Status ART rule skipped!
-            for (const fname of ['NICU Admission Careform', 'NICU Admission Careform form']) {{
-              const nicu = mkObs(fname, [mkObs('Maternal Status', [], undefined)]);
-              const errNicu = [];
-              runOnTree(nicu, errNicu);
-              assert.deepStrictEqual(errNicu, []);
-            }}
+            clickFieldInSection(delSec, 'Instrumental delivery', 'No', err2);
+            assert.deepStrictEqual(err2, []);
+            assert.strictEqual(dd.hide, true);
+            assert.strictEqual(iu.hide, true);
 
-            // 4. Hospital's own ART Intake form: hospital Maternal Status rule STILL runs!
+            // 3. NICU Admission Careform: Maternal Status inside HISTORY OF PRESENT ILLNESS has ZERO errors on BOTH open AND click!
+            //    AND Temperature inside PHYSICAL EXAM obeys fn === "NICU Admission Careform" on BOTH open AND click!
+            const hpiSec = mkObs('HISTORY OF PRESENT ILLNESS', [mkObs('Maternal Status', [], undefined)]);
+            const tempObs = mkObs('Temperature');
+            const peSec = mkObs('PHYSICAL EXAM', [mkObs('Temperature measured in (°C) or (°F)?', [], undefined), tempObs]);
+            const nicuForm = mkObs('NICU Admission Careform', [hpiSec, peSec]);
+            const errNicu = [];
+            openForm(nicuForm, errNicu);
+            assert.deepStrictEqual(errNicu, []);
+            assert.strictEqual(tempObs.hide, true);
+            clickFieldInSection(hpiSec, 'Maternal Status', 'Alive', errNicu);
+            assert.deepStrictEqual(errNicu, []);
+            clickFieldInSection(peSec, 'Temperature measured in (°C) or (°F)?', '°C', errNicu);
+            assert.deepStrictEqual(errNicu, []);
+            assert.strictEqual(tempObs.hide, false);
+            clickFieldInSection(peSec, 'Temperature measured in (°C) or (°F)?', '°F', errNicu);
+            assert.deepStrictEqual(errNicu, []);
+            assert.strictEqual(tempObs.hide, true);
+
+            // 4. Hospital's own ART Intake form (even with a section sharing the name HISTORY OF PRESENT ILLNESS!):
+            //    hospital Maternal Status rule STILL works on BOTH open AND click!
             const artStatus = mkObs('ART Enrollment Status');
             const artIn = mkObs('ART Enrolled in');
-            const artForm = mkObs('ART Intake', [mkObs('Maternal Status', [], 'HIV Positive'), artStatus, artIn]);
+            const artSec = mkObs('HISTORY OF PRESENT ILLNESS', [mkObs('Maternal Status', [], 'HIV Positive'), artStatus, artIn]);
+            const artForm = mkObs('ART Intake', [artSec]);
             const errArt = [];
-            runOnTree(artForm, errArt);
+            openForm(artForm, errArt);
             assert.deepStrictEqual(errArt, []);
             assert.strictEqual(artStatus.hide, false);
             assert.strictEqual(artIn.hide, false);
-            fireUserChange(artForm, 'Maternal Status', 'HIV Negative', errArt);
+            clickFieldInSection(artSec, 'Maternal Status', 'HIV Negative', errArt);
+            assert.deepStrictEqual(errArt, []);
             assert.strictEqual(artStatus.hide, true);
             assert.strictEqual(artIn.hide, true);
+
+            // 5. Multi-select "None" exclusivity validation (handles Bahmni 0.93's double-push array bug & dotted "None."):
+            //    5a) Standalone None-only rule (Uterotonics given)
+            const uAlone = rules['Uterotonics given']('Delivery summary', {{ 'Uterotonics given': ['None', 'None'] }});
+            assert.strictEqual(uAlone.error, undefined);
+            const uDottedAlone = rules['Uterotonics given']('Delivery summary', {{ 'Uterotonics given': ['None.', 'None.'] }});
+            assert.strictEqual(uDottedAlone.error, undefined);
+            const uConflict = rules['Uterotonics given']('Delivery summary', {{ 'Uterotonics given': ['None', 'None', 'Oxytocin', 'Oxytocin'] }});
+            assert.strictEqual(uConflict.error, "None can't be selected with other options");
+            const uOthersOnly = rules['Uterotonics given']('Delivery summary', {{ 'Uterotonics given': ['Oxytocin', 'Oxytocin', 'Misoprostol', 'Misoprostol'] }});
+            assert.strictEqual(uOthersOnly.error, undefined);
+
+            //    5b) Combined rule with existing show/hide skip logic (Maternal Chronic Conditions:):
+            //        error is raised AND existing show/hide rules keep working unaffected!
+            const mccScope = {{
+              'Maternal Chronic Conditions:': ['None.', 'None.', 'Diabetes', 'Diabetes'],
+              'Type of Diabetes': undefined,
+              'Type of Hypertension': undefined,
+              'If other specify:': undefined,
+            }};
+            const mccRes = rules['Maternal Chronic Conditions:']('NICU Admission Careform', mccScope);
+            assert.strictEqual(mccRes.error, "None can't be selected with other options");
+            assert.ok(mccRes.show.includes('Type of Diabetes'));
+            assert.ok(mccRes.hide.includes('Type of Hypertension'));
             """
             run = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, msg=run.stderr)

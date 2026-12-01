@@ -59,6 +59,8 @@ jobs:
           npm ci
 
       - name: Build Production Assets
+        env:
+          VITE_APP_VERSION: ${{ steps.version.outputs.release_version }}
         run: |
           cd frontend
           npm run build

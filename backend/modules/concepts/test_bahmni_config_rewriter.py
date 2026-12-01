@@ -303,16 +303,18 @@ class BahmniConfigRewriterTests(unittest.TestCase):
         self.assertTrue(fc_path.is_file())
         self.assertTrue(ui_path.is_file())
 
-        # Verify bundled conceptSetUI.json uses dropdowns (zero autocomplete: true)
+        # Verify bundled conceptSetUI.json uses dropdowns for >3 answers (zero autocomplete: true)
         ui = json.loads(ui_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(ui), 128)
+        self.assertEqual(len(ui), 198)
         self.assertEqual([k for k, v in ui.items() if isinstance(v, dict) and v.get("autocomplete")], [])
-        self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("dropdown")), 68)
+        self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("dropdown")), 140)
         self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("multiSelect")), 38)
 
-        # Verify bundled formConditions.js has scope-guarded ap() and top-level section init triggers
+        # Verify bundled formConditions.js has scope-guarded ap(), ne() None-exclusivity helper, and section triggers
         fc = fc_path.read_text(encoding="utf-8")
         self.assertIn("Object.prototype.hasOwnProperty.call(f, name)", fc)
+        self.assertIn("function ne(c, f, k)", fc)
+        self.assertEqual(fc.count('ne(c, f, "'), 16)
         self.assertIn('"Newborn Information": function (formName, f)', fc)
         self.assertIn('"Delivery": function (formName, f)', fc)
 
@@ -363,6 +365,7 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
             with open(os.path.join(out_dir, "config", "formConditions.js"), encoding="utf-8") as fh:
                 fc_text = fh.read()
             self.assertIn('// IMNID_FORM_NAMES: ["Delivery summary form"]', fc_text)
+            self.assertIn('// IMNID_CROSS_SECTION_PARENTS: {"Newborn Information set": "Delivery summary form"}', fc_text)
             self.assertIn('"Newborn Information set": function (formName, f)', fc_text)
 
     def test_cli_main_produces_config_outputs_and_respects_no_config(self):

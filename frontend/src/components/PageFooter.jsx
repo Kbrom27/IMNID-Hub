@@ -10,13 +10,17 @@ import pkg from '../../package.json';
  */
 export const PageFooter = () => {
   const { summary, secondsAgo } = useConnections();
+  const appVersion =
+    typeof __APP_VERSION__ !== 'undefined'
+      ? __APP_VERSION__
+      : `v${pkg.version || '1.0.0'}`;
 
   return (
     <footer className="mt-auto border-t border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 py-2 px-4 sm:px-6 transition-colors">
       <div className="max-w-[1440px] mx-auto w-full flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
         <div className="flex items-center gap-3">
           <span className="font-semibold text-slate-700 dark:text-slate-300">
-            IMNID Hub <span className="font-sans tabular-nums text-slate-400 font-normal">v{pkg.version || '1.0.0'}</span>
+            IMNID Hub <span className="font-sans tabular-nums text-slate-400 font-normal">{appVersion}</span>
           </span>
           <span className="text-slate-300 dark:text-slate-700">·</span>
           <span className="inline-flex items-center gap-1.5">

@@ -1,15 +1,39 @@
 {
-  "Amniotic fluid abnormalities": {
-    "multiSelect": true
+  "Amikacin CSF?": {
+    "dropdown": true
+  },
+  "Amikacin?": {
+    "dropdown": true
   },
   "Amniotic fluid DMP": {
     "dropdown": true
   },
+  "Amniotic fluid abnormalities": {
+    "multiSelect": true
+  },
   "Amniotic fluid was": {
+    "dropdown": true
+  },
+  "Amoxycillin CSF?": {
+    "dropdown": true
+  },
+  "Amoxycillin?": {
+    "dropdown": true
+  },
+  "Ampicillin CSF?": {
+    "dropdown": true
+  },
+  "Ampicillin?": {
+    "dropdown": true
+  },
+  "Anemia pp": {
     "dropdown": true
   },
   "Any abnormality from System Examination": {
     "multiSelect": true
+  },
+  "Assessment": {
+    "dropdown": true
   },
   "Baby Hospital ID / Registration Number available?": {
     "multiSelect": true
@@ -17,8 +41,11 @@
   "Baby placed on CPAP": {
     "required": true
   },
-  "birth outcome": {
-    "required": true
+  "Benzathine Penicillin CSF?": {
+    "dropdown": true
+  },
+  "Benzathine Penicillin?": {
+    "dropdown": true
   },
   "Birth Weight (grams)": {
     "required": true
@@ -26,7 +53,13 @@
   "Birth Weight n": {
     "required": true
   },
+  "Bladder status ID": {
+    "dropdown": true
+  },
   "Blood Group and Rh": {
+    "dropdown": true
+  },
+  "Blood culture for suspected sepsis": {
     "dropdown": true
   },
   "Blood group and Rh n": {
@@ -38,10 +71,40 @@
   "CBC n": {
     "multiSelect": true
   },
+  "CSF culture for suspected meningitis": {
+    "dropdown": true
+  },
+  "Caput ID": {
+    "dropdown": true
+  },
+  "Cefotaxime CSF?": {
+    "dropdown": true
+  },
+  "Cefotaxime?": {
+    "dropdown": true
+  },
+  "Ceftazidime CSF?": {
+    "dropdown": true
+  },
+  "Ceftazidime?": {
+    "dropdown": true
+  },
+  "Ceftriaxone CSF?": {
+    "dropdown": true
+  },
+  "Ceftriaxone?": {
+    "dropdown": true
+  },
   "Cervix cm DMP": {
     "dropdown": true
   },
   "Cervix hours DMP": {
+    "dropdown": true
+  },
+  "Clindamycin CSF?": {
+    "dropdown": true
+  },
+  "Clindamycin?": {
     "dropdown": true
   },
   "Co-existing Medical Complications": {
@@ -50,10 +113,20 @@
   "Coagulation profile": {
     "multiSelect": true
   },
+  "Colour of Liquor LPF": {
+    "dropdown": true
+  },
   "Condition of Discharge": {
+    "dropdown": true,
     "required": true
   },
   "Contraction DMP": {
+    "dropdown": true
+  },
+  "Crystalline Penicillin CSF?": {
+    "dropdown": true
+  },
+  "Crystalline Penicillin?": {
     "dropdown": true
   },
   "Culture Positive Organism (Blood)": {
@@ -63,6 +136,9 @@
     "dropdown": true
   },
   "Culture Positive Organism(secondary):": {
+    "dropdown": true
+  },
+  "DTR PECL": {
     "dropdown": true
   },
   "Danger sign present": {
@@ -75,8 +151,8 @@
     "required": true
   },
   "Date/stay pp": {
-    "required": true,
-    "dropdown": true
+    "dropdown": true,
+    "required": true
   },
   "Day of Maternal Date of Birth (DOB):": {
     "dropdown": true
@@ -96,26 +172,44 @@
   "Discharge Outcome n": {
     "dropdown": true
   },
+  "Drug type mgso4": {
+    "dropdown": true
+  },
   "Episiotomy performed": {
+    "required": true
+  },
+  "FP Counseling and Method Provided pp": {
+    "dropdown": true,
     "required": true
   },
   "Fetal Heart Rate DMP": {
     "dropdown": true
   },
-  "Final Discharge Diagnosis/Cause of Death (primary)": {
+  "Fetal distress": {
     "dropdown": true
   },
   "Final Discharge Diagnosis/Cause of Death (Secondary)": {
     "dropdown": true
   },
+  "Final Discharge Diagnosis/Cause of Death (primary)": {
+    "dropdown": true
+  },
   "First Reason for Admission": {
     "dropdown": true
   },
-  "FP Counseling and Method Provided pp": {
-    "required": true,
+  "Flucloxacillin CSF?": {
+    "dropdown": true
+  },
+  "Flucloxacillin?": {
     "dropdown": true
   },
   "Frequency n": {
+    "dropdown": true
+  },
+  "Gentamicin CSF?": {
+    "dropdown": true
+  },
+  "Gentamicin?": {
     "dropdown": true
   },
   "Gestational Age": {
@@ -124,11 +218,26 @@
   "Gestational Age format": {
     "dropdown": true
   },
+  "HBsAg n": {
+    "dropdown": true
+  },
   "HIV Test Result pp": {
     "dropdown": true
   },
+  "HIV Treatment for Baby:": {
+    "dropdown": true
+  },
+  "HIV Treatment for Mother:": {
+    "dropdown": true
+  },
+  "If Resuscitated, tick what was done": {
+    "multiSelect": true
+  },
   "If done tick what was done": {
     "multiSelect": true
+  },
+  "If infection - is it hospital-acquired(secondary)?": {
+    "dropdown": true
   },
   "If multiple - order this newborn was delivered?": {
     "dropdown": true
@@ -136,8 +245,8 @@
   "If outborn - where?": {
     "dropdown": true
   },
-  "If Resuscitated, tick what was done": {
-    "multiSelect": true
+  "If postnatal clinical gestational assessment - which method": {
+    "dropdown": true
   },
   "If yes - Apnea Prevention/Treatment Administered": {
     "multiSelect": true
@@ -148,22 +257,31 @@
   "Indication": {
     "dropdown": true
   },
-  "Ketone": {
-    "dropdown": true
-  },
-  "Kmc done": {
-    "required": true
-  },
   "KMC initiation time": {
     "required": true
   },
   "KMC intiation date": {
     "required": true
   },
+  "Ketone": {
+    "dropdown": true
+  },
+  "Kmc done": {
+    "required": true
+  },
   "Labor": {
     "dropdown": true
   },
+  "Laceration Repair": {
+    "dropdown": true
+  },
   "Level of jaundice": {
+    "dropdown": true
+  },
+  "Levofloxacin CSF?": {
+    "dropdown": true
+  },
+  "Levofloxacin?": {
     "dropdown": true
   },
   "Liver function n": {
@@ -187,10 +305,37 @@
   "Medication frequency": {
     "dropdown": true
   },
+  "Mental status": {
+    "dropdown": true
+  },
+  "Meropenem CSF?": {
+    "dropdown": true
+  },
+  "Meropenem?": {
+    "dropdown": true
+  },
+  "Metronidazole CSF?": {
+    "dropdown": true
+  },
+  "Metronidazole?": {
+    "dropdown": true
+  },
   "Mode of Delivery maternal": {
     "required": true
   },
+  "Mode of delivery": {
+    "dropdown": true
+  },
+  "Mode of delivery n": {
+    "dropdown": true
+  },
   "Mode of feeding": {
+    "dropdown": true
+  },
+  "Mode of stillbirth delivery": {
+    "dropdown": true
+  },
+  "Molding ID": {
     "dropdown": true
   },
   "Month of Maternal Date of Birth (DOB):": {
@@ -205,12 +350,15 @@
   "Mothers religion n": {
     "dropdown": true
   },
+  "Moulding DMP": {
+    "dropdown": true
+  },
   "Multiple Births:": {
     "dropdown": true
   },
   "Newborn Immunizations and Interventions": {
-    "required": true,
-    "multiSelect": true
+    "multiSelect": true,
+    "required": true
   },
   "Newborn Immunizations and Interventions newborn 2": {
     "multiSelect": true
@@ -225,21 +373,52 @@
     "required": true
   },
   "Number of Newborns": {
+    "dropdown": true,
     "required": true
   },
   "Obstetric complications": {
-    "required": true,
-    "multiSelect": true
+    "multiSelect": true,
+    "required": true
   },
   "Obstetric condition at delivery": {
-    "required": true,
-    "multiSelect": true
+    "multiSelect": true,
+    "required": true
   },
   "Ordered medication frequency": {
     "dropdown": true
   },
   "Other Laboratory Investigations": {
     "multiSelect": true
+  },
+  "Other(1)": {
+    "dropdown": true
+  },
+  "Other(1) CSF": {
+    "dropdown": true
+  },
+  "Other(2)": {
+    "dropdown": true
+  },
+  "Other(2) CSF": {
+    "dropdown": true
+  },
+  "Other(3)": {
+    "dropdown": true
+  },
+  "Other(3) CSF": {
+    "dropdown": true
+  },
+  "Other(4)": {
+    "dropdown": true
+  },
+  "Other(4) CSF": {
+    "dropdown": true
+  },
+  "Other(5)": {
+    "dropdown": true
+  },
+  "Other(5) CSF": {
+    "dropdown": true
   },
   "Oxygen Source": {
     "dropdown": true
@@ -250,11 +429,17 @@
   "Past obstetric complications": {
     "multiSelect": true
   },
-  "Place of ANC follow up": {
+  "Piperazine CSF?": {
+    "dropdown": true
+  },
+  "Piperazine?": {
     "dropdown": true
   },
   "Place of ANC Visit": {
     "multiSelect": true
+  },
+  "Place of ANC follow up": {
+    "dropdown": true
   },
   "Place of delivery": {
     "required": true
@@ -271,13 +456,19 @@
   "Provisions at the ANC": {
     "multiSelect": true
   },
+  "Raptured": {
+    "dropdown": true
+  },
+  "Rate in Drop/min 1st dose IA": {
+    "dropdown": true
+  },
   "Region": {
     "dropdown": true
   },
-  "Renal function n": {
+  "Renal Function test": {
     "multiSelect": true
   },
-  "Renal Function test": {
+  "Renal function n": {
     "multiSelect": true
   },
   "Second Reason for Admission": {
@@ -349,27 +540,42 @@
   "Type of CPAP machine used": {
     "dropdown": true
   },
+  "Type of KMC Practised": {
+    "multiSelect": true,
+    "required": true
+  },
+  "Type of feed": {
+    "dropdown": true
+  },
   "Type of feeding": {
     "multiSelect": true
   },
   "Type of feeding on discharge": {
     "dropdown": true
   },
-  "Type of KMC Practised": {
-    "required": true,
-    "multiSelect": true
-  },
   "Type of respiratory support": {
     "dropdown": true
   },
   "Uterotonics given": {
-    "required": true,
-    "multiSelect": true
+    "multiSelect": true,
+    "required": true
+  },
+  "VDRL n": {
+    "dropdown": true
   },
   "Vaginal bleeding APH": {
     "dropdown": true
   },
   "Vaginal bleeding VBAC": {
+    "dropdown": true
+  },
+  "Vancomycin CSF?": {
+    "dropdown": true
+  },
+  "Vancomycin?": {
+    "dropdown": true
+  },
+  "Was low birthweight (LBW) mentioned as a diagnosis or cause of death?": {
     "dropdown": true
   },
   "Weight at admission n": {
@@ -388,6 +594,12 @@
     "dropdown": true
   },
   "Year of Maternal Date of Birth (DOB)": {
+    "dropdown": true
+  },
+  "birth outcome": {
+    "required": true
+  },
+  "primitive reflex: Moro": {
     "dropdown": true
   }
 }

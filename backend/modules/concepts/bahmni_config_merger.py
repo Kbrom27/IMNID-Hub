@@ -75,9 +75,14 @@ def resolve_user_output_dir(
 IMNID_START_MARKER = "// === IMNID_FORM_CONDITIONS_START ==="
 IMNID_END_MARKER = "// === IMNID_FORM_CONDITIONS_END ==="
 _IMNID_FORM_NAMES_RE = re.compile(r"^//\s*IMNID_FORM_NAMES:\s*(\[.*?\])\s*$", re.M)
+_IMNID_CROSS_SECTION_RE = re.compile(r"^//\s*IMNID_CROSS_SECTION_PARENTS:\s*(\{.*?\})\s*$", re.M)
 _OLD_AP_FN_RE = re.compile(
     r"function\s+ap\s*\(\s*c\s*,\s*fn\s*,\s*f\s*,\s*name\s*,\s*pred\s*\)\s*\{\s*if\s*\(\s*pred\s*\(\s*f\s*,\s*fn\s*\)\s*\)"
 )
+_DEFAULT_CROSS_SECTION_PARENTS: Dict[str, str] = {
+    "Delivery": "Instrumental Delivery form",
+    "Newborn Information": "Delivery summary",
+}
 # Fallback list of distinctly-IMNID form names used only when merging an unadapted/legacy
 # formConditions.js that lacks an `// IMNID_FORM_NAMES: [...]` metadata header.
 _DEFAULT_IMNID_FORM_NAMES: Tuple[str, ...] = (
@@ -536,7 +541,22 @@ def merge_form_conditions_js(
         except ValueError:
             exact_imnid_forms = []
 
+    exact_cross_sections: Dict[str, str] = {}
+    m_cs = _IMNID_CROSS_SECTION_RE.search(new_fc_text or "")
+    if m_cs:
+        try:
+            parsed_cs = json.loads(m_cs.group(1))
+            if isinstance(parsed_cs, dict):
+                exact_cross_sections = {
+                    str(k): str(v)
+                    for k, v in parsed_cs.items()
+                    if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+                }
+        except ValueError:
+            exact_cross_sections = {}
+
     use_prefix_fallback = not exact_imnid_forms
+    use_cs_prefix_fallback = not exact_cross_sections
     imnid_form_map_json = json.dumps(
         {name: True for name in (exact_imnid_forms or list(_DEFAULT_IMNID_FORM_NAMES))},
         ensure_ascii=False,
@@ -545,6 +565,12 @@ def merge_form_conditions_js(
         list(_DEFAULT_IMNID_FORM_NAMES) if use_prefix_fallback else [],
         ensure_ascii=False,
     )
+    cross_sections_json = json.dumps(
+        exact_cross_sections or _DEFAULT_CROSS_SECTION_PARENTS,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    cs_fallback_js = "true" if use_cs_prefix_fallback else "false"
 
     existing_keys = _extract_rule_keys(base_fc)
     existing_key_set = set(existing_keys)
@@ -584,6 +610,8 @@ def merge_form_conditions_js(
         "  var _target = Bahmni.ConceptSet.FormConditions.rules = Bahmni.ConceptSet.FormConditions.rules || {};",
         "  var _imnidForms = " + imnid_form_map_json + ";",
         "  var _imnidPrefixes = " + imnid_prefixes_json + ";",
+        "  var _crossSectionParents = " + cross_sections_json + ";",
+        "  var _csPrefixFallback = " + cs_fallback_js + ";",
         "  function _isImnidForm(fn) {",
         "    if (!fn) return false;",
         "    if (_imnidForms[fn]) return true;",
@@ -592,13 +620,109 @@ def merge_form_conditions_js(
         "    }",
         "    return false;",
         "  }",
+        "  function _shouldExpandCrossSection(sectionName, rootFormName) {",
+        "    if (!sectionName || !rootFormName) return false;",
+        "    if (_crossSectionParents[sectionName] === rootFormName) return true;",
+        "    if (!_csPrefixFallback) return false;",
+        "    var keys = Object.keys(_crossSectionParents);",
+        "    for (var i = 0; i < keys.length; i++) {",
+        "      var sk = keys[i], fk = _crossSectionParents[sk];",
+        "      var secMatch = (sectionName === sk || sectionName.indexOf(sk + ' set') === 0);",
+        "      var formMatch = (rootFormName === fk || rootFormName.indexOf(fk + ' form') === 0);",
+        "      if (secMatch && formMatch) return true;",
+        "    }",
+        "    return false;",
+        "  }",
+        "  function _stampFormRoot(node, rootObs) {",
+        "    if (!node || typeof node !== 'object') return;",
+        "    try {",
+        "      Object.defineProperty(node, '__imnidFormRoot', {",
+        "        value: rootObs, configurable: true, writable: true, enumerable: false",
+        "      });",
+        "    } catch (e) {}",
+        "    if (node.groupMembers && node.groupMembers.length) {",
+        "      for (var i = 0; i < node.groupMembers.length; i++) {",
+        "        _stampFormRoot(node.groupMembers[i], rootObs);",
+        "      }",
+        "    }",
+        "  }",
+        "  // Bahmni 0.93 passes each field's immediate parent section (not the top-level form) as",
+        "  // rootObservation on user click (observation.html). Track each IMNID form's true root so:",
+        "  //  1) cross-section triggers (Number of Newborns, Instrumental delivery) can show/hide sibling sections,",
+        "  //  2) form-name guards (fn === 'NICU Admission Careform', hospital rule guard) see the real top-level form.",
+        "  var _currentRootName = null;",
+        "  var _currentScopeName = null;",
+        "  var _clearScopeTimer = null;",
+        "  function _scheduleClearScope() {",
+        "    if (_clearScopeTimer || typeof setTimeout !== 'function') return;",
+        "    _clearScopeTimer = setTimeout(function () {",
+        "      _currentRootName = null; _currentScopeName = null; _clearScopeTimer = null;",
+        "    }, 0);",
+        "  }",
+        "  function _resolveFormName(fn) {",
+        "    if (_currentRootName && (fn === _currentScopeName || fn === _currentRootName)) {",
+        "      return _currentRootName;",
+        "    }",
+        "    return fn;",
+        "  }",
+        "  if (typeof Bahmni.ConceptSet.ObservationMapper === 'function' && !Bahmni.ConceptSet.ObservationMapper.__imnidWrapped) {",
+        "    var _OrigObsMapper = Bahmni.ConceptSet.ObservationMapper;",
+        "    var _WrappedObsMapper = function () {",
+        "      var inst = new _OrigObsMapper();",
+        "      if (inst && typeof inst.map === 'function') {",
+        "        var _origMap = inst.map;",
+        "        inst.map = function () {",
+        "          var rootObs = _origMap.apply(inst, arguments);",
+        "          if (rootObs && rootObs.concept && _isImnidForm(rootObs.concept.name)) {",
+        "            _stampFormRoot(rootObs, rootObs);",
+        "          }",
+        "          return rootObs;",
+        "        };",
+        "      }",
+        "      return inst;",
+        "    };",
+        "    _WrappedObsMapper.__imnidWrapped = true;",
+        "    Bahmni.ConceptSet.ObservationMapper = _WrappedObsMapper;",
+        "  }",
+        "  if (Bahmni.Common && Bahmni.Common.Obs && Bahmni.Common.Obs.ObservationUtil &&",
+        "      typeof Bahmni.Common.Obs.ObservationUtil.flattenObsToArray === 'function' &&",
+        "      !Bahmni.Common.Obs.ObservationUtil.flattenObsToArray.__imnidWrapped) {",
+        "    var _origFlatten = Bahmni.Common.Obs.ObservationUtil.flattenObsToArray;",
+        "    var _wrappedFlatten = function (observations) {",
+        "      if (observations && observations.length === 1 && observations[0] && observations[0].concept) {",
+        "        var single = observations[0];",
+        "        var sName = single.concept.name;",
+        "        if (_isImnidForm(sName)) {",
+        "          _stampFormRoot(single, single);",
+        "          _currentRootName = sName;",
+        "          _currentScopeName = sName;",
+        "          _scheduleClearScope();",
+        "        } else if (single.__imnidFormRoot && single.__imnidFormRoot.concept) {",
+        "          var rootForm = single.__imnidFormRoot;",
+        "          var rName = rootForm.concept.name;",
+        "          _currentRootName = rName;",
+        "          _currentScopeName = sName;",
+        "          _scheduleClearScope();",
+        "          if (_shouldExpandCrossSection(sName, rName)) {",
+        "            return _origFlatten.call(this, [rootForm]);",
+        "          }",
+        "        } else {",
+        "          _currentRootName = null;",
+        "          _currentScopeName = null;",
+        "        }",
+        "      }",
+        "      return _origFlatten.apply(this, arguments);",
+        "    };",
+        "    _wrappedFlatten.__imnidWrapped = true;",
+        "    Bahmni.Common.Obs.ObservationUtil.flattenObsToArray = _wrappedFlatten;",
+        "  }",
         "  // Guard pre-existing hospital rules (e.g. Maternal Status -> ART) from firing inside IMNID forms",
-        "  // while keeping them 100% active on all of the hospital's own forms.",
+        "  // (both on initial load and on sub-section clicks) while keeping them 100% active on hospital forms.",
         "  Object.keys(_target).forEach(function (k) {",
         "    var origFn = _target[k];",
         "    if (typeof origFn === 'function') {",
         "      _target[k] = function (formName, formFieldValues, patient) {",
-        "        if (_isImnidForm(formName)) return {};",
+        "        if (_isImnidForm(_resolveFormName(formName))) return {};",
         "        return origFn(formName, formFieldValues, patient);",
         "      };",
         "    }",
@@ -619,10 +743,15 @@ def merge_form_conditions_js(
         "    });",
         "    if (!out.show && ((r1 && r1.show) || (r2 && r2.show))) out.show = [];",
         "    if (!out.hide && ((r1 && r1.hide) || (r2 && r2.hide))) out.hide = [];",
+        "    var errMsg = (r2 && r2.error) || (r1 && r1.error);",
+        "    if (errMsg) out.error = errMsg;",
         "    return out;",
         "  }",
         "  Object.keys(_imnidRules).forEach(function (k) {",
-        "    var imnidFn = _imnidRules[k];",
+        "    var rawImnidFn = _imnidRules[k];",
+        "    var imnidFn = function (formName, formFieldValues, patient) {",
+        "      return rawImnidFn(_resolveFormName(formName), formFieldValues, patient);",
+        "    };",
         "    var prevFn = _target[k];",
         "    if (typeof prevFn === 'function') {",
         "      _target[k] = function (formName, formFieldValues, patient) {",
