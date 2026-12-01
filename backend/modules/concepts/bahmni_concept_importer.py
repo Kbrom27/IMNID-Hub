@@ -568,7 +568,7 @@ def _wrap_repeatable_imnid_forms(rows: List[Row]) -> None:
         )
         wrapper.uuid = repeatable_section_uuid(wrapper_name)
         wrapper.name = wrapper_name
-        wrapper.description = f"Repeatable section wrapper for {form_row.name}"
+        wrapper.description = ""
         wrapper.cls = form_row.cls or "Misc"
         wrapper.locale = form_row.locale or "en"
         wrapper.dtype = "N/A"
@@ -2236,14 +2236,14 @@ def ensure_repeatable_section_wrappers_on_server(
             api_url = api_url + "/openmrs/ws/rest/v1"
 
     api = ApiClient(api_url, username, password, delay_ms=delay_ms, insecure=insecure)
-    maps = api.fetch_maps()
+    maps = api.preflight()
     na_dt = maps.get("datatypes", {}).get("n/a", "N/A")
     default_cls = maps.get("classes", {}).get("misc", "Misc")
 
     for section_name, form_name in sorted(section_to_form.items()):
+        actual_form_name = form_name
         try:
             form_obj = _find_live_set_by_name(api, form_name)
-            actual_form_name = form_name
             if not form_obj:
                 alt_name = form_name[:-5].strip() if form_name.lower().endswith(" form") else f"{form_name} form"
                 form_obj = _find_live_set_by_name(api, alt_name)
@@ -2270,10 +2270,10 @@ def ensure_repeatable_section_wrappers_on_server(
                     already = True
 
             if already:
-                result["already_wrapped"].append(form_name)
+                result["already_wrapped"].append(actual_form_name)
                 continue
             if not member_uuids:
-                result["not_found"].append(f"{form_name} (no setMembers)")
+                result["not_found"].append(f"{actual_form_name} (no setMembers)")
                 continue
 
             # Check if wrapper section concept already exists
@@ -2284,7 +2284,7 @@ def ensure_repeatable_section_wrappers_on_server(
                 if not existing_sec_members:
                     upd_sec = api.post("/concept/%s" % sec_uuid, {"set": True, "setMembers": member_uuids})
                     if upd_sec.status not in (200, 201):
-                        result["errors"].append(f"{form_name}: failed to populate {section_name} (HTTP {upd_sec.status})")
+                        result["errors"].append(f"{actual_form_name}: failed to populate {section_name} (HTTP {upd_sec.status})")
                         continue
             else:
                 cls_name = ((form_obj.get("conceptClass") or {}).get("name") or "Misc").lower()
@@ -2298,7 +2298,6 @@ def ensure_repeatable_section_wrappers_on_server(
                         "localePreferred": True,
                         "conceptNameType": "FULLY_SPECIFIED",
                     }],
-                    "descriptions": [{"description": f"Repeatable section wrapper for {form_name}", "locale": "en"}],
                     "datatype": na_dt,
                     "conceptClass": cls_uuid,
                     "set": True,
@@ -2310,20 +2309,20 @@ def ensure_repeatable_section_wrappers_on_server(
                     payload_no_uuid = {k: v for k, v in payload.items() if k != "uuid"}
                     cr = api.post("/concept", payload_no_uuid)
                 if cr.status not in (200, 201) or not isinstance(cr.data, dict) or not cr.data.get("uuid"):
-                    result["errors"].append(f"{form_name}: failed to create {section_name} (HTTP {cr.status}: {(cr.text or '')[:160]})")
+                    result["errors"].append(f"{actual_form_name}: failed to create {section_name} (HTTP {cr.status}: {(cr.text or '')[:160]})")
                     continue
                 sec_uuid = str(cr.data["uuid"]).strip()
 
             # Point the outer form to the single repeatable inner wrapper section
             upd = api.post("/concept/%s" % form_uuid, {"set": True, "setMembers": [sec_uuid]})
             if upd.status not in (200, 201):
-                result["errors"].append(f"{form_name}: failed to update setMembers (HTTP {upd.status}: {(upd.text or '')[:160]})")
+                result["errors"].append(f"{actual_form_name}: failed to update setMembers (HTTP {upd.status}: {(upd.text or '')[:160]})")
                 continue
 
-            result["wrapped"].append(f"{form_name} -> {section_name}")
-            _log(f"  Wrapped repeatable form '{form_name}' with inner section '{section_name}'")
+            result["wrapped"].append(f"{actual_form_name} -> {section_name}")
+            _log(f"  Wrapped repeatable form '{actual_form_name}' with inner section '{section_name}'")
         except Exception as exc:  # noqa: BLE001
-            result["errors"].append(f"{form_name}: {exc}")
+            result["errors"].append(f"{actual_form_name}: {exc}")
 
     return result
 

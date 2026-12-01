@@ -421,59 +421,93 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
                 fc_text,
             )
 
-        # Verify ensure_repeatable_section_wrappers_on_server wraps unwrapped form & skips already-wrapped form
+        # Verify ensure_repeatable_section_wrappers_on_server runs against the REAL ApiClient
+        # (exercising ApiClient.__init__ and ApiClient.preflight(), mocking only HTTP get/post)
+        # so any attribute/method mismatch on ApiClient fails immediately.
         created_posts = []
         updated_posts = []
+        live_concepts = {
+            "aph chart": {
+                "uuid": "form-aph-uuid",
+                "set": True,
+                "name": {"name": "APH CHART"},
+                "conceptClass": {"name": "Misc"},
+                "setMembers": [{"uuid": "fld-1", "name": {"name": "Date APH"}}],
+            },
+            "prom chart": {
+                "uuid": "form-prom-uuid",
+                "set": True,
+                "name": {"name": "PROM chart"},
+                "conceptClass": {"name": "Misc"},
+                "setMembers": [{"uuid": "sec-prom-uuid", "name": {"name": "PROM chart Section"}}],
+            },
+        }
+        by_uuid = {c["uuid"]: c for c in live_concepts.values()}
 
-        class FakeApi:
-            def __init__(self, *a, **kw):
-                self.concepts = {
-                    "aph chart": {
-                        "uuid": "form-aph-uuid",
-                        "set": True,
-                        "name": {"name": "APH CHART"},
-                        "conceptClass": {"name": "Misc"},
-                        "setMembers": [{"uuid": "fld-1", "name": {"name": "Date APH"}}],
-                    },
-                    "prom chart": {
-                        "uuid": "form-prom-uuid",
-                        "set": True,
-                        "name": {"name": "PROM chart"},
-                        "conceptClass": {"name": "Misc"},
-                        "setMembers": [{"uuid": "sec-prom-uuid", "name": {"name": "PROM chart Section"}}],
-                    },
+        def fake_get(self_api, path):
+            import urllib.parse as up
+            if path == "/session":
+                return B.Resp(200, {"authenticated": True})
+            if path.startswith("/conceptdatatype"):
+                return B.Resp(200, {"results": [{"uuid": "dt-na", "name": "N/A"}]})
+            if path.startswith("/conceptclass"):
+                return B.Resp(200, {"results": [{"uuid": "cls-misc", "name": "Misc"}]})
+            q = up.parse_qs(up.urlparse(path).query).get("q", [""])[0].lower()
+            hit = live_concepts.get(q)
+            return B.Resp(200, {"results": [hit] if hit else []})
+
+        def fake_post(self_api, path, body):
+            if path == "/concept":
+                created_posts.append(body)
+                sec_name = body["names"][0]["name"]
+                sec_uuid = body.get("uuid", "new-sec-uuid")
+                sec_obj = {
+                    "uuid": sec_uuid,
+                    "set": True,
+                    "name": {"name": sec_name},
+                    "conceptClass": {"name": "Misc"},
+                    "setMembers": [{"uuid": u} for u in body.get("setMembers", [])],
                 }
+                live_concepts[sec_name.lower()] = sec_obj
+                by_uuid[sec_uuid] = sec_obj
+                return B.Resp(201, {"uuid": sec_uuid})
+            updated_posts.append((path, body))
+            target_uuid = path.split("/")[-1]
+            if target_uuid in by_uuid:
+                by_uuid[target_uuid]["setMembers"] = [
+                    by_uuid.get(u, {"uuid": u}) for u in body.get("setMembers", [])
+                ]
+            return B.Resp(200, {"uuid": target_uuid})
 
-            def fetch_maps(self):
-                return {"datatypes": {"n/a": "dt-na"}, "classes": {"misc": "cls-misc"}}
-
-            def get(self, path):
-                import urllib.parse as up
-                q = up.parse_qs(up.urlparse(path).query).get("q", [""])[0].lower()
-                hit = self.concepts.get(q)
-                return B.Resp(200, {"results": [hit] if hit else []})
-
-            def post(self, path, body):
-                if path == "/concept":
-                    created_posts.append(body)
-                    return B.Resp(201, {"uuid": body.get("uuid", "new-sec-uuid")})
-                updated_posts.append((path, body))
-                return B.Resp(200, {"uuid": path.split("/")[-1]})
-
-        with patch.object(B, "ApiClient", FakeApi):
+        with patch.object(B.ApiClient, "get", fake_get), patch.object(B.ApiClient, "post", fake_post):
             wres = B.ensure_repeatable_section_wrappers_on_server(
                 "https://10.0.0.5/openmrs",
                 "admin",
                 "pw",
                 {"APH CHART Section": "APH CHART", "PROM chart Section": "PROM chart"},
+                delay_ms=0,
+            )
+            # Second run must be completely idempotent (0 new POSTs)
+            wres2 = B.ensure_repeatable_section_wrappers_on_server(
+                "https://10.0.0.5/openmrs",
+                "admin",
+                "pw",
+                {"APH CHART Section": "APH CHART", "PROM chart Section": "PROM chart"},
+                delay_ms=0,
             )
         self.assertEqual(len(wres["wrapped"]), 1)
         self.assertEqual(wres["already_wrapped"], ["PROM chart"])
         self.assertEqual(wres["errors"], [])
         self.assertEqual(len(created_posts), 1)
         self.assertEqual(created_posts[0]["names"][0]["name"], "APH CHART Section")
+        self.assertEqual(created_posts[0]["datatype"], "dt-na")
+        self.assertEqual(created_posts[0]["conceptClass"], "cls-misc")
+        self.assertNotIn("descriptions", created_posts[0])
         self.assertEqual(created_posts[0]["setMembers"], ["fld-1"])
         self.assertEqual(updated_posts[0], ("/concept/form-aph-uuid", {"set": True, "setMembers": [created_posts[0]["uuid"]]}))
+        self.assertEqual(wres2["wrapped"], [])
+        self.assertEqual(sorted(wres2["already_wrapped"]), ["APH CHART", "PROM chart"])
+        self.assertEqual(wres2["errors"], [])
 
     def test_cli_main_produces_config_outputs_and_respects_no_config(self):
         _, tree, export_rows = _build_fixture_plan()
