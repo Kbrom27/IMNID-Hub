@@ -1,4 +1,7 @@
 {
+  "APH CHART": {
+    "allowAddMore": true
+  },
   "Amikacin CSF?": {
     "dropdown": true
   },
@@ -71,6 +74,9 @@
   "CBC n": {
     "multiSelect": true
   },
+  "CPAP Followup sheet": {
+    "allowAddMore": true
+  },
   "CSF culture for suspected meningitis": {
     "dropdown": true
   },
@@ -138,6 +144,9 @@
   "Culture Positive Organism(secondary):": {
     "dropdown": true
   },
+  "DM followup chart": {
+    "allowAddMore": true
+  },
   "DTR PECL": {
     "dropdown": true
   },
@@ -159,6 +168,9 @@
   },
   "Day/Night Local time": {
     "required": true
+  },
+  "Delivery Monitoring partograph": {
+    "allowAddMore": true
   },
   "Delivery n": {
     "dropdown": true
@@ -257,11 +269,20 @@
   "Indication": {
     "dropdown": true
   },
+  "Induction and augmentation chart": {
+    "allowAddMore": true
+  },
+  "Investigation sheet": {
+    "allowAddMore": true
+  },
   "KMC initiation time": {
     "required": true
   },
   "KMC intiation date": {
     "required": true
+  },
+  "KMC ward follow up sheet": {
+    "allowAddMore": true
   },
   "Ketone": {
     "dropdown": true
@@ -272,8 +293,14 @@
   "Labor": {
     "dropdown": true
   },
+  "Laboratory": {
+    "allowAddMore": true
+  },
   "Laceration Repair": {
     "dropdown": true
+  },
+  "Latent Phase followup": {
+    "allowAddMore": true
   },
   "Level of jaundice": {
     "dropdown": true
@@ -290,6 +317,9 @@
   "Liver function test": {
     "multiSelect": true
   },
+  "MGSO4 follow up": {
+    "allowAddMore": true
+  },
   "Maintenance Post delivery dose mgso4": {
     "dropdown": true
   },
@@ -299,8 +329,14 @@
   "Maternal medication during pregnancy and labor": {
     "multiSelect": true
   },
+  "Medication Administration record": {
+    "allowAddMore": true
+  },
   "Medication Adminstration route": {
     "dropdown": true
+  },
+  "Medication and Intervention": {
+    "allowAddMore": true
   },
   "Medication frequency": {
     "dropdown": true
@@ -356,6 +392,9 @@
   "Multiple Births:": {
     "dropdown": true
   },
+  "NICU Progress Care Form": {
+    "allowAddMore": true
+  },
   "Newborn Immunizations and Interventions": {
     "multiSelect": true,
     "required": true
@@ -375,6 +414,9 @@
   "Number of Newborns": {
     "dropdown": true,
     "required": true
+  },
+  "Nurse followup Sheet": {
+    "allowAddMore": true
   },
   "Obstetric complications": {
     "multiSelect": true,
@@ -423,11 +465,26 @@
   "Oxygen Source": {
     "dropdown": true
   },
+  "PREECLAMPSIA CHART": {
+    "allowAddMore": true
+  },
+  "PROM chart": {
+    "allowAddMore": true
+  },
+  "Pain Management": {
+    "allowAddMore": true
+  },
   "Pain managed with PM": {
     "dropdown": true
   },
   "Past obstetric complications": {
     "multiSelect": true
+  },
+  "Physical Examination": {
+    "allowAddMore": true
+  },
+  "Physicians Medication Order": {
+    "allowAddMore": true
   },
   "Piperazine CSF?": {
     "dropdown": true
@@ -444,8 +501,14 @@
   "Place of delivery": {
     "required": true
   },
+  "Postpartum care": {
+    "allowAddMore": true
+  },
   "Presentation": {
     "dropdown": true
+  },
+  "Progress care form for Referral Hospitals": {
+    "allowAddMore": true
   },
   "Protein": {
     "dropdown": true
@@ -518,6 +581,9 @@
   },
   "Supplement kmc f": {
     "multiSelect": true
+  },
+  "TOLAC CHART": {
+    "allowAddMore": true
   },
   "Temperature measured in (°C) or (°F)?": {
     "required": true
@@ -598,6 +664,9 @@
   },
   "birth outcome": {
     "required": true
+  },
+  "kick chart": {
+    "allowAddMore": true
   },
   "primitive reflex: Moro": {
     "dropdown": true

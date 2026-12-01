@@ -416,6 +416,27 @@ def rewrite_concept_set_ui(
     out_ui: Dict[str, Any] = {}
 
     for orig_key, cfg in raw_ui.items():
+        # Top-level repeatable forms use `{"allowAddMore": true}` (no question-level flags).
+        # Resolve against form_names first so hospital-renamed forms (e.g. "kick chart" -> "kick chart form")
+        # receive allowAddMore under their exact server name.
+        if (
+            isinstance(cfg, dict)
+            and cfg.get("allowAddMore") is True
+            and not any(k in cfg for k in ("dropdown", "multiSelect", "autocomplete", "required"))
+        ):
+            form_fin, form_found = index.resolve_form_name(orig_key)
+            if form_found:
+                out_ui[form_fin] = cfg
+                entries.append(RewriteEntry(
+                    file="conceptSetUI.json",
+                    section="ui_config",
+                    context=",".join(sorted(cfg.keys())),
+                    original_name=orig_key,
+                    final_name=form_fin,
+                    status="RENAMED" if form_fin != orig_key else "UNCHANGED",
+                ))
+                continue
+
         t_hint = (
             "c"
             if (isinstance(cfg, dict) and (cfg.get("multiSelect") or cfg.get("autocomplete") or cfg.get("dropdown")))

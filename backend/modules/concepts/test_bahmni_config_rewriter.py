@@ -304,11 +304,13 @@ class BahmniConfigRewriterTests(unittest.TestCase):
         self.assertTrue(ui_path.is_file())
 
         # Verify bundled conceptSetUI.json uses dropdowns for >3 answers (zero autocomplete: true)
+        # and allowAddMore: true for all 23 repeatable forms
         ui = json.loads(ui_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(ui), 198)
+        self.assertEqual(len(ui), 221)
         self.assertEqual([k for k, v in ui.items() if isinstance(v, dict) and v.get("autocomplete")], [])
         self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("dropdown")), 140)
         self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("multiSelect")), 38)
+        self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("allowAddMore")), 23)
 
         # Verify bundled formConditions.js has scope-guarded ap(), ne() None-exclusivity helper, and section triggers
         fc = fc_path.read_text(encoding="utf-8")
@@ -360,6 +362,8 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
             os.makedirs(tpl_dir)
             with open(os.path.join(tpl_dir, "formConditions.js"), "w", encoding="utf-8") as fh:
                 fh.write(tpl_fc)
+            with open(os.path.join(tpl_dir, "conceptSetUI.json"), "w", encoding="utf-8") as fh:
+                json.dump({"Delivery summary": {"allowAddMore": True}}, fh)
             res = RW.write_rewritten_configs(plan, out_dir, template_dir=tpl_dir)
             self.assertIsNotNone(res)
             with open(os.path.join(out_dir, "config", "formConditions.js"), encoding="utf-8") as fh:
@@ -367,6 +371,9 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
             self.assertIn('// IMNID_FORM_NAMES: ["Delivery summary form"]', fc_text)
             self.assertIn('// IMNID_CROSS_SECTION_PARENTS: {"Newborn Information set": "Delivery summary form"}', fc_text)
             self.assertIn('"Newborn Information set": function (formName, f)', fc_text)
+            with open(os.path.join(out_dir, "config", "conceptSetUI.json"), encoding="utf-8") as fh:
+                ui_out = json.load(fh)
+            self.assertEqual(ui_out, {"Delivery summary form": {"allowAddMore": True}})
 
     def test_cli_main_produces_config_outputs_and_respects_no_config(self):
         _, tree, export_rows = _build_fixture_plan()
