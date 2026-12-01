@@ -74,6 +74,43 @@ def resolve_user_output_dir(
 
 IMNID_START_MARKER = "// === IMNID_FORM_CONDITIONS_START ==="
 IMNID_END_MARKER = "// === IMNID_FORM_CONDITIONS_END ==="
+_IMNID_FORM_NAMES_RE = re.compile(r"^//\s*IMNID_FORM_NAMES:\s*(\[.*?\])\s*$", re.M)
+_OLD_AP_FN_RE = re.compile(
+    r"function\s+ap\s*\(\s*c\s*,\s*fn\s*,\s*f\s*,\s*name\s*,\s*pred\s*\)\s*\{\s*if\s*\(\s*pred\s*\(\s*f\s*,\s*fn\s*\)\s*\)"
+)
+# Fallback list of distinctly-IMNID form names used only when merging an unadapted/legacy
+# formConditions.js that lacks an `// IMNID_FORM_NAMES: [...]` metadata header.
+_DEFAULT_IMNID_FORM_NAMES: Tuple[str, ...] = (
+    "APH CHART",
+    "CPAP Followup sheet",
+    "DM followup chart",
+    "Delivery Monitoring partograph",
+    "Delivery summary",
+    "Discharge care form",
+    "Induction and augmentation chart",
+    "Instrumental Delivery form",
+    "Investigation sheet",
+    "KMC ward follow up sheet",
+    "Labour Management",
+    "Latent Phase followup",
+    "MGSO4 follow up",
+    "Maternal History",
+    "Medication Administration record",
+    "Medication and Intervention",
+    "NICU Admission Careform",
+    "NICU Progress Care Form",
+    "Neonatal referral form",
+    "Nurse followup Sheet",
+    "PREECLAMPSIA CHART",
+    "PROM chart",
+    "Pain Management",
+    "Physicians Medication Order",
+    "Postpartum care",
+    "Progress care form for Referral Hospitals",
+    "Stillbirth Evaluation",
+    "TOLAC CHART",
+    "kick chart",
+)
 
 # Also recognize the earlier manual merge block format so re-merging is idempotent
 _LEGACY_MANUAL_MERGE_RE = re.compile(
@@ -337,6 +374,15 @@ def merge_app_json(
                 ))
             elif isinstance(prev, dict) and isinstance(val, dict):
                 combined = {**prev, **val}
+                # If the new IMNID entry switches a coded field to dropdown or plain multiSelect
+                # (without autocomplete), clear any stale autocomplete: true from an earlier merge
+                # so Bahmni 0.93 renders the requested dropdown / button multi-select control.
+                if (
+                    (val.get("dropdown") is True or val.get("multiSelect") is True)
+                    and not val.get("autocomplete")
+                    and combined.get("autocomplete") is True
+                ):
+                    combined.pop("autocomplete", None)
                 if combined == prev:
                     unchanged += 1
                     entries.append(MergeEntry(
@@ -470,6 +516,36 @@ def merge_form_conditions_js(
     base_fc, replaced_prev = strip_previous_imnid_block(existing_fc_text)
     header_comments, imnid_expr = _extract_imnid_rules_expr(new_fc_text)
 
+    # Upgrade legacy IMNID `ap()` helper so targets missing from the current Bahmni scope
+    # are skipped silently instead of raising "No element found with name : ...".
+    if _OLD_AP_FN_RE.search(imnid_expr):
+        imnid_expr = _OLD_AP_FN_RE.sub(
+            "function ap(c, fn, f, name, pred) { if (!f || !Object.prototype.hasOwnProperty.call(f, name)) return; if (pred(f, fn))",
+            imnid_expr,
+            count=1,
+        )
+
+    # Resolve exact IMNID form names for guarding pre-existing hospital rules (e.g. Maternal Status -> ART)
+    exact_imnid_forms: List[str] = []
+    m_fnames = _IMNID_FORM_NAMES_RE.search(new_fc_text or "")
+    if m_fnames:
+        try:
+            parsed_fnames = json.loads(m_fnames.group(1))
+            if isinstance(parsed_fnames, list):
+                exact_imnid_forms = [str(x) for x in parsed_fnames if isinstance(x, str) and x.strip()]
+        except ValueError:
+            exact_imnid_forms = []
+
+    use_prefix_fallback = not exact_imnid_forms
+    imnid_form_map_json = json.dumps(
+        {name: True for name in (exact_imnid_forms or list(_DEFAULT_IMNID_FORM_NAMES))},
+        ensure_ascii=False,
+    )
+    imnid_prefixes_json = json.dumps(
+        list(_DEFAULT_IMNID_FORM_NAMES) if use_prefix_fallback else [],
+        ensure_ascii=False,
+    )
+
     existing_keys = _extract_rule_keys(base_fc)
     existing_key_set = set(existing_keys)
     imnid_keys = _extract_rule_keys(imnid_expr)
@@ -506,6 +582,27 @@ def merge_form_conditions_js(
         "  Bahmni.ConceptSet = Bahmni.ConceptSet || {};",
         "  Bahmni.ConceptSet.FormConditions = Bahmni.ConceptSet.FormConditions || {};",
         "  var _target = Bahmni.ConceptSet.FormConditions.rules = Bahmni.ConceptSet.FormConditions.rules || {};",
+        "  var _imnidForms = " + imnid_form_map_json + ";",
+        "  var _imnidPrefixes = " + imnid_prefixes_json + ";",
+        "  function _isImnidForm(fn) {",
+        "    if (!fn) return false;",
+        "    if (_imnidForms[fn]) return true;",
+        "    for (var i = 0; i < _imnidPrefixes.length; i++) {",
+        "      if (fn === _imnidPrefixes[i] || fn.indexOf(_imnidPrefixes[i] + ' form') === 0) return true;",
+        "    }",
+        "    return false;",
+        "  }",
+        "  // Guard pre-existing hospital rules (e.g. Maternal Status -> ART) from firing inside IMNID forms",
+        "  // while keeping them 100% active on all of the hospital's own forms.",
+        "  Object.keys(_target).forEach(function (k) {",
+        "    var origFn = _target[k];",
+        "    if (typeof origFn === 'function') {",
+        "      _target[k] = function (formName, formFieldValues, patient) {",
+        "        if (_isImnidForm(formName)) return {};",
+        "        return origFn(formName, formFieldValues, patient);",
+        "      };",
+        "    }",
+        "  });",
         "  var _imnidRules = " + imnid_expr + ";",
         "  function _uniqConcat(a, b) {",
         "    var out = [], seen = {};",
@@ -528,10 +625,10 @@ def merge_form_conditions_js(
         "    var imnidFn = _imnidRules[k];",
         "    var prevFn = _target[k];",
         "    if (typeof prevFn === 'function') {",
-        "      _target[k] = function (formName, formFieldValues) {",
+        "      _target[k] = function (formName, formFieldValues, patient) {",
         "        return _combineResults(",
-        "          prevFn(formName, formFieldValues) || {},",
-        "          imnidFn(formName, formFieldValues) || {}",
+        "          prevFn(formName, formFieldValues, patient) || {},",
+        "          imnidFn(formName, formFieldValues, patient) || {}",
         "        );",
         "      };",
         "    } else {",

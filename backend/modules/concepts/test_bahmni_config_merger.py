@@ -168,20 +168,259 @@ class BahmniConfigMergerTests(unittest.TestCase):
                 require({json.dumps(fc_path)});
                 const r = Bahmni.ConceptSet.FormConditions.rules;
                 const assert = require('assert');
-                // Existing hospital rule preserved
-                assert.deepStrictEqual(r["Diastolic Data"]("", {{ Systolic: 120 }}), {{ enable: ["Posture"] }});
-                // New IMNID rule works
-                assert.deepStrictEqual(r["History of Abortion"]("", {{ "History of Abortion": "Yes." }}), {{ show: ["Induced?"], hide: [] }});
-                // Chained rule executes BOTH hospital logic and IMNID logic!
-                const both1 = r["Mode of delivery"]("", {{ "Mode of delivery": "Other" }});
+                // Existing hospital rule preserved on hospital forms
+                assert.deepStrictEqual(r["Diastolic Data"]("Vitals", {{ Systolic: 120 }}), {{ enable: ["Posture"] }});
+                // New IMNID rule works when target is in form scope (Bahmni passes every obs in scope, value=undefined if blank)
+                assert.deepStrictEqual(
+                  r["History of Abortion"]("Maternal History", {{ "History of Abortion": "Yes.", "Induced?": undefined }}),
+                  {{ show: ["Induced?"], hide: [] }}
+                );
+                // When target is NOT in current flattenedObs scope, ap() silently skips it (no "No element found" error!)
+                assert.deepStrictEqual(
+                  r["History of Abortion"]("Maternal History", {{ "History of Abortion": "Yes." }}),
+                  {{ show: [], hide: [] }}
+                );
+                // Chained rule on non-IMNID hospital form executes BOTH hospital logic and IMNID logic when targets are in scope
+                const both1 = r["Mode of delivery"]("Hospital Delivery", {{ "Mode of delivery": "Other", "Indication?": undefined }});
                 assert.deepStrictEqual(both1.show, ["Hospital Custom Specify"]);
                 assert.deepStrictEqual(both1.hide, ["Indication?"]);
-                const both2 = r["Mode of delivery"]("", {{ "Mode of delivery": "Cesarean" }});
+                const both2 = r["Mode of delivery"]("Hospital Delivery", {{ "Mode of delivery": "Cesarean", "Indication?": undefined }});
                 assert.deepStrictEqual(both2.show, ["Indication?"]);
                 assert.deepStrictEqual(both2.hide, ["Hospital Custom Specify"]);
                 """
                 run = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, msg=run.stderr)
+
+    def test_merge_app_json_upgrades_stale_autocomplete_to_dropdown_and_plain_multiselect(self):
+        existing = json.dumps({
+            "id": "bahmni.clinical",
+            "config": {
+                "conceptSetUI": {
+                    # Non-IMNID hospital entry must stay untouched!
+                    "Tuberculosis, Adverse Effects": {"autocomplete": True},
+                    # Previously deployed IMNID entries with old autocomplete: true
+                    "Chief Complaint": {"autocomplete": True, "required": True},
+                    "Admitted to": {"autocomplete": True},
+                    "CBC?": {"autocomplete": True, "multiSelect": True, "allowAddMore": True},
+                }
+            }
+        })
+        new_ui = json.dumps({
+            "Chief Complaint": {"dropdown": True, "required": True},
+            "Admitted to": {"dropdown": True},
+            "CBC?": {"multiSelect": True},
+        })
+        merged_text, _, stats = M.merge_app_json(existing, new_ui)
+        ui = json.loads(merged_text)["config"]["conceptSetUI"]
+        self.assertEqual(ui["Tuberculosis, Adverse Effects"], {"autocomplete": True})
+        self.assertEqual(ui["Chief Complaint"], {"dropdown": True, "required": True})
+        self.assertEqual(ui["Admitted to"], {"dropdown": True})
+        self.assertEqual(ui["CBC?"], {"multiSelect": True, "allowAddMore": True})
+        self.assertEqual(stats["merged"], 3)
+
+    def test_hospital_rule_guard_and_bahmni_recursive_simulation(self):
+        """Simulates Bahmni 0.93 conceptSet.js end-to-end: zero 'No element found' errors!"""
+        from pathlib import Path
+
+        cfg_dir = Path(__file__).resolve().parent / "bahmni_config"
+        base_fc = (cfg_dir / "formConditions.js").read_text(encoding="utf-8")
+
+        hospital_fc = """Bahmni.ConceptSet.FormConditions.rules = {
+            'Maternal Status': function (formName, formFieldValues) {
+                if (formFieldValues['Maternal Status'] === 'HIV Positive') {
+                    return { show: ['ART Enrollment Status', 'ART Enrolled in'] };
+                }
+                return { hide: ['ART Enrollment Status', 'ART Enrolled in'] };
+            }
+        };
+        """
+        merged_fc, _, _ = M.merge_form_conditions_js(hospital_fc, base_fc)
+
+        try:
+            node_ok = subprocess.run(["node", "--version"], capture_output=True).returncode == 0
+        except FileNotFoundError:
+            node_ok = False
+        if not node_ok:
+            self.skipTest("Node.js not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            fc_path = os.path.join(td, "formConditions.js")
+            with open(fc_path, "w", encoding="utf-8") as fh:
+                fh.write(merged_fc)
+            self.assertIsNone(M.validate_js_syntax(fc_path))
+
+            node_script = f"""
+            global.Bahmni = {{ ConceptSet: {{ FormConditions: {{}} }} }};
+            require({json.dumps(fc_path)});
+            const rules = Bahmni.ConceptSet.FormConditions.rules;
+            const assert = require('assert');
+
+            // Exact mirror of Bahmni 0.93 conceptSet.js flattenObsToArray + getFlattenedObsValues + runner
+            let seq = 0;
+            function mkObs(name, members, value) {{
+              return {{ concept: {{ name }}, uniqueId: 'observation_' + (++seq), value, groupMembers: members || [], hide: false, disabled: false }};
+            }}
+            function flattenObsToArray(arr) {{
+              let out = [].concat(arr);
+              arr.forEach(o => {{ if (o.groupMembers && o.groupMembers.length) out = out.concat(flattenObsToArray(o.groupMembers)); }});
+              return out;
+            }}
+            function buildValueMap(flattened) {{
+              const m = {{}};
+              flattened.forEach(o => {{ m[o.concept.name] = o.value; }});
+              return m;
+            }}
+            function runOnTree(rootForm, errors) {{
+              function recurse(formName, rootObs) {{
+                rootObs.groupMembers.forEach(obs => {{
+                  const fn = rules[obs.concept.name];
+                  if (fn) {{
+                    const flattened = flattenObsToArray([rootObs]);
+                    const res = fn(formName, buildValueMap(flattened), {{}}) || {{}};
+                    for (const [k, hidden] of [['show', false], ['hide', true]]) {{
+                      (res[k] || []).forEach(target => {{
+                        const hits = flattened.filter(o => o.concept.name === target);
+                        if (!hits.length) errors.push(formName + ' :: ' + obs.concept.name + ' -> No element found with name : ' + target);
+                        else hits.forEach(h => {{ h.hide = hidden; }});
+                      }});
+                    }}
+                  }}
+                  if (obs.groupMembers && obs.groupMembers.length) recurse(formName, obs);
+                }});
+              }}
+              recurse(rootForm.concept.name, rootForm);
+            }}
+            function fireUserChange(rootForm, conceptName, newValue, errors) {{
+              const flattened = flattenObsToArray([rootForm]);
+              const targetObs = flattened.find(o => o.concept.name === conceptName);
+              targetObs.value = newValue;
+              const fn = rules[conceptName];
+              const res = fn(rootForm.concept.name, buildValueMap(flattened), {{}}) || {{}};
+              for (const [k, hidden] of [['show', false], ['hide', true]]) {{
+                (res[k] || []).forEach(target => {{
+                  const hits = flattened.filter(o => o.concept.name === target);
+                  if (!hits.length) errors.push(rootForm.concept.name + ' (click) :: ' + conceptName + ' -> No element found with name : ' + target);
+                  else hits.forEach(h => {{ h.hide = hidden; }});
+                }});
+              }}
+            }}
+
+            // 1. Delivery summary: initial open hides Newborn 2/3/4 with ZERO errors; selecting 2 shows Newborn 2 only
+            const nb2 = mkObs('Newborn 2 Information');
+            const nb3 = mkObs('Newborn 3 Information');
+            const nb4 = mkObs('Newborn 4 Information');
+            const deliverySummary = mkObs('Delivery summary', [
+              mkObs('Newborn Information', [mkObs('Number of Newborns', [], undefined)]),
+              nb2, nb3, nb4,
+            ]);
+            const err1 = [];
+            runOnTree(deliverySummary, err1);
+            assert.deepStrictEqual(err1, []);
+            assert.strictEqual(nb2.hide, true);
+            assert.strictEqual(nb3.hide, true);
+            assert.strictEqual(nb4.hide, true);
+            fireUserChange(deliverySummary, 'Number of Newborns', '2', err1);
+            assert.deepStrictEqual(err1, []);
+            assert.strictEqual(nb2.hide, false);
+            assert.strictEqual(nb3.hide, true);
+            assert.strictEqual(nb4.hide, true);
+
+            // 2. Instrumental Delivery form: initial open hides all 5 sibling sections with ZERO errors
+            const dd = mkObs('Delivery Details');
+            const iu = mkObs('Instrument Used');
+            const ido = mkObs('Instrumental Delivery Outcome');
+            const nc = mkObs('Newborn Complications');
+            const pda = mkObs('Prerequisite during application');
+            const instForm = mkObs('Instrumental Delivery form', [
+              mkObs('Delivery', [mkObs('Instrumental delivery', [], undefined)]),
+              dd, iu, ido, nc, pda,
+            ]);
+            const err2 = [];
+            runOnTree(instForm, err2);
+            assert.deepStrictEqual(err2, []);
+            assert.strictEqual(dd.hide, true);
+            assert.strictEqual(iu.hide, true);
+            assert.strictEqual(ido.hide, true);
+            assert.strictEqual(nc.hide, true);
+            assert.strictEqual(pda.hide, true);
+            fireUserChange(instForm, 'Instrumental delivery', 'Yes', err2);
+            assert.deepStrictEqual(err2, []);
+            assert.strictEqual(dd.hide, false);
+            assert.strictEqual(iu.hide, false);
+
+            // 3. NICU Admission Careform (and renamed 'NICU Admission Careform form'): hospital Maternal Status ART rule skipped!
+            for (const fname of ['NICU Admission Careform', 'NICU Admission Careform form']) {{
+              const nicu = mkObs(fname, [mkObs('Maternal Status', [], undefined)]);
+              const errNicu = [];
+              runOnTree(nicu, errNicu);
+              assert.deepStrictEqual(errNicu, []);
+            }}
+
+            // 4. Hospital's own ART Intake form: hospital Maternal Status rule STILL runs!
+            const artStatus = mkObs('ART Enrollment Status');
+            const artIn = mkObs('ART Enrolled in');
+            const artForm = mkObs('ART Intake', [mkObs('Maternal Status', [], 'HIV Positive'), artStatus, artIn]);
+            const errArt = [];
+            runOnTree(artForm, errArt);
+            assert.deepStrictEqual(errArt, []);
+            assert.strictEqual(artStatus.hide, false);
+            assert.strictEqual(artIn.hide, false);
+            fireUserChange(artForm, 'Maternal Status', 'HIV Negative', errArt);
+            assert.strictEqual(artStatus.hide, true);
+            assert.strictEqual(artIn.hide, true);
+            """
+            run = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, msg=run.stderr)
+
+    def test_ssh_deployer_auto_sudo_detection(self):
+        from unittest.mock import patch
+        from backend.modules.concepts import bahmni_ssh_deployer as Ssh
+
+        calls = []
+
+        class FakeSSH:
+            def __init__(self, host, username, password, port=22, timeout=20):
+                self.password = password
+                self._client = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def exec(self, cmd, stdin_data=None, get_pty=False):
+                calls.append(("exec", cmd))
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "UID_NUM=1000\nCAN_WRITE=0\nBACKUP_DIR=/home/admin/bahmni_config_backup_ts\n", ""
+                if "JSON_VALID=" in cmd:
+                    return 0, "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo):
+                calls.append(("exec_privileged", use_sudo, script))
+                return 0, "", ""
+
+            def upload_file(self, local_path, remote_path):
+                calls.append(("upload", remote_path))
+
+        with tempfile.TemporaryDirectory() as td:
+            app_p = os.path.join(td, "app.json")
+            fc_p = os.path.join(td, "formConditions.js")
+            with open(app_p, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            with open(fc_p, "w", encoding="utf-8") as fh:
+                fh.write("// ok\n")
+
+            with patch.object(Ssh, "_SSHClient", FakeSSH):
+                res = Ssh.deploy_configs_via_ssh(
+                    "10.0.0.5", "bahmniadmin", "secret", merged_app_path=app_p, merged_fc_path=fc_p
+                )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["used_sudo"])
+            priv_calls = [c for c in calls if c[0] == "exec_privileged"]
+            self.assertEqual(len(priv_calls), 1)
+            self.assertTrue(priv_calls[0][1])
 
     def test_write_merged_configs_and_cm13_cli_integration(self):
         with tempfile.TemporaryDirectory() as td:

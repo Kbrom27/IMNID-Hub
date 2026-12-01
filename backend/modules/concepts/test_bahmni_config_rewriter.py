@@ -298,8 +298,72 @@ class BahmniConfigRewriterTests(unittest.TestCase):
     def test_bundled_templates_are_discoverable(self):
         cfg_dir = RW.default_config_dir()
         self.assertIsNotNone(cfg_dir)
-        self.assertTrue((cfg_dir / "formConditions.js").is_file())
-        self.assertTrue((cfg_dir / "conceptSetUI.json").is_file())
+        fc_path = cfg_dir / "formConditions.js"
+        ui_path = cfg_dir / "conceptSetUI.json"
+        self.assertTrue(fc_path.is_file())
+        self.assertTrue(ui_path.is_file())
+
+        # Verify bundled conceptSetUI.json uses dropdowns (zero autocomplete: true)
+        ui = json.loads(ui_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(ui), 128)
+        self.assertEqual([k for k, v in ui.items() if isinstance(v, dict) and v.get("autocomplete")], [])
+        self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("dropdown")), 68)
+        self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("multiSelect")), 38)
+
+        # Verify bundled formConditions.js has scope-guarded ap() and top-level section init triggers
+        fc = fc_path.read_text(encoding="utf-8")
+        self.assertIn("Object.prototype.hasOwnProperty.call(f, name)", fc)
+        self.assertIn('"Newborn Information": function (formName, f)', fc)
+        self.assertIn('"Delivery": function (formName, f)', fc)
+
+    def test_rewrites_section_triggers_and_emits_imnid_form_names_header(self):
+        tree = {
+            "Delivery summary/concepts.csv": ("concept", [
+                C(1, "1", "N/A"),
+                C(2, "2", "N/A"),
+                C(3, "Number of Newborns", "Coded", refs=["1", "2"]),
+                C(4, "Birth weight 2", "Numeric"),
+            ]),
+            "Delivery summary/concept_sets.csv": ("set", [
+                S(5, "Newborn Information", refs=["Number of Newborns"]),
+                S(6, "Newborn 2 Information", refs=["Birth weight 2"]),
+                S(7, "Delivery summary", refs=["Newborn Information", "Newborn 2 Information"]),
+            ]),
+        }
+        # Server clashes 'Newborn Information' (Text) -> forces 'Newborn Information set'
+        # and 'Delivery summary' (Text) -> forces 'Delivery summary form'
+        export_rows = [
+            ("Newborn Information", "Text", "", uid(950)),
+            ("Delivery summary", "Text", "", uid(951)),
+        ]
+        plan, _ = plan_for(tree, export_rows)
+
+        tpl_fc = """// Test template
+Bahmni.ConceptSet.FormConditions.rules = (function () {
+  var C = {
+   "Number of Newborns": { "codes": { "1": "1", "2": "2" }, "names": { "1": "1", "2": "2" }, "t": "c" }
+  };
+  function ap(c, fn, f, name, pred) { if (!f || !Object.prototype.hasOwnProperty.call(f, name)) return; if (pred(f, fn)) { c.hide.push(name); } else { c.show.push(name); } }
+  var P = {};
+  P["Newborn 2 Information"] = function (f, fn) { return (f["Number of Newborns"] != "2"); };
+  return {
+    "Number of Newborns": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Newborn 2 Information", P["Newborn 2 Information"]); return c; },
+    "Newborn Information": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Newborn 2 Information", P["Newborn 2 Information"]); return c; }
+  };
+})();
+"""
+        with tempfile.TemporaryDirectory() as td:
+            tpl_dir = os.path.join(td, "tpl")
+            out_dir = os.path.join(td, "out")
+            os.makedirs(tpl_dir)
+            with open(os.path.join(tpl_dir, "formConditions.js"), "w", encoding="utf-8") as fh:
+                fh.write(tpl_fc)
+            res = RW.write_rewritten_configs(plan, out_dir, template_dir=tpl_dir)
+            self.assertIsNotNone(res)
+            with open(os.path.join(out_dir, "config", "formConditions.js"), encoding="utf-8") as fh:
+                fc_text = fh.read()
+            self.assertIn('// IMNID_FORM_NAMES: ["Delivery summary form"]', fc_text)
+            self.assertIn('"Newborn Information set": function (formName, f)', fc_text)
 
     def test_cli_main_produces_config_outputs_and_respects_no_config(self):
         _, tree, export_rows = _build_fixture_plan()

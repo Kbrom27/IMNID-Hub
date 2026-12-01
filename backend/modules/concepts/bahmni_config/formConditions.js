@@ -2139,7 +2139,7 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
   }
   function hv(x) { return x !== '' && x !== null && x !== undefined; }
   function vp(x, p) { try { return new RegExp('^(?:' + p + ')$').test(String(x === null || x === undefined ? '' : x)); } catch (e) { return false; } }
-  function ap(c, fn, f, name, pred) { if (pred(f, fn)) { c.hide.push(name); } else { c.show.push(name); } }
+  function ap(c, fn, f, name, pred) { if (!f || !Object.prototype.hasOwnProperty.call(f, name)) return; if (pred(f, fn)) { c.hide.push(name); } else { c.show.push(name); } }
   var P = {};
   P["Abdomen n"] = function (f, fn) { return (!vp(gv(f,"Any abnormality from System Examination"),".*\\b6\\b.*")); };
   P["ALP inv n"] = function (f, fn) { return (!vp(gv(f,"Liver function n"),".*\\b1\\b.*")); };
@@ -2669,6 +2669,8 @@ vp(gv(f,"Significant events during current or previous pregnancy"),".*\\b2\\b.*"
     "Was the patient given a follow-up appointment": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Appointment date", P["Appointment date"]); ap(c, formName, f, "Place of follow up", P["Place of follow up"]); ap(c, formName, f, "Reason for follow up", P["Reason for follow up"]); return c; },
     "weight (Change)": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Changed weight", P["Changed weight"]); return c; },
     "What method was used to measure gestational age": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "If postnatal clinical gestational assessment - which method", P["If postnatal clinical gestational assessment - which method"]); return c; },
+    "Delivery": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Delivery Details", P["Delivery Details"]); ap(c, formName, f, "Instrument Used", P["Instrument Used"]); ap(c, formName, f, "Instrumental Delivery Outcome", P["Instrumental Delivery Outcome"]); ap(c, formName, f, "Newborn Complications", P["Newborn Complications"]); ap(c, formName, f, "Prerequisite during application", P["Prerequisite during application"]); return c; },
+    "Newborn Information": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Newborn 2 Information", P["Newborn 2 Information"]); ap(c, formName, f, "Newborn 3 Information", P["Newborn 3 Information"]); ap(c, formName, f, "Newborn 4 Information", P["Newborn 4 Information"]); return c; },
     "What units is blood sugar measured in": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, "Blood sugar concentration on admission (mg/dL):", P["Blood sugar concentration on admission (mg/dL):"]); ap(c, formName, f, "Blood sugar concentration on admission (mmol/L):", P["Blood sugar concentration on admission (mmol/L):"]); return c; }
   };
 })();

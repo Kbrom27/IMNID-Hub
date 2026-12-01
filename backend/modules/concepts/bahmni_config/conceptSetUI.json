@@ -9,8 +9,7 @@
     "dropdown": true
   },
   "Any abnormality from System Examination": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Baby Hospital ID / Registration Number available?": {
     "multiSelect": true
@@ -28,28 +27,25 @@
     "required": true
   },
   "Blood Group and Rh": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Blood group and Rh n": {
-    "autocomplete": true
+    "dropdown": true
   },
   "CBC": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "CBC n": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Cervix cm DMP": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Cervix hours DMP": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Co-existing Medical Complications": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Coagulation profile": {
     "multiSelect": true
@@ -61,17 +57,16 @@
     "dropdown": true
   },
   "Culture Positive Organism (Blood)": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Culture Positive Organism (CSF)": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Culture Positive Organism(secondary):": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Danger sign present": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Date of Admission n": {
     "required": true
@@ -84,7 +79,7 @@
     "dropdown": true
   },
   "Day of Maternal Date of Birth (DOB):": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Day/Night Local time": {
     "required": true
@@ -105,7 +100,7 @@
     "required": true
   },
   "Fetal Heart Rate DMP": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Final Discharge Diagnosis/Cause of Death (primary)": {
     "dropdown": true
@@ -114,11 +109,11 @@
     "dropdown": true
   },
   "First Reason for Admission": {
-    "autocomplete": true
+    "dropdown": true
   },
   "FP Counseling and Method Provided pp": {
     "required": true,
-    "autocomplete": true
+    "dropdown": true
   },
   "Frequency n": {
     "dropdown": true
@@ -136,21 +131,19 @@
     "multiSelect": true
   },
   "If multiple - order this newborn was delivered?": {
-    "autocomplete": true
+    "dropdown": true
   },
   "If outborn - where?": {
-    "autocomplete": true
+    "dropdown": true
   },
   "If Resuscitated, tick what was done": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "If yes - Apnea Prevention/Treatment Administered": {
     "multiSelect": true
   },
   "If yes - select antibiotic(s)": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Indication": {
     "dropdown": true
@@ -174,8 +167,7 @@
     "dropdown": true
   },
   "Liver function n": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Liver function test": {
     "multiSelect": true
@@ -187,14 +179,13 @@
     "multiSelect": true
   },
   "Maternal medication during pregnancy and labor": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Medication Adminstration route": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Medication frequency": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Mode of Delivery maternal": {
     "required": true
@@ -203,36 +194,32 @@
     "dropdown": true
   },
   "Month of Maternal Date of Birth (DOB):": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Mothers educational status": {
     "dropdown": true
   },
   "Mothers occupation": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Mothers religion n": {
     "dropdown": true
   },
   "Multiple Births:": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Newborn Immunizations and Interventions": {
     "required": true,
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Newborn Immunizations and Interventions newborn 2": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Newborn Immunizations and Interventions newborn 3": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Newborn Immunizations and Interventions newborn 4": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Newborn status at discharge n": {
     "required": true
@@ -242,20 +229,17 @@
   },
   "Obstetric complications": {
     "required": true,
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Obstetric condition at delivery": {
     "required": true,
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Ordered medication frequency": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Other Laboratory Investigations": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Oxygen Source": {
     "dropdown": true
@@ -264,21 +248,19 @@
     "dropdown": true
   },
   "Past obstetric complications": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Place of ANC follow up": {
     "dropdown": true
   },
   "Place of ANC Visit": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Place of delivery": {
     "required": true
   },
   "Presentation": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Protein": {
     "dropdown": true
@@ -290,7 +272,7 @@
     "multiSelect": true
   },
   "Region": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Renal function n": {
     "multiSelect": true
@@ -299,11 +281,10 @@
     "multiSelect": true
   },
   "Second Reason for Admission": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Serum electrolyte": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Sex ID": {
     "dropdown": true
@@ -312,23 +293,22 @@
     "multiSelect": true
   },
   "Significant events during current or previous pregnancy": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "SpO2 at admission": {
     "required": true
   },
   "Sub-Categories of Congenital Malformations n": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Sub-Categories of Congenital Malformations(secondary):": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Sub-Categories of Infection n": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Sub-Categories of Infection(secondary):": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Sub-Categories of Intrapartum-Related n": {
     "dropdown": true
@@ -352,28 +332,25 @@
     "required": true
   },
   "Third Reason for Admission": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Time of Administration": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Transferred to NICU with": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Twin A Presentation": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Twin B Presentation": {
-    "autocomplete": true
+    "dropdown": true
   },
   "Type of CPAP machine used": {
     "dropdown": true
   },
   "Type of feeding": {
-    "multiSelect": true,
-    "autocomplete": true
+    "multiSelect": true
   },
   "Type of feeding on discharge": {
     "dropdown": true
@@ -411,6 +388,6 @@
     "dropdown": true
   },
   "Year of Maternal Date of Birth (DOB)": {
-    "autocomplete": true
+    "dropdown": true
   }
 }

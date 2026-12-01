@@ -189,7 +189,7 @@ class _SSHClient:
             self._sftp = self._client.open_sftp()
         return self._sftp
 
-    def _run_pty(self, argv: List[str]) -> Tuple[int, str]:
+    def _run_pty(self, argv: List[str], sudo_password: Optional[str] = None) -> Tuple[int, str]:
         import pty  # POSIX only
         import select
 
@@ -198,6 +198,7 @@ class _SSHClient:
             os.execvp(argv[0], argv)
         out = b""
         sent_pw = False
+        sent_sudo = False
         exit_status: Optional[int] = None
         deadline = time.time() + self.timeout + 15
         while time.time() < deadline:
@@ -212,6 +213,9 @@ class _SSHClient:
                     if not sent_pw and b"password:" in low:
                         os.write(fd, (self.password + "\n").encode("utf-8"))
                         sent_pw = True
+                    elif sudo_password and sent_pw and not sent_sudo and b"imnid_sudo_pw:" in low:
+                        os.write(fd, (sudo_password + "\n").encode("utf-8"))
+                        sent_sudo = True
                 except OSError:
                     break
             wpid, status = os.waitpid(pid, os.WNOHANG)
@@ -263,9 +267,24 @@ class _SSHClient:
         cleaned = "\n".join(cleaned_lines).strip() if not skip_prompt else text.strip()
         return exit_status, cleaned
 
-    def exec(self, command: str) -> Tuple[int, str, str]:
+    def exec(
+        self,
+        command: str,
+        stdin_data: Optional[str] = None,
+        get_pty: bool = False,
+    ) -> Tuple[int, str, str]:
         if self._client is not None:
-            _, stdout, stderr = self._client.exec_command(command, timeout=self.timeout)
+            stdin, stdout, stderr = self._client.exec_command(
+                command, timeout=self.timeout, get_pty=get_pty
+            )
+            if stdin_data is not None:
+                stdin.write(stdin_data)
+                stdin.flush()
+                if not get_pty:
+                    try:
+                        stdin.channel.shutdown_write()
+                    except Exception:
+                        pass
             rc = stdout.channel.recv_exit_status()
             out = stdout.read().decode("utf-8", errors="replace")
             err = stderr.read().decode("utf-8", errors="replace")
@@ -281,8 +300,19 @@ class _SSHClient:
             f"{self.username}@{self.host}",
             command,
         ]
-        rc, combined = self._run_pty(argv)
+        rc, combined = self._run_pty(argv, sudo_password=stdin_data.strip() if stdin_data else None)
         return rc, combined, "" if rc == 0 else combined
+
+    def exec_privileged(self, shell_script: str, use_sudo: bool) -> Tuple[int, str, str]:
+        """Run a shell script directly (root/writable) or via `sudo -S` for non-root SSH users."""
+        if not use_sudo:
+            return self.exec(shell_script)
+        prompt = "" if self._client is not None else "IMNID_SUDO_PW:"
+        sudo_cmd = f"sudo -S -p {shlex.quote(prompt)} sh -c {shlex.quote(shell_script)}"
+        rc, out, err = self.exec(sudo_cmd, stdin_data=self.password + "\n")
+        if rc != 0 and self._client is not None and "tty" in (err + out).lower():
+            rc, out, err = self.exec(sudo_cmd, stdin_data=self.password + "\n", get_pty=True)
+        return rc, out, err
 
     def read_file(self, remote_path: str) -> Optional[str]:
         if self._client is not None:
@@ -356,15 +386,27 @@ def test_ssh_connection(
     qdir = shlex.quote(rdir)
     cmd = (
         f"echo HOST=$(hostname); "
+        f"echo UID_NUM=$(id -u); "
         f"if [ -d {qdir} ]; then echo DIR_OK=1; else echo DIR_OK=0; fi; "
         f"if [ -f {qdir}/app.json ]; then echo APP_BYTES=$(wc -c < {qdir}/app.json); else echo APP_BYTES=-1; fi; "
-        f"if [ -f {qdir}/formConditions.js ]; then echo FC_BYTES=$(wc -c < {qdir}/formConditions.js); else echo FC_BYTES=-1; fi"
+        f"if [ -f {qdir}/formConditions.js ]; then echo FC_BYTES=$(wc -c < {qdir}/formConditions.js); else echo FC_BYTES=-1; fi; "
+        f"if [ -w {qdir} ] && ( [ ! -f {qdir}/app.json ] || [ -w {qdir}/app.json ] ) && "
+        f"( [ ! -f {qdir}/formConditions.js ] || [ -w {qdir}/formConditions.js ] ); then echo CAN_WRITE=1; else echo CAN_WRITE=0; fi"
     )
 
+    can_sudo = False
     with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
         rc, out, err = cli.exec(cmd)
         if rc != 0:
             raise RuntimeError(f"SSH command failed (exit {rc}): {(err or out).strip()}")
+        kv_probe: Dict[str, str] = {}
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv_probe[k.strip()] = v.strip()
+        if kv_probe.get("UID_NUM") != "0" and kv_probe.get("CAN_WRITE") != "1":
+            s_rc, _, _ = cli.exec_privileged("true", use_sudo=True)
+            can_sudo = (s_rc == 0)
 
     kv: Dict[str, str] = {}
     for line in out.splitlines():
@@ -373,8 +415,15 @@ def test_ssh_connection(
             kv[k.strip()] = v.strip()
 
     dir_exists = kv.get("DIR_OK") == "1"
+    can_write_direct = kv.get("UID_NUM") == "0" or kv.get("CAN_WRITE") == "1"
     app_bytes = int(kv.get("APP_BYTES", "-1")) if kv.get("APP_BYTES", "-1").lstrip("-").isdigit() else -1
     fc_bytes = int(kv.get("FC_BYTES", "-1")) if kv.get("FC_BYTES", "-1").lstrip("-").isdigit() else -1
+
+    perm_note = (
+        ""
+        if can_write_direct
+        else (" (will deploy using sudo)." if can_sudo else " (WARNING: read-only user without sudo — cannot overwrite clinical configs).")
+    )
 
     return {
         "ok": True,
@@ -384,6 +433,8 @@ def test_ssh_connection(
         "remote_hostname": kv.get("HOST", clean_host),
         "remote_clinical_dir": rdir,
         "dir_exists": dir_exists,
+        "can_write_direct": can_write_direct,
+        "can_sudo": can_sudo,
         "app_json_exists": app_bytes >= 0,
         "app_json_bytes": app_bytes if app_bytes >= 0 else 0,
         "form_conditions_exists": fc_bytes >= 0,
@@ -391,7 +442,7 @@ def test_ssh_connection(
         "message": (
             f"Connected to {kv.get('HOST', clean_host)} ({clean_host}:{port}). "
             + (
-                f"Found clinical dir with app.json ({app_bytes} B) and formConditions.js ({fc_bytes} B)."
+                f"Found clinical dir with app.json ({app_bytes} B) and formConditions.js ({fc_bytes} B){perm_note or '.'}"
                 if dir_exists
                 else f"Connected, but directory '{rdir}' was not found."
             )
@@ -446,14 +497,18 @@ def deploy_configs_via_ssh(
     backup_dir_expr = f"$HOME/bahmni_config_backup_{ts}"
 
     deployed_files: List[str] = []
+    used_sudo = False
 
     with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
-        # 1. Verify target directory & create timestamped backup on the remote server
+        # 1. Verify target directory, detect whether sudo is needed, & create timestamped backup
         b_cmd = (
             f"if [ ! -d {qdir} ]; then echo ERR_NO_DIR; exit 1; fi; "
+            f"echo UID_NUM=$(id -u); "
+            f"if [ -w {qdir} ] && ( [ ! -f {qdir}/app.json ] || [ -w {qdir}/app.json ] ) && "
+            f"( [ ! -f {qdir}/formConditions.js ] || [ -w {qdir}/formConditions.js ] ); then echo CAN_WRITE=1; else echo CAN_WRITE=0; fi; "
             f"BDIR={backup_dir_expr}; mkdir -p \"$BDIR\"; "
-            f"[ -f {qdir}/app.json ] && cp -p {qdir}/app.json \"$BDIR/\" || true; "
-            f"[ -f {qdir}/formConditions.js ] && cp -p {qdir}/formConditions.js \"$BDIR/\" || true; "
+            f"[ -f {qdir}/app.json ] && cp -p {qdir}/app.json \"$BDIR/\" 2>/dev/null || true; "
+            f"[ -f {qdir}/formConditions.js ] && cp -p {qdir}/formConditions.js \"$BDIR/\" 2>/dev/null || true; "
             f"echo BACKUP_DIR=$BDIR"
         )
         rc, out, err = cli.exec(b_cmd)
@@ -461,9 +516,17 @@ def deploy_configs_via_ssh(
             raise RuntimeError(f"Failed to prepare remote backup in {rdir}: {(err or out).strip()}")
 
         remote_backup_dir = f"~/bahmni_config_backup_{ts}"
+        uid_num = ""
+        can_write = "0"
         for ln in out.splitlines():
             if ln.startswith("BACKUP_DIR="):
                 remote_backup_dir = ln.split("=", 1)[1].strip()
+            elif ln.startswith("UID_NUM="):
+                uid_num = ln.split("=", 1)[1].strip()
+            elif ln.startswith("CAN_WRITE="):
+                can_write = ln.split("=", 1)[1].strip()
+
+        used_sudo = (uid_num != "0" and can_write != "1")
 
         # 2. Upload merged files to /tmp and write in-place (preserves SELinux httpd_sys_content_t!)
         tmp_app = f"/tmp/imnid_deploy_{token}_app.json"
@@ -489,6 +552,23 @@ def deploy_configs_via_ssh(
             deployed_files.append("formConditions.js")
 
         install_cmds.append(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+        install_script = " && ".join(install_cmds)
+
+        rc_inst, out_inst, err_inst = cli.exec_privileged(install_script, use_sudo=used_sudo)
+        if rc_inst != 0:
+            # Best-effort cleanup of temp files if install failed
+            try:
+                cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+            except Exception:
+                pass
+            hint = (
+                f" Ensure SSH user '{username.strip()}' has sudo privileges or use 'root' in Settings & Connections."
+                if used_sudo
+                else ""
+            )
+            raise RuntimeError(
+                f"Remote deployment command failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}"
+            )
 
         # 3. Verify JSON syntax & Apache HTTPS serving on the remote server
         verify_cmds = [
@@ -499,10 +579,9 @@ def deploy_configs_via_ssh(
             "echo HTTP_FC=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/formConditions.js || echo 000); "
             "fi",
         ]
-        full_cmd = " && ".join(install_cmds) + "; " + "; ".join(verify_cmds)
-        rc2, out2, err2 = cli.exec(full_cmd)
+        rc2, out2, err2 = cli.exec("; ".join(verify_cmds))
         if rc2 != 0 and "JSON_VALID=" not in out2:
-            raise RuntimeError(f"Remote deployment command failed (exit {rc2}): {(err2 or out2).strip()}")
+            raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
 
     kv: Dict[str, str] = {}
     ls_lines: List[str] = []
@@ -527,6 +606,7 @@ def deploy_configs_via_ssh(
         "remote_clinical_dir": rdir,
         "remote_backup_dir": remote_backup_dir,
         "deployed_files": deployed_files,
+        "used_sudo": used_sudo,
         "json_valid": json_valid,
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),

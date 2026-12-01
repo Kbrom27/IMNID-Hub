@@ -313,6 +313,36 @@ class _PlanNameIndex:
             return self.global_answers[(qk, ak)], True
         return orig_ans, False
 
+    def resolve_section_trigger(
+        self,
+        orig_section: str,
+        target_orig_names: List[str],
+    ) -> Tuple[str, bool]:
+        """Resolve a top-level section set trigger (e.g. 'Newborn Information', 'Delivery') in form scope."""
+        sk = _norm(orig_section)
+        target_keys = {_norm(t) for t in target_orig_names if t}
+
+        # 1. Prefer a form tree that contains BOTH this section set and at least one of its targets
+        best_any: Optional[str] = None
+        for fidx in self.form_trees.values():
+            sec_entries = [e for e in fidx.members.get(sk, []) if e[0] == "set"]
+            if not sec_entries:
+                continue
+            if best_any is None:
+                best_any = sec_entries[0][1]
+            if target_keys and any(tk in fidx.members for tk in target_keys):
+                return sec_entries[0][1], True
+
+        if best_any is not None:
+            return best_any, True
+
+        # 2. Global sets fallback (for partial folders without top-level form)
+        s_hits = self.global_sets.get(sk, [])
+        if s_hits:
+            return s_hits[0][1], True
+
+        return orig_section, False
+
     def resolve_target(
         self,
         orig_target: str,
@@ -643,8 +673,20 @@ def rewrite_form_conditions(
         if orig_trig in q_final_map:
             final_trig = q_final_map[orig_trig]
         else:
-            finals, _, _ = index.resolve_question(orig_trig)
-            final_trig = finals[0]
+            finals, _, q_found = index.resolve_question(orig_trig)
+            if q_found:
+                final_trig = finals[0]
+            else:
+                orig_targets = [json.loads(am.group(2)) for am in _AP_CALL_RE.finditer(body)]
+                final_trig, sec_found = index.resolve_section_trigger(orig_trig, orig_targets)
+                entries.append(RewriteEntry(
+                    file="formConditions.js",
+                    section="section_trigger",
+                    context="targets=" + ",".join(orig_targets[:3]),
+                    original_name=orig_trig,
+                    final_name=final_trig,
+                    status="NOT_IN_IMPORT" if not sec_found else ("RENAMED" if final_trig != orig_trig else "UNCHANGED"),
+                ))
 
         def _repl_ap(am: re.Match) -> str:
             ot = json.loads(am.group(2))
@@ -665,13 +707,16 @@ def rewrite_form_conditions(
 
     rewritten_ret_section = _RULE_LINE_RE.sub(_repl_rule_line, ret_section)
 
-    # Assemble final JS with an informative top comment
+    # Assemble final JS with an informative top comment + exact hospital-adapted IMNID form names list
     renamed_in_js = sum(1 for e in entries if e.file == "formConditions.js" and e.status == "RENAMED")
+    imnid_form_names = sorted({fn for fn in index.form_names.values() if fn})
     header_prefix = template_text[:c_match.start()]
     banner = (
         f"// Adapted for target Bahmni server by bahmni_concept_importer (Legacy 2.1): "
         f"{renamed_in_js} concept/target/answer/form name(s) rewritten.\n"
     )
+    if imnid_form_names:
+        banner += f"// IMNID_FORM_NAMES: {json.dumps(imnid_form_names, ensure_ascii=False)}\n"
     return banner + header_prefix + c_match.group(1) + formatted_c + c_match.group(3) + rewritten_p_region + rewritten_ret_section
 
 
