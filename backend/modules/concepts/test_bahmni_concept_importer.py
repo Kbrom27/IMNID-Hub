@@ -436,8 +436,11 @@ class SetRules(unittest.TestCase):
         self.assertEqual(temp_set.final_name, "Temperature set")
         self.assertEqual([f.name for f in parto.final_refs], ["Temperature set"])
         self.assertEqual([f.uuid for f in temp_set.final_refs], [uid(900), uid(1)])
-        # APH CHART links directly to server 'Temperature' (Numeric), NOT 'Temperature set'
-        self.assertEqual([(f.name, f.uuid) for f in aph.final_refs],
+        # APH CHART (repeatable) wraps into 'APH CHART Section', which links directly to server
+        # 'Temperature' (Numeric), NOT Partograph's 'Temperature set'
+        self.assertEqual([f.name for f in aph.final_refs], ["APH CHART Section"])
+        aph_sec = by_name(plan, "APH CHART Section")
+        self.assertEqual([(f.name, f.uuid) for f in aph_sec.final_refs],
                          [("Temperature", uid(900)), ("Bleeding", uid(4))])
 
     def test_each_form_links_to_its_own_local_same_named_section_set(self):

@@ -82,6 +82,40 @@ LIVE_CUSTOM = ("custom:(uuid,name:(name),datatype:(name),set,"
 ALL_OBS_TEMPLATES_NAME = "All Observation Templates"
 OBS_TEMPLATES_CUSTOM = ("custom:(uuid,display,name:(name),names:(name,conceptNameType),"
                         "set,setMembers:(uuid,display))")
+REPEATABLE_SECTION_SUFFIX = " Section"
+_REPEATABLE_WRAPPER_NS = uuidlib.UUID("a97e4c10-63b2-4e8d-9b34-5f1a8c2d7e01")
+# 23 repeatable DHIS2 tracker stages (Maternal Inpatient Data + Neonatal Care Form)
+# wrapped in a single top-level inner concept set (`<Form Name> Section`) so Bahmni 0.93
+# renders `[+ Add Section]` inside the form instead of `+` on the left-panel form tab.
+REPEATABLE_IMNID_FORMS: Tuple[str, ...] = (
+    "APH CHART",
+    "CPAP Followup sheet",
+    "DM followup chart",
+    "Delivery Monitoring partograph",
+    "Induction and augmentation chart",
+    "Investigation sheet",
+    "KMC ward follow up sheet",
+    "Laboratory",
+    "Latent Phase followup",
+    "MGSO4 follow up",
+    "Medication Administration record",
+    "Medication and Intervention",
+    "NICU Progress Care Form",
+    "Nurse followup Sheet",
+    "PREECLAMPSIA CHART",
+    "PROM chart",
+    "Pain Management",
+    "Physical Examination",
+    "Physicians Medication Order",
+    "Postpartum care",
+    "Progress care form for Referral Hospitals",
+    "TOLAC CHART",
+    "kick chart",
+)
+_REPEATABLE_IMNID_FORMS_NORM: Set[str] = {
+    " ".join(unicodedata.normalize("NFC", f).split()).casefold()
+    for f in REPEATABLE_IMNID_FORMS
+}
 
 
 # --------------------------------------------------------------------------
@@ -344,6 +378,7 @@ class Row:
     refs: List[str] = field(default_factory=list)      # answers (concept) or children (set)
     ignored_refs: int = 0
     time_coerced: bool = False
+    is_repeatable_wrapper: bool = False
     term_source: str = ""
     term_code: str = ""
     term_rel: str = ""
@@ -480,11 +515,68 @@ def scan_folder(root: str, notes: Optional[List[Dict[str, str]]] = None) -> List
             walk(d.path)
 
     walk(root)
+    _wrap_repeatable_imnid_forms(rows)
     # order = position in the final list (parse_import_file used len(rows) as a base,
     # which is already globally increasing, but make it airtight)
     for i, r in enumerate(rows):
         r.order = i
     return rows
+
+
+def repeatable_section_uuid(section_name: str) -> str:
+    """Deterministic UUID for a synthetic repeatable-form inner wrapper concept set."""
+    return str(uuidlib.uuid5(_REPEATABLE_WRAPPER_NS, norm(section_name)))
+
+
+def _wrap_repeatable_imnid_forms(rows: List[Row]) -> None:
+    """Wrap each of the 23 repeatable IMNID forms in a single top-level `<Form> Section` set.
+
+    This ensures Bahmni 0.93 renders `[+ Add Section]` on the top concept set inside the form
+    (instead of `+` on the left-panel form tab), while keeping the outer form's name unchanged.
+    Idempotent: if a form's single child is already `<Form> Section`, it is left untouched.
+    """
+    # Map each folder -> index of the last set row matching a repeatable IMNID form
+    folder_target: Dict[str, int] = {}
+    for idx, row in enumerate(rows):
+        if row.kind == "set" and not row.error and norm(row.name) in _REPEATABLE_IMNID_FORMS_NORM:
+            folder_target[row.folder] = idx
+
+    if not folder_target:
+        return
+
+    # Insert from highest index downward so earlier indices remain valid
+    for idx in sorted(folder_target.values(), reverse=True):
+        form_row = rows[idx]
+        if not form_row.refs:
+            continue
+        wrapper_name = f"{form_row.name}{REPEATABLE_SECTION_SUFFIX}"
+        if len(form_row.refs) == 1 and norm(form_row.refs[0]) == norm(wrapper_name):
+            continue
+        # Skip if a set with the exact wrapper name already exists in this folder
+        if any(
+            r.kind == "set" and r.folder == form_row.folder and norm(r.name) == norm(wrapper_name)
+            for r in rows
+        ):
+            continue
+
+        wrapper = Row(
+            kind="set",
+            folder=form_row.folder,
+            file=form_row.file,
+            rownum=form_row.rownum,
+            order=form_row.order,
+        )
+        wrapper.uuid = repeatable_section_uuid(wrapper_name)
+        wrapper.name = wrapper_name
+        wrapper.description = f"Repeatable section wrapper for {form_row.name}"
+        wrapper.cls = form_row.cls or "Misc"
+        wrapper.locale = form_row.locale or "en"
+        wrapper.dtype = "N/A"
+        wrapper.refs = list(form_row.refs)
+        wrapper.is_repeatable_wrapper = True
+
+        form_row.refs = [wrapper_name]
+        rows.insert(idx, wrapper)
 
 
 # --------------------------------------------------------------------------
@@ -692,13 +784,15 @@ class Plan:
             refsets[row.order] = {norm(x) for x in row.refs}
 
         for r in self.recs:
-            if r.kind != "set":
+            if r.kind != "set" or r.row.is_repeatable_wrapper:
                 r.is_form = False
                 continue
             sn = r.nname
             is_child = False
             for o in by_file.get(r.row.file, ()):
                 if o is r.row:
+                    continue
+                if o.is_repeatable_wrapper and norm(o.name) in r.refset:
                     continue
                 if sn in refsets[o.order]:
                     if norm(o.name) != sn or sn not in r.refset:
@@ -2075,6 +2169,163 @@ def register_forms_in_obs_templates(
     msg = "WARNING: failed to update '%s' (%s): %s" % (template_set_name, aot_uuid, fail_detail)
     _aot_log(exec_logs, "WARNING", "OBS_TEMPLATES_UPDATE_FAILED", aot_uuid, msg, template_set_name)
     return msg
+
+
+def _find_live_set_by_name(api: ApiClient, name: str) -> Optional[dict]:
+    """Find an exact case-insensitive live concept set on OpenMRS by name."""
+    target_norm = norm(name)
+    q = urllib.parse.quote(name, safe="")
+    custom = "custom:(uuid,display,name:(name),names:(name,conceptNameType),set,conceptClass:(name),setMembers:(uuid,display,name:(name)))"
+    resp = api.get("/concept?q=%s&v=%s" % (q, custom))
+    if resp.status != 200 or not isinstance(resp.data, dict):
+        return None
+    matches = [
+        item for item in (resp.data.get("results") or [])
+        if isinstance(item, dict)
+        and item.get("uuid")
+        and item.get("set") is True
+        and _concept_matches_name(item, target_norm)
+    ]
+    if not matches:
+        return None
+    # Prefer exact fully-specified name match
+    matches.sort(
+        key=lambda item: (
+            0 if isinstance(item.get("name"), dict) and norm(item["name"].get("name") or "") == target_norm else 1
+        )
+    )
+    return matches[0]
+
+
+def ensure_repeatable_section_wrappers_on_server(
+    base_url: str,
+    username: str,
+    password: str,
+    section_to_form: Dict[str, str],
+    insecure: bool = True,
+    delay_ms: int = 100,
+    log_fn: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Idempotently wrap already-imported repeatable IMNID forms on OpenMRS 2.1 in `<Form> Section`.
+
+    For each `(section_name, form_name)` pair:
+      1. Looks up `form_name` on OpenMRS.
+      2. If its members already contain `section_name`, skips (already wrapped).
+      3. Otherwise creates (or reuses) `section_name` with the form's current `setMembers`,
+         and updates `form_name`'s `setMembers` to `[section_uuid]`.
+    Existing patient observations are untouched.
+    """
+    def _log(m: str) -> None:
+        if log_fn:
+            log_fn(m)
+
+    result: Dict[str, Any] = {
+        "wrapped": [],
+        "already_wrapped": [],
+        "not_found": [],
+        "errors": [],
+    }
+    if not section_to_form:
+        return result
+
+    api_url = base_url.rstrip("/")
+    if not api_url.endswith("/ws/rest/v1"):
+        if "/openmrs" in api_url:
+            api_url = api_url.split("/openmrs", 1)[0] + "/openmrs/ws/rest/v1"
+        else:
+            api_url = api_url + "/openmrs/ws/rest/v1"
+
+    api = ApiClient(api_url, username, password, delay_ms=delay_ms, insecure=insecure)
+    maps = api.fetch_maps()
+    na_dt = maps.get("datatypes", {}).get("n/a", "N/A")
+    default_cls = maps.get("classes", {}).get("misc", "Misc")
+
+    for section_name, form_name in sorted(section_to_form.items()):
+        try:
+            form_obj = _find_live_set_by_name(api, form_name)
+            actual_form_name = form_name
+            if not form_obj:
+                alt_name = form_name[:-5].strip() if form_name.lower().endswith(" form") else f"{form_name} form"
+                form_obj = _find_live_set_by_name(api, alt_name)
+                if form_obj:
+                    actual_form_name = alt_name
+            if not form_obj:
+                result["not_found"].append(form_name)
+                continue
+
+            form_uuid = str(form_obj.get("uuid") or "").strip()
+            members = form_obj.get("setMembers") or []
+            member_uuids: List[str] = []
+            already = False
+            sec_norm = norm(section_name)
+            for m in members:
+                if not isinstance(m, dict):
+                    continue
+                mu = str(m.get("uuid") or "").strip()
+                if mu:
+                    member_uuids.append(mu)
+                mname = (m.get("name") or {}).get("name") if isinstance(m.get("name"), dict) else ""
+                mdisp = m.get("display") or ""
+                if norm(mname) == sec_norm or norm(mdisp) == sec_norm:
+                    already = True
+
+            if already:
+                result["already_wrapped"].append(form_name)
+                continue
+            if not member_uuids:
+                result["not_found"].append(f"{form_name} (no setMembers)")
+                continue
+
+            # Check if wrapper section concept already exists
+            sec_obj = _find_live_set_by_name(api, section_name)
+            if sec_obj and sec_obj.get("uuid"):
+                sec_uuid = str(sec_obj["uuid"]).strip()
+                existing_sec_members = sec_obj.get("setMembers") or []
+                if not existing_sec_members:
+                    upd_sec = api.post("/concept/%s" % sec_uuid, {"set": True, "setMembers": member_uuids})
+                    if upd_sec.status not in (200, 201):
+                        result["errors"].append(f"{form_name}: failed to populate {section_name} (HTTP {upd_sec.status})")
+                        continue
+            else:
+                cls_name = ((form_obj.get("conceptClass") or {}).get("name") or "Misc").lower()
+                cls_uuid = maps.get("classes", {}).get(cls_name, default_cls)
+                sec_uuid = repeatable_section_uuid(section_name)
+                payload = {
+                    "uuid": sec_uuid,
+                    "names": [{
+                        "name": section_name,
+                        "locale": "en",
+                        "localePreferred": True,
+                        "conceptNameType": "FULLY_SPECIFIED",
+                    }],
+                    "descriptions": [{"description": f"Repeatable section wrapper for {form_name}", "locale": "en"}],
+                    "datatype": na_dt,
+                    "conceptClass": cls_uuid,
+                    "set": True,
+                    "setMembers": member_uuids,
+                }
+                cr = api.post("/concept", payload)
+                if cr.status not in (200, 201):
+                    # Retry without client UUID if server rejects or UUID already taken
+                    payload_no_uuid = {k: v for k, v in payload.items() if k != "uuid"}
+                    cr = api.post("/concept", payload_no_uuid)
+                if cr.status not in (200, 201) or not isinstance(cr.data, dict) or not cr.data.get("uuid"):
+                    result["errors"].append(f"{form_name}: failed to create {section_name} (HTTP {cr.status}: {(cr.text or '')[:160]})")
+                    continue
+                sec_uuid = str(cr.data["uuid"]).strip()
+
+            # Point the outer form to the single repeatable inner wrapper section
+            upd = api.post("/concept/%s" % form_uuid, {"set": True, "setMembers": [sec_uuid]})
+            if upd.status not in (200, 201):
+                result["errors"].append(f"{form_name}: failed to update setMembers (HTTP {upd.status}: {(upd.text or '')[:160]})")
+                continue
+
+            result["wrapped"].append(f"{form_name} -> {section_name}")
+            _log(f"  Wrapped repeatable form '{form_name}' with inner section '{section_name}'")
+        except Exception as exc:  # noqa: BLE001
+            result["errors"].append(f"{form_name}: {exc}")
+
+    return result
 
 
 # --------------------------------------------------------------------------

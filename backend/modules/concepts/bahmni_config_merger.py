@@ -76,6 +76,7 @@ IMNID_START_MARKER = "// === IMNID_FORM_CONDITIONS_START ==="
 IMNID_END_MARKER = "// === IMNID_FORM_CONDITIONS_END ==="
 _IMNID_FORM_NAMES_RE = re.compile(r"^//\s*IMNID_FORM_NAMES:\s*(\[.*?\])\s*$", re.M)
 _IMNID_CROSS_SECTION_RE = re.compile(r"^//\s*IMNID_CROSS_SECTION_PARENTS:\s*(\{.*?\})\s*$", re.M)
+_IMNID_REPEATABLE_SECTIONS_RE = re.compile(r"^//\s*IMNID_REPEATABLE_SECTIONS:\s*(\{.*?\})\s*$", re.M)
 _OLD_AP_FN_RE = re.compile(
     r"function\s+ap\s*\(\s*c\s*,\s*fn\s*,\s*f\s*,\s*name\s*,\s*pred\s*\)\s*\{\s*if\s*\(\s*pred\s*\(\s*f\s*,\s*fn\s*\)\s*\)"
 )
@@ -83,6 +84,26 @@ _DEFAULT_CROSS_SECTION_PARENTS: Dict[str, str] = {
     "Delivery": "Instrumental Delivery form",
     "Newborn Information": "Delivery summary",
 }
+
+
+def extract_repeatable_sections(fc_text: Optional[str]) -> Dict[str, str]:
+    """Parse `// IMNID_REPEATABLE_SECTIONS: {"<Form> Section": "<Form>", ...}` metadata from formConditions.js."""
+    if not fc_text:
+        return {}
+    m = _IMNID_REPEATABLE_SECTIONS_RE.search(fc_text)
+    if not m:
+        return {}
+    try:
+        parsed = json.loads(m.group(1))
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in parsed.items()
+        if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+    }
 # Fallback list of distinctly-IMNID form names used only when merging an unadapted/legacy
 # formConditions.js that lacks an `// IMNID_FORM_NAMES: [...]` metadata header.
 _DEFAULT_IMNID_FORM_NAMES: Tuple[str, ...] = (
@@ -415,6 +436,40 @@ def merge_app_json(
                     detail=f"replaced non-dict value with {json.dumps(val, ensure_ascii=False)}",
                 ))
 
+    # Clean up stale outer-form `allowAddMore: true` (e.g. from v1.1.18) whenever the new config
+    # moves `allowAddMore` onto the inner `<Form> Section` wrapper concept set, so the `+` icon
+    # moves off the left-panel form tab and into `[+ Add Section]` inside the form.
+    inner_section_bases: Set[str] = set()
+    for k, v in new_ui.items():
+        if isinstance(v, dict) and v.get("allowAddMore") is True:
+            kl = k.strip().lower()
+            for suf in (" section set 2", " section set", " section"):
+                if kl.endswith(suf):
+                    base = k.strip()[: len(k.strip()) - len(suf)].strip().lower()
+                    if base:
+                        inner_section_bases.add(base)
+                        inner_section_bases.add(base + " form")
+                    break
+    if inner_section_bases:
+        new_ui_lower = {k.strip().lower() for k in new_ui}
+        for existing_k in list(merged_ui.keys()):
+            ek_low = existing_k.strip().lower()
+            if ek_low in inner_section_bases and ek_low not in new_ui_lower:
+                ev = merged_ui.get(existing_k)
+                if isinstance(ev, dict) and ev.get("allowAddMore") is True:
+                    updated = {fk: fv for fk, fv in ev.items() if fk != "allowAddMore"}
+                    if updated:
+                        merged_ui[existing_k] = updated
+                    else:
+                        merged_ui.pop(existing_k, None)
+                    merged += 1
+                    entries.append(MergeEntry(
+                        file="app.json",
+                        key=existing_k,
+                        action="MERGED_EXISTING",
+                        detail="Moved allowAddMore from outer form tab to inner repeatable Section set",
+                    ))
+
     cfg["conceptSetUI"] = merged_ui
     out_text = json.dumps(app_data, indent=4, ensure_ascii=False) + "\n"
     # Re-validate JSON output
@@ -555,6 +610,8 @@ def merge_form_conditions_js(
         except ValueError:
             exact_cross_sections = {}
 
+    repeatable_sections = extract_repeatable_sections(new_fc_text)
+
     use_prefix_fallback = not exact_imnid_forms
     use_cs_prefix_fallback = not exact_cross_sections
     imnid_form_map_json = json.dumps(
@@ -567,6 +624,11 @@ def merge_form_conditions_js(
     )
     cross_sections_json = json.dumps(
         exact_cross_sections or _DEFAULT_CROSS_SECTION_PARENTS,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    repeatable_sections_json = json.dumps(
+        repeatable_sections,
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -611,6 +673,7 @@ def merge_form_conditions_js(
         "  var _imnidForms = " + imnid_form_map_json + ";",
         "  var _imnidPrefixes = " + imnid_prefixes_json + ";",
         "  var _crossSectionParents = " + cross_sections_json + ";",
+        "  var _repeatableSections = " + repeatable_sections_json + ";",
         "  var _csPrefixFallback = " + cs_fallback_js + ";",
         "  function _isImnidForm(fn) {",
         "    if (!fn) return false;",
@@ -640,6 +703,16 @@ def merge_form_conditions_js(
         "        value: rootObs, configurable: true, writable: true, enumerable: false",
         "      });",
         "    } catch (e) {}",
+        "    if (typeof node.cloneNew === 'function' && !node.cloneNew.__imnidWrapped) {",
+        "      var _origClone = node.cloneNew;",
+        "      var _wrappedClone = function () {",
+        "        var cloned = _origClone.apply(this, arguments);",
+        "        _stampFormRoot(cloned, rootObs);",
+        "        return cloned;",
+        "      };",
+        "      _wrappedClone.__imnidWrapped = true;",
+        "      node.cloneNew = _wrappedClone;",
+        "    }",
         "    if (node.groupMembers && node.groupMembers.length) {",
         "      for (var i = 0; i < node.groupMembers.length; i++) {",
         "        _stampFormRoot(node.groupMembers[i], rootObs);",
@@ -660,6 +733,9 @@ def merge_form_conditions_js(
         "    }, 0);",
         "  }",
         "  function _resolveFormName(fn) {",
+        "    if (fn && _repeatableSections[fn]) {",
+        "      return _repeatableSections[fn];",
+        "    }",
         "    if (_currentRootName && (fn === _currentScopeName || fn === _currentRootName)) {",
         "      return _currentRootName;",
         "    }",
@@ -706,6 +782,12 @@ def merge_form_conditions_js(
         "          if (_shouldExpandCrossSection(sName, rName)) {",
         "            return _origFlatten.call(this, [rootForm]);",
         "          }",
+        "        } else if (_repeatableSections[sName]) {",
+        "          var ownerForm = _repeatableSections[sName];",
+        "          _stampFormRoot(single, { concept: { name: ownerForm } });",
+        "          _currentRootName = ownerForm;",
+        "          _currentScopeName = sName;",
+        "          _scheduleClearScope();",
         "        } else {",
         "          _currentRootName = null;",
         "          _currentScopeName = null;",

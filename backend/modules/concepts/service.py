@@ -1764,6 +1764,63 @@ def run_legacy21_config_merge_worker(
                     "are not configured in Settings & Connections — merged files were saved locally only."
                 )
             else:
+                # If the uploaded IMNID config specifies repeatable `<Form> Section` inner wrappers
+                # (`// IMNID_REPEATABLE_SECTIONS: {...}`), idempotently wrap any already-imported
+                # repeatable forms on OpenMRS via REST before deploying `app.json` so `[+ Add Section]`
+                # appears on the top concept set inside each repeatable form.
+                from backend.modules.concepts.bahmni_config_merger import extract_repeatable_sections
+
+                rep_sections = extract_repeatable_sections(new_fc_text)
+                if rep_sections:
+                    from backend.modules.concepts.bahmni_concept_importer import (
+                        ensure_repeatable_section_wrappers_on_server,
+                    )
+
+                    rest_conn = (
+                        get_server_connection(server_type or "bahmni")
+                        or get_server_connection("bahmni")
+                    )
+                    rest_url = (base_url or "").strip() or (rest_conn.get("base_url") if rest_conn else "") or ""
+                    rest_user = (rest_conn.get("username") if rest_conn else "") or ""
+                    rest_pass = (rest_conn.get("secret") if rest_conn else "") or ""
+                    rest_host = parse_ssh_target(rest_url)[0] if rest_url else ""
+                    if rest_url and rest_user and rest_pass and (not rest_host or rest_host == resolved_ssh_host):
+                        ctx.update_progress(
+                            progress=70,
+                            message=f"Ensuring {len(rep_sections)} repeatable form section wrapper(s) on OpenMRS...",
+                        )
+                        ctx.log(
+                            f"Checking/wrapping {len(rep_sections)} repeatable IMNID form(s) on OpenMRS ({rest_url}) "
+                            "so [+ Add Section] appears on the top concept set inside each form..."
+                        )
+                        try:
+                            wrap_res = ensure_repeatable_section_wrappers_on_server(
+                                base_url=normalize_container_url(rest_url),
+                                username=rest_user,
+                                password=rest_pass,
+                                section_to_form=rep_sections,
+                                insecure=True,
+                                log_fn=ctx.log,
+                            )
+                            ctx.artifacts["repeatable_wrappers"] = wrap_res
+                            ctx.log(
+                                f"Repeatable form wrappers on OpenMRS: wrapped={len(wrap_res['wrapped'])}, "
+                                f"already_wrapped={len(wrap_res['already_wrapped'])}, "
+                                f"not_found={len(wrap_res['not_found'])}, errors={len(wrap_res['errors'])}"
+                            )
+                            for werr in wrap_res["errors"]:
+                                ctx.log(f"WARNING (repeatable wrapper): {werr}")
+                        except Exception as wrap_exc:  # noqa: BLE001
+                            ctx.log(
+                                f"WARNING: Could not wrap repeatable forms via OpenMRS REST ({wrap_exc}); "
+                                "continuing with clinical config SSH deploy."
+                            )
+                    else:
+                        ctx.log(
+                            "NOTE: OpenMRS REST credentials matching this SSH host were not found in Settings & Connections; "
+                            "skipped automatic repeatable-section wrapper migration on OpenMRS."
+                        )
+
                 ctx.update_progress(progress=80, message=f"Backing up and deploying merged configs to {resolved_ssh_host} via SSH...")
                 ctx.log(f"Deploying merged configs to {resolved_ssh_host}:{resolved_remote_dir} (with remote backup)...")
                 dep = deploy_configs_via_ssh(

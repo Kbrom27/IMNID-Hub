@@ -304,13 +304,15 @@ class BahmniConfigRewriterTests(unittest.TestCase):
         self.assertTrue(ui_path.is_file())
 
         # Verify bundled conceptSetUI.json uses dropdowns for >3 answers (zero autocomplete: true)
-        # and allowAddMore: true for all 23 repeatable forms
+        # and allowAddMore: true for all 23 repeatable inner `<Form> Section` wrapper sets
         ui = json.loads(ui_path.read_text(encoding="utf-8"))
         self.assertEqual(len(ui), 221)
         self.assertEqual([k for k, v in ui.items() if isinstance(v, dict) and v.get("autocomplete")], [])
         self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("dropdown")), 140)
         self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("multiSelect")), 38)
-        self.assertEqual(sum(1 for v in ui.values() if isinstance(v, dict) and v.get("allowAddMore")), 23)
+        am_keys = [k for k, v in ui.items() if isinstance(v, dict) and v.get("allowAddMore")]
+        self.assertEqual(len(am_keys), 23)
+        self.assertTrue(all(k.endswith(" Section") for k in am_keys))
 
         # Verify bundled formConditions.js has scope-guarded ap(), ne() None-exclusivity helper, and section triggers
         fc = fc_path.read_text(encoding="utf-8")
@@ -374,6 +376,104 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
             with open(os.path.join(out_dir, "config", "conceptSetUI.json"), encoding="utf-8") as fh:
                 ui_out = json.load(fh)
             self.assertEqual(ui_out, {"Delivery summary form": {"allowAddMore": True}})
+
+    def test_repeatable_forms_auto_wrapped_in_inner_section_and_server_migration_is_idempotent(self):
+        from unittest.mock import patch
+
+        tree = {
+            "Progress care form for Referral Hospitals/concepts.csv": ("concept", [
+                C(1, "Active DX", "Text"),
+            ]),
+            "Progress care form for Referral Hospitals/concept_sets.csv": ("set", [
+                S(2, "Details", refs=["Active DX"]),
+                S(3, "Progress care form for Referral Hospitals", refs=["Details"]),
+            ]),
+            "kick chart/concepts.csv": ("concept", [
+                C(10, "Kick chart event date", "Date"),
+                C(11, "Number of kicks", "Numeric"),
+            ]),
+            "kick chart/concept_sets.csv": ("set", [
+                S(12, "kick chart", refs=["Number of kicks"]),
+                S(13, "kick chart", refs=["Kick chart event date", "kick chart"]),
+            ]),
+        }
+        plan, _ = plan_for(tree, [("kick chart", "Text", "", uid(990))])
+        # Verify both repeatable forms were automatically wrapped in `<Form> Section`
+        by_orig = {(r.kind, r.row.name, tuple(r.row.refs)): r for r in plan.recs}
+        prog_form = [r for r in plan.recs if r.kind == "set" and r.row.name == "Progress care form for Referral Hospitals"][0]
+        self.assertEqual(prog_form.row.refs, ["Progress care form for Referral Hospitals Section"])
+        prog_sec = [r for r in plan.recs if r.kind == "set" and r.row.name == "Progress care form for Referral Hospitals Section"][0]
+        self.assertEqual(prog_sec.row.refs, ["Details"])
+
+        kc_forms = [r for r in plan.recs if r.kind == "set" and r.row.name == "kick chart"]
+        self.assertEqual(len(kc_forms), 2)
+        self.assertEqual(kc_forms[1].row.refs, ["kick chart Section"])
+        self.assertEqual(kc_forms[1].final_name, "kick chart form")
+
+        # Verify rewriter emits IMNID_REPEATABLE_SECTIONS and resolves allowAddMore to inner Section sets
+        with tempfile.TemporaryDirectory() as td:
+            res = RW.write_rewritten_configs(plan, td)
+            self.assertIsNotNone(res)
+            with open(os.path.join(td, "config", "formConditions.js"), encoding="utf-8") as fh:
+                fc_text = fh.read()
+            self.assertIn(
+                '// IMNID_REPEATABLE_SECTIONS: {"Progress care form for Referral Hospitals Section": "Progress care form for Referral Hospitals", "kick chart Section": "kick chart form"}',
+                fc_text,
+            )
+
+        # Verify ensure_repeatable_section_wrappers_on_server wraps unwrapped form & skips already-wrapped form
+        created_posts = []
+        updated_posts = []
+
+        class FakeApi:
+            def __init__(self, *a, **kw):
+                self.concepts = {
+                    "aph chart": {
+                        "uuid": "form-aph-uuid",
+                        "set": True,
+                        "name": {"name": "APH CHART"},
+                        "conceptClass": {"name": "Misc"},
+                        "setMembers": [{"uuid": "fld-1", "name": {"name": "Date APH"}}],
+                    },
+                    "prom chart": {
+                        "uuid": "form-prom-uuid",
+                        "set": True,
+                        "name": {"name": "PROM chart"},
+                        "conceptClass": {"name": "Misc"},
+                        "setMembers": [{"uuid": "sec-prom-uuid", "name": {"name": "PROM chart Section"}}],
+                    },
+                }
+
+            def fetch_maps(self):
+                return {"datatypes": {"n/a": "dt-na"}, "classes": {"misc": "cls-misc"}}
+
+            def get(self, path):
+                import urllib.parse as up
+                q = up.parse_qs(up.urlparse(path).query).get("q", [""])[0].lower()
+                hit = self.concepts.get(q)
+                return B.Resp(200, {"results": [hit] if hit else []})
+
+            def post(self, path, body):
+                if path == "/concept":
+                    created_posts.append(body)
+                    return B.Resp(201, {"uuid": body.get("uuid", "new-sec-uuid")})
+                updated_posts.append((path, body))
+                return B.Resp(200, {"uuid": path.split("/")[-1]})
+
+        with patch.object(B, "ApiClient", FakeApi):
+            wres = B.ensure_repeatable_section_wrappers_on_server(
+                "https://10.0.0.5/openmrs",
+                "admin",
+                "pw",
+                {"APH CHART Section": "APH CHART", "PROM chart Section": "PROM chart"},
+            )
+        self.assertEqual(len(wres["wrapped"]), 1)
+        self.assertEqual(wres["already_wrapped"], ["PROM chart"])
+        self.assertEqual(wres["errors"], [])
+        self.assertEqual(len(created_posts), 1)
+        self.assertEqual(created_posts[0]["names"][0]["name"], "APH CHART Section")
+        self.assertEqual(created_posts[0]["setMembers"], ["fld-1"])
+        self.assertEqual(updated_posts[0], ("/concept/form-aph-uuid", {"set": True, "setMembers": [created_posts[0]["uuid"]]}))
 
     def test_cli_main_produces_config_outputs_and_respects_no_config(self):
         _, tree, export_rows = _build_fixture_plan()

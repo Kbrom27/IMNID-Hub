@@ -218,6 +218,100 @@ class BahmniConfigMergerTests(unittest.TestCase):
         self.assertEqual(ui["CBC?"], {"multiSelect": True, "allowAddMore": True})
         self.assertEqual(stats["merged"], 3)
 
+    def test_merge_app_json_moves_stale_outer_form_allow_add_more_to_inner_section(self):
+        existing = json.dumps({
+            "id": "bahmni.clinical",
+            "config": {
+                "conceptSetUI": {
+                    # Non-IMNID hospital allowAddMore entries must stay untouched!
+                    "Set1": {"allowAddMore": True},
+                    "Chief Complaint Data": {"autocomplete": True, "allowAddMore": True},
+                    # Stale v1.1.18 outer-form entries
+                    "APH CHART": {"allowAddMore": True},
+                    "kick chart form": {"allowAddMore": True},
+                    "Progress care form for Referral Hospitals": {"allowAddMore": True},
+                }
+            }
+        })
+        new_ui = json.dumps({
+            "APH CHART Section": {"allowAddMore": True},
+            "kick chart Section": {"allowAddMore": True},
+            "Progress care form for Referral Hospitals Section": {"allowAddMore": True},
+        })
+        merged_text, _, _ = M.merge_app_json(existing, new_ui)
+        ui = json.loads(merged_text)["config"]["conceptSetUI"]
+        self.assertEqual(ui["Set1"], {"allowAddMore": True})
+        self.assertEqual(ui["Chief Complaint Data"], {"autocomplete": True, "allowAddMore": True})
+        self.assertNotIn("APH CHART", ui)
+        self.assertNotIn("kick chart form", ui)
+        self.assertNotIn("Progress care form for Referral Hospitals", ui)
+        self.assertEqual(ui["APH CHART Section"], {"allowAddMore": True})
+        self.assertEqual(ui["kick chart Section"], {"allowAddMore": True})
+        self.assertEqual(ui["Progress care form for Referral Hospitals Section"], {"allowAddMore": True})
+
+    def test_cloned_repeatable_section_preserves_form_name_guard_on_add_more(self):
+        """Simulates Bahmni 0.93 `+ Add Section` (`event:addMore`) on NICU Progress Care Form Section."""
+        from pathlib import Path
+
+        cfg_dir = Path(__file__).resolve().parent / "bahmni_config"
+        base_fc = (cfg_dir / "formConditions.js").read_text(encoding="utf-8")
+        annotated_fc = (
+            '// IMNID_FORM_NAMES: ["NICU Progress Care Form"]\n'
+            '// IMNID_REPEATABLE_SECTIONS: {"NICU Progress Care Form Section": "NICU Progress Care Form"}\n'
+            + base_fc
+        )
+        merged_fc, _, _ = M.merge_form_conditions_js("Bahmni.ConceptSet.FormConditions.rules = {};", annotated_fc)
+        try:
+            node_ok = subprocess.run(["node", "--version"], capture_output=True).returncode == 0
+        except FileNotFoundError:
+            node_ok = False
+        if not node_ok:
+            self.skipTest("Node.js not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            fc_path = os.path.join(td, "formConditions.js")
+            with open(fc_path, "w", encoding="utf-8") as fh:
+                fh.write(merged_fc)
+            node_script = f"""
+            function realFlatten(arr) {{
+              let out = [].concat(arr);
+              arr.forEach(o => {{ if (o.groupMembers && o.groupMembers.length) out = out.concat(realFlatten(o.groupMembers)); }});
+              return out;
+            }}
+            global.Bahmni = {{
+              Common: {{ Obs: {{ ObservationUtil: {{ flattenObsToArray: realFlatten }} }} }},
+              ConceptSet: {{ FormConditions: {{}}, ObservationMapper: function () {{ this.map = function (_s, r) {{ return r; }}; }} }}
+            }};
+            require({json.dumps(fc_path)});
+            const rules = Bahmni.ConceptSet.FormConditions.rules;
+            const OU = Bahmni.Common.Obs.ObservationUtil;
+            const assert = require('assert');
+            const mk = (n, m, v) => ({{ concept: {{ name: n }}, value: v, groupMembers: m || [], hide: false }});
+            const vmap = fl => {{ const m = {{}}; fl.forEach(o => {{ m[o.concept.name] = o.value; }}); return m; }};
+
+            // Simulate a brand-new clone created by `+ Add Section` (NO __imnidFormRoot stamped yet!)
+            const lcd = mk('last culture date');
+            const sens = mk('sensitivity');
+            const infSec = mk('Infection', [mk('Culture done', [], undefined), lcd, sens]);
+            const clonedTop = mk('NICU Progress Care Form Section', [infSec]);
+
+            // 1. event:addMore runs updateFormConditions([clonedTop], clonedTop)
+            OU.flattenObsToArray([clonedTop]); // stamps __imnidFormRoot = {{ concept: {{ name: 'NICU Progress Care Form' }} }}!
+            const flInit = OU.flattenObsToArray([infSec]);
+            const rInit = rules['Culture done']('NICU Progress Care Form Section', vmap(flInit), {{}});
+            assert.ok(rInit.hide.includes('last culture date'));
+            assert.ok(rInit.hide.includes('sensitivity'));
+
+            // 2. Clinician clicks Culture done = Yes inside Clone #2's Infection sub-section
+            infSec.groupMembers[0].value = 'Yes';
+            const flClick = OU.flattenObsToArray([infSec]);
+            const rClick = rules['Culture done']('Infection', vmap(flClick), {{}});
+            assert.ok(rClick.show.includes('last culture date'));
+            assert.ok(rClick.show.includes('sensitivity'));
+            """
+            run = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, msg=run.stderr)
+
     def test_hospital_rule_guard_and_bahmni_recursive_simulation(self):
         """Simulates exact Bahmni 0.93 observation.html + conceptSet.js lifecycle end-to-end!
 

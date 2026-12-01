@@ -250,6 +250,34 @@ class _PlanNameIndex:
             return self.form_names[fk], True
         return orig_form, False
 
+    def resolve_repeatable_section(self, orig_key: str) -> Tuple[str, str, bool]:
+        """Resolve an inner repeatable wrapper set (e.g. 'APH CHART Section') or form name."""
+        sk = _norm(orig_key)
+        for fk, fidx in self.form_trees.items():
+            sec_entries = [e for e in fidx.members.get(sk, []) if e[0] == "set"]
+            if sec_entries:
+                return sec_entries[0][1], self.form_names.get(fk, ""), True
+        s_hits = self.global_sets.get(sk, [])
+        if s_hits:
+            return s_hits[0][1], "", True
+        form_fin, form_found = self.resolve_form_name(orig_key)
+        if form_found:
+            return form_fin, form_fin, True
+        return orig_key, "", False
+
+    def collect_repeatable_sections(self) -> Dict[str, str]:
+        """Return `{final_section_name: final_form_name}` for every wrapped `<Form> Section` set."""
+        out: Dict[str, str] = {}
+        for fk, fidx in self.form_trees.items():
+            form_fin = self.form_names.get(fk, "")
+            if not form_fin:
+                continue
+            sec_key = _norm(f"{fk} section")
+            sec_entries = [e for e in fidx.members.get(sec_key, []) if e[0] == "set"]
+            if sec_entries:
+                out[sec_entries[0][1]] = form_fin
+        return dict(sorted(out.items()))
+
     def resolve_question(
         self,
         orig_name: str,
@@ -416,24 +444,24 @@ def rewrite_concept_set_ui(
     out_ui: Dict[str, Any] = {}
 
     for orig_key, cfg in raw_ui.items():
-        # Top-level repeatable forms use `{"allowAddMore": true}` (no question-level flags).
-        # Resolve against form_names first so hospital-renamed forms (e.g. "kick chart" -> "kick chart form")
-        # receive allowAddMore under their exact server name.
+        # Repeatable inner wrapper sections (`<Form Name> Section`) or forms use `{"allowAddMore": true}`.
+        # Resolve against set trees first (and form_names fallback) so server-renamed sets/forms
+        # receive allowAddMore under their exact final server name.
         if (
             isinstance(cfg, dict)
             and cfg.get("allowAddMore") is True
             and not any(k in cfg for k in ("dropdown", "multiSelect", "autocomplete", "required"))
         ):
-            form_fin, form_found = index.resolve_form_name(orig_key)
-            if form_found:
-                out_ui[form_fin] = cfg
+            sec_fin, _, sec_found = index.resolve_repeatable_section(orig_key)
+            if sec_found:
+                out_ui[sec_fin] = cfg
                 entries.append(RewriteEntry(
                     file="conceptSetUI.json",
                     section="ui_config",
                     context=",".join(sorted(cfg.keys())),
                     original_name=orig_key,
-                    final_name=form_fin,
-                    status="RENAMED" if form_fin != orig_key else "UNCHANGED",
+                    final_name=sec_fin,
+                    status="RENAMED" if sec_fin != orig_key else "UNCHANGED",
                 ))
                 continue
 
@@ -764,21 +792,24 @@ def rewrite_form_conditions(
     # Assemble final JS with an informative top comment + exact hospital-adapted IMNID metadata
     renamed_in_js = sum(1 for e in entries if e.file == "formConditions.js" and e.status == "RENAMED")
     imnid_form_names = sorted({fn for fn in index.form_names.values() if fn})
+    repeatable_sections = index.collect_repeatable_sections()
 
     # If the template uses `var _rf = function (fn) { return fn; };`, embed a lightweight
     # Bahmni 0.93 runtime bridge (no-op if bahmni_config_merger already installed it) so
-    # cross-section triggers (Number of Newborns, Instrumental delivery) and fn=== guards also
-    # work when used standalone or merged by an earlier CM-16 version.
+    # cross-section triggers (Number of Newborns, Instrumental delivery), cloned `+ Add Section`
+    # repeatable wrappers, and fn=== guards also work standalone or when merged by an earlier CM-16.
     _rf_marker = "  var _rf = function (fn) { return fn; };"
-    if _rf_marker in rewritten_p_region and (imnid_form_names or cross_section_parents):
+    if _rf_marker in rewritten_p_region and (imnid_form_names or cross_section_parents or repeatable_sections):
         forms_map_js = json.dumps({n: True for n in imnid_form_names}, ensure_ascii=False)
         cs_map_js = json.dumps(dict(sorted(cross_section_parents.items())), ensure_ascii=False)
+        rs_map_js = json.dumps(repeatable_sections, ensure_ascii=False)
         bridge_js = "\n".join([
-            "  var _imF = " + forms_map_js + ", _imCS = " + cs_map_js + ", _imCurR = null, _imCurS = null, _imTmr = null;",
-            "  var _rf = function (fn) { return (_imCurR && (fn === _imCurS || fn === _imCurR)) ? _imCurR : fn; };",
+            "  var _imF = " + forms_map_js + ", _imCS = " + cs_map_js + ", _imRS = " + rs_map_js + ", _imCurR = null, _imCurS = null, _imTmr = null;",
+            "  var _rf = function (fn) { return (fn && _imRS[fn]) ? _imRS[fn] : ((_imCurR && (fn === _imCurS || fn === _imCurR)) ? _imCurR : fn); };",
             "  function _imStamp(n, r) {",
             "    if (!n || typeof n !== 'object') return;",
             "    try { Object.defineProperty(n, '__imnidFormRoot', { value: r, configurable: true, writable: true, enumerable: false }); } catch (e) {}",
+            "    if (typeof n.cloneNew === 'function' && !n.cloneNew.__imnidWrapped) { var oc = n.cloneNew, wc = function () { var cl = oc.apply(this, arguments); _imStamp(cl, r); return cl; }; wc.__imnidWrapped = true; n.cloneNew = wc; }",
             "    if (n.groupMembers) for (var i = 0; i < n.groupMembers.length; i++) _imStamp(n.groupMembers[i], r);",
             "  }",
             "  function _imClr() { if (_imTmr || typeof setTimeout !== 'function') return; _imTmr = setTimeout(function () { _imCurR = null; _imCurS = null; _imTmr = null; }, 0); }",
@@ -795,6 +826,7 @@ def rewrite_form_conditions(
             "          var s = obs[0], sn = s.concept.name;",
             "          if (_imF[sn]) { _imStamp(s, s); _imCurR = sn; _imCurS = sn; _imClr(); }",
             "          else if (s.__imnidFormRoot && s.__imnidFormRoot.concept) { var rf = s.__imnidFormRoot, rn = rf.concept.name; _imCurR = rn; _imCurS = sn; _imClr(); if (_imCS[sn] === rn) return _OF.call(this, [rf]); }",
+            "          else if (_imRS[sn]) { var own = _imRS[sn]; _imStamp(s, { concept: { name: own } }); _imCurR = own; _imCurS = sn; _imClr(); }",
             "          else { _imCurR = null; _imCurS = null; }",
             "        }",
             "        return _OF.apply(this, arguments);",
@@ -814,6 +846,8 @@ def rewrite_form_conditions(
         banner += f"// IMNID_FORM_NAMES: {json.dumps(imnid_form_names, ensure_ascii=False)}\n"
     if cross_section_parents:
         banner += f"// IMNID_CROSS_SECTION_PARENTS: {json.dumps(dict(sorted(cross_section_parents.items())), ensure_ascii=False)}\n"
+    if repeatable_sections:
+        banner += f"// IMNID_REPEATABLE_SECTIONS: {json.dumps(repeatable_sections, ensure_ascii=False)}\n"
     return banner + header_prefix + c_match.group(1) + formatted_c + c_match.group(3) + rewritten_p_region + rewritten_ret_section
 
 
