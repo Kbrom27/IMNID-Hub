@@ -71,6 +71,12 @@ from backend.modules.hmis.openmrs_service import (
     run_nh_neonatal_register_openmrs_worker,
     run_nh_aggregate_report_openmrs_worker,
 )
+from backend.modules.hmis.bahmni_service import (
+    run_rmh_delivery_register_bahmni_worker,
+    run_rmh_aggregate_report_bahmni_worker,
+    run_nh_neonatal_register_bahmni_worker,
+    run_nh_aggregate_report_bahmni_worker,
+)
 
 
 def _safe_mode(series: Any, default: str = "") -> str:
@@ -120,6 +126,35 @@ def discover_dhis2_metadata(
     return res
 
 
+def _make_dhis2_page_progress(
+    ctx: JobContext,
+    start_pct: int,
+    end_pct: int,
+    label: str,
+):
+    """Map DHIS2 paginated API responses cleanly onto [start_pct, end_pct]."""
+    def _on_page(cur_page: int, page_count: Optional[int], item_count: int, endpoint: str) -> None:
+        if page_count and page_count > 0:
+            ctx.set_step_progress(
+                cur_page,
+                page_count,
+                start_pct,
+                end_pct,
+                f"{label}: page {cur_page}/{page_count} ({item_count:,} records)...",
+            )
+        else:
+            # Asymptotic progress when DHIS2 omits total pageCount
+            ratio = cur_page / (cur_page + 3.0)
+            pct = start_pct + int(round(ratio * max(end_pct - start_pct - 1, 1)))
+            ctx.update_progress(
+                min(pct, end_pct - 1),
+                100,
+                f"{label}: page {cur_page} ({item_count:,} records)...",
+                log_update=False,
+            )
+    return _on_page
+
+
 # ==============================================================================
 # HM-02: RMH Delivery Register from CSV Worker
 # ==============================================================================
@@ -134,9 +169,11 @@ def run_rmh_delivery_register_csv_worker(
     facility: Optional[str] = None,
     sheet_per_facility: bool = False,
 ) -> dict:
+    ctx.update_progress(10, 100, f"Loading maternal data CSV: {Path(input_file).name}", log_update=False)
     ctx.log(f"Loading maternal data CSV: {input_file}")
     df = load_rmh_csv(input_file)
     ctx.log(f"Loaded {len(df):,} records from CSV")
+    ctx.update_progress(25, 100, f"Filtering {len(df):,} maternal records...", log_update=False)
 
     df = filter_rmh_df(df, start=start, end=end, region=region, facility=facility)
     ctx.log(f"Records after date/facility filters: {len(df):,}")
@@ -149,9 +186,10 @@ def run_rmh_delivery_register_csv_worker(
     all_tallies = []
 
     if sheet_per_facility:
-        facilities = df[RMH_RAW["facility"]].dropna().unique()
+        facilities = sorted(df[RMH_RAW["facility"]].dropna().unique())
         ctx.log(f"Generating {len(facilities)} facility sheet(s)...")
-        for fac in sorted(facilities):
+        for idx, fac in enumerate(facilities, start=1):
+            ctx.set_step_progress(idx - 1, max(len(facilities), 1), 35, 88, f"Building Delivery Register ({idx}/{len(facilities)}): {fac}")
             grp = df[df[RMH_RAW["facility"]] == fac]
             reg_name = _safe_mode(grp[RMH_RAW["region"]]) if RMH_RAW["region"] in grp else ""
             d_from, d_to = _safe_date_range(grp[RMH_RAW["enroll_date"]]) if RMH_RAW["enroll_date"] in grp else ("—", "—")
@@ -165,6 +203,7 @@ def run_rmh_delivery_register_csv_worker(
             t["_facility"] = sheet_name
             all_tallies.append(t)
             ctx.log(f"  Processed {fac}: {len(reg)} deliveries")
+            ctx.set_step_progress(idx, max(len(facilities), 1), 35, 88, f"Built sheet {idx}/{len(facilities)}: {fac}")
     else:
         fac_list = df[RMH_RAW["facility"]].dropna().unique() if RMH_RAW["facility"] in df else []
         fac_label = fac_list[0] if len(fac_list) == 1 else (facility or f"{len(fac_list)} Facilities")
@@ -172,7 +211,9 @@ def run_rmh_delivery_register_csv_worker(
         d_from, d_to = _safe_date_range(df[RMH_RAW["enroll_date"]]) if RMH_RAW["enroll_date"] in df else ("—", "—")
 
         ctx.log(f"Building register for {len(df):,} deliveries...")
+        ctx.update_progress(45, 100, f"Building Delivery Register for {len(df):,} deliveries...", log_update=False)
         reg = build_register(df)
+        ctx.update_progress(70, 100, "Formatting Delivery Register worksheet...", log_update=False)
         ws = wb.create_sheet(title="Delivery Register")
         write_rmh_sheet(ws, reg, fac_label, str(reg_name), d_from, d_to)
 
@@ -181,6 +222,7 @@ def run_rmh_delivery_register_csv_worker(
         all_tallies.append(t)
 
     # Tally Summary sheet
+    ctx.update_progress(90, 100, "Writing Tally Summary and saving workbook...", log_update=False)
     ws_tally = wb.create_sheet(title="Tally Summary")
     write_rmh_tally_sheet(ws_tally, all_tallies)
 
@@ -192,6 +234,7 @@ def run_rmh_delivery_register_csv_worker(
     out_path = target_dir / out_name
     wb.save(out_path)
     ctx.log(f"Successfully generated Delivery Register workbook: {out_path.name}")
+    ctx.update_progress(100, 100, "Delivery Register generated.", log_update=False)
 
     combined_tallies = {}
     if all_tallies:
@@ -230,6 +273,7 @@ def run_rmh_delivery_register_dhis2_worker(
     sheet_per_facility: bool = False,
     page_size: int = 250,
 ) -> dict:
+    ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
     ctx.log(f"Connecting to DHIS2 at: {base_url}")
     client = DHIS2Client(
         url=base_url,
@@ -239,6 +283,7 @@ def run_rmh_delivery_register_dhis2_worker(
         log_fn=ctx.log,
     )
 
+    ctx.update_progress(10, 100, f"Resolving program metadata for {program_uid}...", log_update=False)
     ctx.log(f"Resolving program metadata for: {program_uid}")
     # If program_uid is a name, resolve UID
     resolved_prog_uid = program_uid
@@ -252,9 +297,11 @@ def run_rmh_delivery_register_dhis2_worker(
     except Exception as e:
         ctx.log(f"Note: program lookup check ({e})")
 
+    client.on_page = _make_dhis2_page_progress(ctx, 12, 24, "Loading DHIS2 metadata")
     cache_file = settings.exports_dir / f"hmis_rmh_meta_{resolved_prog_uid}.json"
     meta = RMHMetadataResolver(client, resolved_prog_uid, cache_file=str(cache_file))
     meta.load()
+    ctx.update_progress(25, 100, "Resolving organisation unit...", log_update=False)
 
     ou_uid = None
     ou_name = "All facilities"
@@ -269,7 +316,9 @@ def run_rmh_delivery_register_dhis2_worker(
             else:
                 raise ValueError(f"Could not resolve organisation unit '{org_unit}' to a valid DHIS2 UID.")
 
+    client.on_page = _make_dhis2_page_progress(ctx, 28, 72, "Fetching DHIS2 maternal records")
     fetcher = RMHTEIFetcher(client, meta)
+    ctx.update_progress(28, 100, f"Fetching TEIs from DHIS2 (ouMode={ou_mode})...", log_update=False)
     ctx.log(f"Fetching TEIs (ouMode={ou_mode})...")
     teis = fetcher.fetch(
         program_uid=resolved_prog_uid,
@@ -280,6 +329,7 @@ def run_rmh_delivery_register_dhis2_worker(
         page_size=page_size,
     )
     ctx.log(f"Fetched {len(teis):,} TEI records from DHIS2")
+    ctx.update_progress(75, 100, f"Processing {len(teis):,} maternal TEIs...", log_update=False)
 
     df = fetcher.to_dataframe(teis)
     df = RMHTEIFetcher.filter_by_delivery_date(df, start, end)
@@ -298,8 +348,10 @@ def run_rmh_delivery_register_dhis2_worker(
         region = ""
 
     DummyArgs.sheet_per_facility = sheet_per_facility
+    ctx.update_progress(85, 100, f"Generating Delivery Register Excel for {len(df):,} deliveries...", log_update=False)
     generate_rmh_dhis2_excel(df, DummyArgs, meta, ou_name)
     ctx.log(f"Successfully generated Delivery Register workbook: {out_path.name}")
+    ctx.update_progress(100, 100, "Delivery Register generated.", log_update=False)
 
     return {
         "status": "success",
@@ -334,6 +386,7 @@ def run_rmh_aggregate_report_worker(
     export_json_filename: Optional[str] = None,
     output_dir: Optional[str] = None,
 ) -> dict:
+    ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
     ctx.log(f"Connecting to DHIS2 at: {base_url}")
     client = DHIS2Client(
         url=base_url,
@@ -343,6 +396,7 @@ def run_rmh_aggregate_report_worker(
         log_fn=ctx.log,
     )
 
+    ctx.update_progress(12, 100, f"Resolving program '{delivery_program}'...", log_update=False)
     resolved_prog_uid = delivery_program
     try:
         progs = client.get("programs", {"fields": "id,name", "paging": "false"}).get("programs", [])
@@ -354,9 +408,12 @@ def run_rmh_aggregate_report_worker(
     except Exception as e:
         ctx.log(f"Note: program lookup check ({e})")
 
+    ctx.update_progress(18, 100, "Resolving organisation unit...", log_update=False)
     ou_uid, ou_name = resolve_rmh_agg_ou(client, org_unit, resolved_prog_uid)
     ctx.log(f"Selected Org Unit: {ou_name} ({ou_uid})")
 
+    client.on_page = _make_dhis2_page_progress(ctx, 22, 68, "Fetching maternal tracker data")
+    ctx.update_progress(22, 100, f"Fetching tracker data for period {period}...", log_update=False)
     ctx.log(f"Fetching tracker data for period: {period} ({start} to {end})...")
     df = fetch_rmh_tracker_df(
         client=client,
@@ -368,12 +425,14 @@ def run_rmh_aggregate_report_worker(
     )
     ctx.log(f"Fetched {len(df):,} delivery records for aggregation")
 
+    ctx.update_progress(72, 100, "Computing MoH 01.2 indicators...", log_update=False)
     ctx.log("Computing MoH 01.2 indicators...")
     computed_values = compute_rmh_indicators(df)
     non_null_count = sum(1 for v in computed_values.values() if isinstance(v, (int, float)))
     not_avail_count = sum(1 for v in computed_values.values() if v == "Not available")
     ctx.log(f"Computed {non_null_count} indicators with valid values ({not_avail_count} marked Not available)")
 
+    ctx.update_progress(84, 100, "Writing RMH Report workbook and JSON...", log_update=False)
     target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -412,11 +471,14 @@ def run_rmh_aggregate_report_worker(
     if submit and not dry_run:
         if not dataset:
             raise ValueError("Dataset UID is required to submit to DHIS2 aggregate.")
+        ctx.update_progress(94, 100, f"Submitting aggregate values to DHIS2 dataset {dataset}...", log_update=False)
         ctx.log(f"Submitting {len(import_payload.get('dataValues', []))} dataValues to DHIS2 dataset {dataset}...")
         submit_response = client.post("dataValueSets", import_payload)
         ctx.log(f"DHIS2 Import Status: {submit_response.get('status')} - Imported: {submit_response.get('importCount')}")
     else:
         ctx.log("Dry-Run mode active: No aggregate records were written to DHIS2.")
+
+    ctx.update_progress(100, 100, "01.2 RMH Report complete.", log_update=False)
 
     return {
         "status": "success",
@@ -451,9 +513,11 @@ def run_nh_neonatal_register_csv_worker(
     facility: Optional[str] = None,
     sheet_per_facility: bool = False,
 ) -> dict:
+    ctx.update_progress(10, 100, f"Loading neonatal data CSV: {Path(input_file).name}", log_update=False)
     ctx.log(f"Loading neonatal data CSV: {input_file}")
     df = load_nh_csv(input_file)
     ctx.log(f"Loaded {len(df):,} records from CSV")
+    ctx.update_progress(25, 100, f"Filtering {len(df):,} neonatal records...", log_update=False)
 
     df = filter_nh_df(df, start=start, end=end, region=region, facility=facility)
     ctx.log(f"Records after date/facility filters: {len(df):,}")
@@ -463,9 +527,10 @@ def run_nh_neonatal_register_csv_worker(
     all_tallies = []
 
     if sheet_per_facility:
-        facilities = df[NH_RAW["facility"]].dropna().unique()
+        facilities = sorted(df[NH_RAW["facility"]].dropna().unique())
         ctx.log(f"Generating {len(facilities)} facility sheet(s)...")
-        for fac in sorted(facilities):
+        for idx, fac in enumerate(facilities, start=1):
+            ctx.set_step_progress(idx - 1, max(len(facilities), 1), 35, 88, f"Building NICU Register ({idx}/{len(facilities)}): {fac}")
             grp = df[df[NH_RAW["facility"]] == fac]
             reg_name = _safe_mode(grp[NH_RAW["region"]]) if NH_RAW["region"] in grp else ""
             d_from, d_to = _safe_date_range(grp[NH_RAW["enroll_date"]]) if NH_RAW["enroll_date"] in grp else ("—", "—")
@@ -479,6 +544,7 @@ def run_nh_neonatal_register_csv_worker(
             t["_facility"] = sheet_name
             all_tallies.append(t)
             ctx.log(f"  Processed {fac}: {len(reg)} admissions")
+            ctx.set_step_progress(idx, max(len(facilities), 1), 35, 88, f"Built sheet {idx}/{len(facilities)}: {fac}")
     else:
         fac_list = df[NH_RAW["facility"]].dropna().unique() if NH_RAW["facility"] in df else []
         fac_label = fac_list[0] if len(fac_list) == 1 else (facility or f"{len(fac_list)} Facilities")
@@ -486,7 +552,9 @@ def run_nh_neonatal_register_csv_worker(
         d_from, d_to = _safe_date_range(df[NH_RAW["enroll_date"]]) if NH_RAW["enroll_date"] in df else ("—", "—")
 
         ctx.log(f"Building register for {len(df):,} admissions...")
+        ctx.update_progress(45, 100, f"Building NICU Register for {len(df):,} admissions...", log_update=False)
         reg = build_nh_register(df)
+        ctx.update_progress(70, 100, "Formatting NICU Register worksheet...", log_update=False)
         ws = wb.create_sheet(title="NICU Register")
         write_nh_sheet(ws, reg, fac_label, str(reg_name), d_from, d_to)
 
@@ -495,6 +563,7 @@ def run_nh_neonatal_register_csv_worker(
         all_tallies.append(t)
 
     # Tally summary
+    ctx.update_progress(90, 100, "Writing Tally Summary and saving workbook...", log_update=False)
     ws_tally = wb.create_sheet(title="Tally Summary")
     write_nh_tally_sheet(ws_tally, all_tallies)
 
@@ -506,6 +575,7 @@ def run_nh_neonatal_register_csv_worker(
     out_path = target_dir / out_name
     wb.save(out_path)
     ctx.log(f"Successfully generated NICU Register workbook: {out_path.name}")
+    ctx.update_progress(100, 100, "NICU Register generated.", log_update=False)
 
     combined_tallies = {}
     if all_tallies:
@@ -544,6 +614,7 @@ def run_nh_neonatal_register_dhis2_worker(
     sheet_per_facility: bool = False,
     page_size: int = 250,
 ) -> dict:
+    ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
     ctx.log(f"Connecting to DHIS2 at: {base_url}")
     client = DHIS2Client(
         url=base_url,
@@ -553,6 +624,7 @@ def run_nh_neonatal_register_dhis2_worker(
         log_fn=ctx.log,
     )
 
+    ctx.update_progress(10, 100, f"Resolving neonatal program metadata for {program_uid}...", log_update=False)
     ctx.log(f"Resolving neonatal program for: {program_uid}")
     resolved_prog_uid = program_uid
     try:
@@ -565,9 +637,11 @@ def run_nh_neonatal_register_dhis2_worker(
     except Exception as e:
         ctx.log(f"Note: program lookup check ({e})")
 
+    client.on_page = _make_dhis2_page_progress(ctx, 12, 24, "Loading DHIS2 metadata")
     cache_file = settings.exports_dir / f"hmis_nh_meta_{resolved_prog_uid}.json"
     meta = NHMetadataResolver(client, resolved_prog_uid, cache_file=str(cache_file))
     meta.load()
+    ctx.update_progress(25, 100, "Resolving organisation unit...", log_update=False)
 
     ou_uid = None
     ou_name = "All facilities"
@@ -582,7 +656,9 @@ def run_nh_neonatal_register_dhis2_worker(
             else:
                 raise ValueError(f"Could not resolve organisation unit '{org_unit}' to a valid DHIS2 UID.")
 
+    client.on_page = _make_dhis2_page_progress(ctx, 28, 72, "Fetching DHIS2 neonatal records")
     fetcher = NHTEIFetcher(client, meta)
+    ctx.update_progress(28, 100, f"Fetching neonatal TEIs from DHIS2 (ouMode={ou_mode})...", log_update=False)
     ctx.log(f"Fetching TEIs (ouMode={ou_mode})...")
     teis = fetcher.fetch(
         program_uid=resolved_prog_uid,
@@ -593,6 +669,7 @@ def run_nh_neonatal_register_dhis2_worker(
         page_size=page_size,
     )
     ctx.log(f"Fetched {len(teis):,} neonatal TEI records")
+    ctx.update_progress(75, 100, f"Processing {len(teis):,} neonatal TEIs...", log_update=False)
 
     df = fetcher.to_dataframe(teis)
     df = NHTEIFetcher.filter_by_admission_date(
@@ -614,8 +691,10 @@ def run_nh_neonatal_register_dhis2_worker(
         region = ""
 
     DummyArgs.sheet_per_facility = sheet_per_facility
+    ctx.update_progress(85, 100, f"Generating NICU Register Excel for {len(df):,} admissions...", log_update=False)
     generate_nh_dhis2_excel(df, DummyArgs, meta, ou_name)
     ctx.log(f"Successfully generated NICU Register workbook: {out_path.name}")
+    ctx.update_progress(100, 100, "NICU Register generated.", log_update=False)
 
     return {
         "status": "success",
@@ -650,6 +729,7 @@ def run_nh_aggregate_report_worker(
     export_json_filename: Optional[str] = None,
     output_dir: Optional[str] = None,
 ) -> dict:
+    ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
     ctx.log(f"Connecting to DHIS2 at: {base_url}")
     client = DHIS2Client(
         url=base_url,
@@ -659,6 +739,7 @@ def run_nh_aggregate_report_worker(
         log_fn=ctx.log,
     )
 
+    ctx.update_progress(12, 100, f"Resolving program '{program_uid}'...", log_update=False)
     resolved_prog_uid = program_uid
     try:
         progs = client.get("programs", {"fields": "id,name", "paging": "false"}).get("programs", [])
@@ -670,9 +751,12 @@ def run_nh_aggregate_report_worker(
     except Exception as e:
         ctx.log(f"Note: program lookup check ({e})")
 
+    ctx.update_progress(18, 100, "Resolving organisation unit...", log_update=False)
     ou_uid, ou_name = resolve_nh_agg_ou(client, org_unit, resolved_prog_uid)
     ctx.log(f"Selected Org Unit: {ou_name} ({ou_uid})")
 
+    client.on_page = _make_dhis2_page_progress(ctx, 22, 68, "Fetching neonatal tracker data")
+    ctx.update_progress(22, 100, f"Fetching tracker data for period {period}...", log_update=False)
     ctx.log(f"Fetching tracker data for period: {period} ({start} to {end})...")
     df = fetch_nh_tracker_df(
         client=client,
@@ -684,12 +768,14 @@ def run_nh_aggregate_report_worker(
     )
     ctx.log(f"Fetched {len(df):,} neonatal records for aggregation")
 
+    ctx.update_progress(72, 100, "Computing MoH 04.2 indicators...", log_update=False)
     ctx.log("Computing MoH 04.2 indicators...")
     computed_values = compute_nh_indicators(df)
     non_null_count = sum(1 for v in computed_values.values() if isinstance(v, (int, float)))
     not_avail_count = sum(1 for v in computed_values.values() if v == "Not available")
     ctx.log(f"Computed {non_null_count} indicators with valid values ({not_avail_count} marked Not available)")
 
+    ctx.update_progress(84, 100, "Writing NCH Report workbook and JSON...", log_update=False)
     target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -728,11 +814,14 @@ def run_nh_aggregate_report_worker(
     if submit and not dry_run:
         if not dataset:
             raise ValueError("Dataset UID is required to submit to DHIS2 aggregate.")
+        ctx.update_progress(94, 100, f"Submitting aggregate values to DHIS2 dataset {dataset}...", log_update=False)
         ctx.log(f"Submitting {len(import_payload.get('dataValues', []))} dataValues to DHIS2 dataset {dataset}...")
         submit_response = client.post("dataValueSets", import_payload)
         ctx.log(f"DHIS2 Import Status: {submit_response.get('status')} - Imported: {submit_response.get('importCount')}")
     else:
         ctx.log("Dry-Run mode active: No aggregate records were written to DHIS2.")
+
+    ctx.update_progress(100, 100, "04.2 NCH Report complete.", log_update=False)
 
     return {
         "status": "success",

@@ -135,16 +135,18 @@ def run_migration_worker(
                         "error": res.get("error")
                     })
 
-            pct = int((i / total) * 100)
+            effective_total = min(total, limit) if limit else total
+            pct = min(99, int((i / max(effective_total, 1)) * 100))
             ctx.update_progress(
                 progress=pct,
-                total=total,
-                message=f"Processing row {i}/{total} - {patient_name} (Created: {created_count}, Updated: {updated_count}, Rejected: {rejected_count})",
+                total=effective_total,
+                message=f"Processing row {i}/{effective_total} - {patient_name} (Created: {created_count}, Updated: {updated_count}, Rejected: {rejected_count})",
                 success_count=created_count + updated_count,
                 created_count=created_count,
                 updated_count=updated_count,
                 rejected_count=rejected_count,
-                fail_count=fail_count
+                fail_count=fail_count,
+                log_update=False,
             )
 
             if limit and i >= limit:

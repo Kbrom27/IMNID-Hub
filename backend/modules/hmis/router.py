@@ -21,13 +21,17 @@ from backend.modules.hmis.service import (
     run_rmh_delivery_register_csv_worker,
     run_rmh_delivery_register_dhis2_worker,
     run_rmh_delivery_register_openmrs_worker,
+    run_rmh_delivery_register_bahmni_worker,
     run_rmh_aggregate_report_worker,
     run_rmh_aggregate_report_openmrs_worker,
+    run_rmh_aggregate_report_bahmni_worker,
     run_nh_neonatal_register_csv_worker,
     run_nh_neonatal_register_dhis2_worker,
     run_nh_neonatal_register_openmrs_worker,
+    run_nh_neonatal_register_bahmni_worker,
     run_nh_aggregate_report_worker,
     run_nh_aggregate_report_openmrs_worker,
+    run_nh_aggregate_report_bahmni_worker,
     run_moh_aggregate_worker,
 )
 from backend.modules.hmis.moh_aggregate import MohAggregatePipeline
@@ -79,17 +83,31 @@ def _resolve_openmrs_creds(
     }
 
 
+def _resolve_bahmni_creds(
+    req_url: Optional[str] = None,
+    req_user: Optional[str] = None,
+    req_pw: Optional[str] = None,
+) -> Dict[str, str]:
+    conn = get_server_connection("bahmni") or {}
+    return {
+        "base_url": req_url or conn.get("base_url") or settings.BAHMNI_URL,
+        "username": req_user or conn.get("username") or settings.BAHMNI_USERNAME,
+        "password": req_pw or conn.get("secret") or settings.BAHMNI_PASSWORD,
+    }
+
+
 # ==============================================================================
-# Server Connections & Metadata Endpoints (DHIS2, OpenMRS, Mappings)
+# Server Connections & Metadata Endpoints (DHIS2, OpenMRS, Bahmni, Mappings)
 # ==============================================================================
 @router.get("/connections")
 async def get_hmis_connections(current_user: dict = Depends(get_current_user)):
-    """Return configured DHIS2 and OpenMRS connections from the vault."""
+    """Return configured DHIS2, OpenMRS, and Bahmni connections from the vault."""
     conns = list_server_connections()
     dhis2_online = next((c for c in conns if c["system"] == "dhis2_online"), None)
     dhis2_offline = next((c for c in conns if c["system"] == "dhis2_offline"), None)
     dhis2_moh = next((c for c in conns if c["system"] == "dhis2_moh"), None)
     openmrs = next((c for c in conns if c["system"] == "openmrs"), None)
+    bahmni = next((c for c in conns if c["system"] == "bahmni"), None)
 
     def _enrich(c):
         if not c:
@@ -110,6 +128,7 @@ async def get_hmis_connections(current_user: dict = Depends(get_current_user)):
         "dhis2_offline": _enrich(dhis2_offline),
         "dhis2_moh": _enrich(dhis2_moh),
         "openmrs": _enrich(openmrs),
+        "bahmni": _enrich(bahmni),
         "default_dhis2": "dhis2_online" if dhis2_online and dhis2_online.get("base_url") else "dhis2_offline",
     }
 
@@ -272,6 +291,36 @@ async def get_hmis_openmrs_locations(current_user: dict = Depends(get_current_us
         return {"status": "error", "message": f"OpenMRS returned HTTP {resp.status_code}", "locations": []}
     except Exception as exc:
         return {"status": "error", "message": str(exc), "locations": []}
+
+
+@router.get("/bahmni/visit-types")
+async def get_hmis_bahmni_visit_types(current_user: dict = Depends(get_current_user)):
+    """Fetch visit types from saved Bahmni (OpenMRS 2.x) connection."""
+    creds = _resolve_bahmni_creds()
+    base_url = normalize_container_url(creds["base_url"]).rstrip("/")
+    user = creds["username"]
+    pw = creds["password"]
+
+    if not base_url:
+        return {"status": "error", "message": "Bahmni connection not configured", "visit_types": []}
+
+    api_root = base_url if base_url.lower().endswith("/ws/rest/v1") else (
+        f"{base_url}/ws/rest/v1" if base_url.lower().endswith("/openmrs") else f"{base_url}/openmrs/ws/rest/v1"
+    )
+    auth = HTTPBasicAuth(user, pw)
+    try:
+        url = f"{api_root}/visittype?v=custom:(uuid,display,name)"
+        resp = requests.get(url, auth=auth, timeout=8, verify=False)
+        if resp.status_code == 200:
+            results = resp.json().get("results", [])
+            types = [
+                {"uuid": r.get("uuid"), "name": r.get("name") or r.get("display"), "display": r.get("display") or r.get("name")}
+                for r in results
+            ]
+            return {"status": "success", "visit_types": types}
+        return {"status": "error", "message": f"Bahmni returned HTTP {resp.status_code}", "visit_types": []}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc), "visit_types": []}
 
 
 def _get_hmis_tmpl_dir() -> Path:
@@ -476,6 +525,47 @@ async def run_rmh_delivery_register_openmrs(
     return {"job_id": job.job_id, "status": "submitted"}
 
 
+class RmhDeliveryRegisterBahmniRequest(BaseModel):
+    input_file: Optional[str] = None
+    bahmni_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    visit_type: Optional[str] = "Delivery"
+    start: Optional[str] = None
+    end: Optional[str] = None
+    facility_name: Optional[str] = None
+    facility_code: Optional[str] = None
+    output_filename: Optional[str] = None
+    output_dir: Optional[str] = None
+    sheet_per_facility: bool = False
+
+
+@router.post("/rmh/delivery-register-bahmni")
+async def run_rmh_delivery_register_bahmni(
+    req: RmhDeliveryRegisterBahmniRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    creds = _resolve_bahmni_creds(req.bahmni_url, req.username, req.password)
+    job = job_engine.submit_job(
+        job_type="hmis_rmh_register_bahmni",
+        description=f"Generate Delivery Register from Bahmni ({req.facility_name or 'Bahmni'})",
+        worker_fn=run_rmh_delivery_register_bahmni_worker,
+        input_file=req.input_file,
+        bahmni_url=creds["base_url"],
+        username=creds["username"],
+        password=creds["password"],
+        visit_type=req.visit_type,
+        start=req.start,
+        end=req.end,
+        facility_name=req.facility_name,
+        facility_code=req.facility_code,
+        output_filename=req.output_filename,
+        output_dir=req.output_dir,
+        sheet_per_facility=req.sheet_per_facility,
+    )
+    return {"job_id": job.job_id, "status": "submitted"}
+
+
 class RmhDeliveryRegisterCsvRequest(BaseModel):
     input_file: str
     output_filename: Optional[str] = None
@@ -614,6 +704,49 @@ async def run_rmh_aggregate_report_openmrs(
     return {"job_id": job.job_id, "status": "submitted"}
 
 
+class RmhAggregateReportBahmniRequest(BaseModel):
+    input_file: Optional[str] = None
+    bahmni_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    visit_type: Optional[str] = "Delivery"
+    period: str = "201702"
+    start: Optional[str] = None
+    end: Optional[str] = None
+    facility_name: Optional[str] = None
+    output_filename: Optional[str] = None
+    preview_filename: Optional[str] = None
+    json_filename: Optional[str] = None
+    output_dir: Optional[str] = None
+
+
+@router.post("/rmh/aggregate-report-bahmni")
+async def run_rmh_aggregate_report_bahmni(
+    req: RmhAggregateReportBahmniRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    creds = _resolve_bahmni_creds(req.bahmni_url, req.username, req.password)
+    job = job_engine.submit_job(
+        job_type="hmis_rmh_aggregate_bahmni",
+        description=f"Compute 01.2 RMH Monthly Report from Bahmni ({req.period})",
+        worker_fn=run_rmh_aggregate_report_bahmni_worker,
+        input_file=req.input_file,
+        bahmni_url=creds["base_url"],
+        username=creds["username"],
+        password=creds["password"],
+        visit_type=req.visit_type,
+        period=req.period,
+        start=req.start,
+        end=req.end,
+        facility_name=req.facility_name,
+        output_filename=req.output_filename,
+        preview_filename=req.preview_filename,
+        json_filename=req.json_filename,
+        output_dir=req.output_dir,
+    )
+    return {"job_id": job.job_id, "status": "submitted"}
+
+
 # ==============================================================================
 # 3. NICU REGISTER GENERATOR
 # ==============================================================================
@@ -690,6 +823,47 @@ async def run_nh_neonatal_register_openmrs(
         openmrs_url=creds["base_url"],
         username=creds["username"],
         password=creds["password"],
+        start=req.start,
+        end=req.end,
+        facility_name=req.facility_name,
+        facility_code=req.facility_code,
+        output_filename=req.output_filename,
+        output_dir=req.output_dir,
+        sheet_per_facility=req.sheet_per_facility,
+    )
+    return {"job_id": job.job_id, "status": "submitted"}
+
+
+class NhNeonatalRegisterBahmniRequest(BaseModel):
+    input_file: Optional[str] = None
+    bahmni_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    visit_type: Optional[str] = "NICU"
+    start: Optional[str] = None
+    end: Optional[str] = None
+    facility_name: Optional[str] = None
+    facility_code: Optional[str] = None
+    output_filename: Optional[str] = None
+    output_dir: Optional[str] = None
+    sheet_per_facility: bool = False
+
+
+@router.post("/nh/nicu-register-bahmni")
+async def run_nh_neonatal_register_bahmni(
+    req: NhNeonatalRegisterBahmniRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    creds = _resolve_bahmni_creds(req.bahmni_url, req.username, req.password)
+    job = job_engine.submit_job(
+        job_type="hmis_nh_register_bahmni",
+        description=f"Generate NICU Register from Bahmni ({req.facility_name or 'Bahmni'})",
+        worker_fn=run_nh_neonatal_register_bahmni_worker,
+        input_file=req.input_file,
+        bahmni_url=creds["base_url"],
+        username=creds["username"],
+        password=creds["password"],
+        visit_type=req.visit_type,
         start=req.start,
         end=req.end,
         facility_name=req.facility_name,
@@ -827,6 +1001,49 @@ async def run_nh_aggregate_report_openmrs(
         openmrs_url=creds["base_url"],
         username=creds["username"],
         password=creds["password"],
+        period=req.period,
+        start=req.start,
+        end=req.end,
+        facility_name=req.facility_name,
+        output_filename=req.output_filename,
+        preview_filename=req.preview_filename,
+        json_filename=req.json_filename,
+        output_dir=req.output_dir,
+    )
+    return {"job_id": job.job_id, "status": "submitted"}
+
+
+class NhAggregateReportBahmniRequest(BaseModel):
+    input_file: Optional[str] = None
+    bahmni_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    visit_type: Optional[str] = "NICU"
+    period: str = "201702"
+    start: Optional[str] = None
+    end: Optional[str] = None
+    facility_name: Optional[str] = None
+    output_filename: Optional[str] = None
+    preview_filename: Optional[str] = None
+    json_filename: Optional[str] = None
+    output_dir: Optional[str] = None
+
+
+@router.post("/nh/aggregate-report-bahmni")
+async def run_nh_aggregate_report_bahmni(
+    req: NhAggregateReportBahmniRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    creds = _resolve_bahmni_creds(req.bahmni_url, req.username, req.password)
+    job = job_engine.submit_job(
+        job_type="hmis_nh_aggregate_bahmni",
+        description=f"Compute 04.2 NCH Monthly Report from Bahmni ({req.period})",
+        worker_fn=run_nh_aggregate_report_bahmni_worker,
+        input_file=req.input_file,
+        bahmni_url=creds["base_url"],
+        username=creds["username"],
+        password=creds["password"],
+        visit_type=req.visit_type,
         period=req.period,
         start=req.start,
         end=req.end,

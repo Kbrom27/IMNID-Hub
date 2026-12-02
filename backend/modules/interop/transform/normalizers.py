@@ -41,6 +41,7 @@ try:
         normalize_label,
         normalize_token,
         normalized_tokens,
+        strip_bahmni_suffixes,
         token_signature,
     )
 except ImportError:
@@ -50,6 +51,7 @@ except ImportError:
         normalize_label,
         normalize_token,
         normalized_tokens,
+        strip_bahmni_suffixes,
         token_signature,
     )
 
@@ -58,13 +60,32 @@ def split_export_values(raw_value: str) -> List[str]:
     text = str(raw_value or "").strip()
     if not text:
         return []
-    parts = [blank_to_empty(part) for part in text.split(" | ")]
+    parts = [part.strip() for part in text.split(" | ")]
     return [part for part in parts if part]
 
 
 def last_export_value(raw_value: str) -> str:
-    values = split_export_values(raw_value)
+    values = [blank_to_empty(v) for v in split_export_values(raw_value)]
+    values = [v for v in values if v]
     return values[-1] if values else blank_to_empty(raw_value)
+
+
+def _is_configured_option(value: str, options_text: str) -> bool:
+    if not options_text:
+        return False
+    code_map, label_map, _ = parse_options(options_text)
+    val_clean = str(value or "").strip()
+    if not val_clean:
+        return False
+    sym_cf = val_clean.replace("\u2212", "-").replace("\u2013", "-").casefold()
+    stripped_cf = strip_bahmni_suffixes(val_clean).casefold()
+    norm = normalize_label(val_clean)
+    return (
+        val_clean.casefold() in code_map
+        or sym_cf in code_map
+        or (bool(stripped_cf) and (stripped_cf in code_map or stripped_cf in label_map))
+        or (bool(norm) and norm in label_map)
+    )
 
 
 def parse_options(options_text: str) -> Tuple[Dict[str, str], Dict[str, str], List[Tuple[Tuple[str, ...], str]]]:
@@ -88,9 +109,18 @@ def parse_options(options_text: str) -> Tuple[Dict[str, str], Dict[str, str], Li
         if code:
             code_map[code.casefold()] = canonical
             label_map[code.casefold()] = canonical
-        label_map[normalize_label(code)] = canonical
+        canonical_norm_sym = canonical.replace("\u2212", "-").replace("\u2013", "-").casefold()
+        code_map.setdefault(canonical_norm_sym, canonical)
+        stripped_sym = strip_bahmni_suffixes(canonical).casefold()
+        if stripped_sym:
+            code_map.setdefault(stripped_sym, canonical)
         label_map[canonical.casefold()] = canonical
-        label_map[normalize_label(canonical)] = canonical
+        norm_code = normalize_label(code)
+        norm_canon = normalize_label(canonical)
+        if norm_code:
+            label_map.setdefault(norm_code, canonical)
+        if norm_canon:
+            label_map.setdefault(norm_canon, canonical)
         token_map.append((token_signature(canonical), canonical))
     return code_map, label_map, token_map
 
@@ -110,16 +140,23 @@ def resolve_option_name(
     label_map: Dict[str, str],
     token_map: Sequence[Tuple[Tuple[str, ...], str]],
 ) -> str:
-    exact_code = code_map.get(part.casefold())
+    sym_cf = part.strip().replace("\u2212", "-").replace("\u2013", "-").casefold()
+    exact_code = code_map.get(sym_cf) or code_map.get(part.casefold())
     if exact_code:
         return exact_code
+
+    stripped_cf = strip_bahmni_suffixes(part).casefold()
+    if stripped_cf:
+        stripped_match = code_map.get(stripped_cf) or label_map.get(stripped_cf)
+        if stripped_match:
+            return stripped_match
 
     exact_label = label_map.get(part.casefold())
     if exact_label:
         return exact_label
 
     normalized = normalize_label(part)
-    mapped = label_map.get(normalized)
+    mapped = label_map.get(normalized) if normalized else None
     if mapped:
         return mapped
 
@@ -153,6 +190,7 @@ def normalize_option_value(
     data_type: str,
     options_text: str,
     target_header: str,
+    program: str = "",
 ) -> str:
     code_map, label_map, token_map = parse_options(options_text)
     parts = split_export_values(raw_value)
@@ -163,6 +201,13 @@ def normalize_option_value(
     mapped_values: List[str] = []
 
     for part in parts if multi_value else [parts[-1]]:
+        if part.casefold() in BLANK_MARKERS and not _is_configured_option(part, options_text):
+            continue
+        ext_part = resolve_external_value_mapping(part, target_header, program)
+        if ext_part:
+            mapped_values.append(ext_part)
+            continue
+
         configured = resolve_configured_option_value(
             raw_value=part,
             options_text=options_text,
@@ -279,7 +324,9 @@ def normalize_tracker_value(
     program: str = "",
 ) -> str:
     value = str(raw_value or "").strip()
-    if not value or value.casefold() in BLANK_MARKERS:
+    if not value:
+        return ""
+    if value.casefold() in BLANK_MARKERS and not _is_configured_option(value, options_text):
         return ""
     if should_suppress_value(value, target_header):
         return ""
@@ -303,7 +350,7 @@ def normalize_tracker_value(
         return value
 
     if options_text:
-        return normalize_option_value(value, data_type, options_text, target_header)
+        return normalize_option_value(value, data_type, options_text, target_header, program=program)
 
     if data_type in {"BOOLEAN", "TRUE_ONLY"}:
         normalized = normalize_boolean_token(value)

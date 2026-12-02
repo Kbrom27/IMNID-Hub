@@ -38,6 +38,9 @@ class JobContext:
         self.created_at = datetime.now(timezone.utc).isoformat()
         self.started_at: Optional[str] = None
         self.completed_at: Optional[str] = None
+        self._last_persist_ts: float = 0.0
+        self._last_logged_msg: str = ""
+        self._last_logged_pct: int = -100
 
     def is_cancelled(self) -> bool:
         return self.is_canceled()
@@ -56,10 +59,16 @@ class JobContext:
             pass
 
     def update_progress(self, progress: Optional[int] = None, total: Optional[int] = None, message: Optional[str] = None,
-                        success_count: Optional[int] = None, fail_count: Optional[int] = None, **kwargs):
+                        success_count: Optional[int] = None, fail_count: Optional[int] = None,
+                        log_update: bool = True, force_persist: bool = False, **kwargs):
+        now = time.monotonic()
+        should_log = False
+        should_persist = force_persist
         with self._lock:
+            prev_pct = self.progress
+            prev_msg = self.message
             if progress is not None:
-                self.progress = max(0, min(100, progress))
+                self.progress = max(0, min(100, int(round(progress))))
             if total is not None:
                 self.total = total
             if message is not None:
@@ -71,8 +80,57 @@ class JobContext:
             for k, v in kwargs.items():
                 self.artifacts[k] = v
 
-        self.log(f"Progress {self.progress}% - {self.message}")
-        self._persist()
+            if log_update and (
+                self.message != prev_msg
+                or self.progress in (0, 100)
+                or abs(self.progress - self._last_logged_pct) >= 10
+            ):
+                if self.message != self._last_logged_msg or self.progress != self._last_logged_pct:
+                    should_log = True
+                    self._last_logged_msg = self.message
+                    self._last_logged_pct = self.progress
+
+            if (
+                should_persist
+                or self.progress in (0, 100)
+                or prev_pct != self.progress and (now - self._last_persist_ts) >= 0.4
+                or (now - self._last_persist_ts) >= 1.0
+            ):
+                should_persist = True
+                self._last_persist_ts = now
+
+        if should_log:
+            self.log(f"Progress {self.progress}% - {self.message}")
+        if should_persist:
+            self._persist()
+
+    def set_step_progress(
+        self,
+        done: int,
+        total: int,
+        start_pct: int = 0,
+        end_pct: int = 100,
+        message: Optional[str] = None,
+        success_count: Optional[int] = None,
+        fail_count: Optional[int] = None,
+        log_update: bool = False,
+    ):
+        """Map item-level progress (done / total) smoothly onto [start_pct, end_pct]."""
+        if total and total > 0:
+            ratio = max(0.0, min(1.0, float(done) / float(total)))
+            pct = int(round(start_pct + ratio * (end_pct - start_pct)))
+        else:
+            pct = int(start_pct)
+        if end_pct < 100:
+            pct = min(pct, end_pct)
+        self.update_progress(
+            progress=pct,
+            total=total if total and total > 0 else None,
+            message=message,
+            success_count=success_count,
+            fail_count=fail_count,
+            log_update=log_update,
+        )
 
     def add_error(self, error: str):
         with self._lock:
@@ -83,7 +141,7 @@ class JobContext:
 
     def set_result_file(self, file_path: str):
         with self._lock:
-            self.result_file = file_path
+            self.result_file = str(file_path) if file_path is not None else None
         self._persist()
 
     def is_canceled(self) -> bool:
@@ -304,8 +362,7 @@ class JobEngine:
                 yield f"data: {json.dumps({'type': 'state', 'data': data})}\n\n"
             return
 
-        last_progress = -1
-        last_status = ""
+        last_snapshot = None
         while True:
             while not ctx.log_queue.empty():
                 try:
@@ -316,13 +373,19 @@ class JobEngine:
                 except queue.Empty:
                     break
 
-            current_progress = ctx.progress
-            current_status = ctx.status
-            if current_progress != last_progress or current_status != last_status:
-                last_progress = current_progress
-                last_status = current_status
+            with ctx._lock:
+                current_snapshot = (
+                    ctx.progress,
+                    ctx.status,
+                    ctx.message,
+                    ctx.success_count,
+                    ctx.fail_count,
+                    ctx.total,
+                )
+            if current_snapshot != last_snapshot:
+                last_snapshot = current_snapshot
                 state_data = ctx.to_dict()
-                yield f"event: progress\ndata: {json.dumps({'progress': current_progress, 'total': ctx.total, 'message': ctx.message})}\n\n"
+                yield f"event: progress\ndata: {json.dumps({'progress': state_data['progress'], 'total': state_data['total'], 'message': state_data['message'], 'success_count': state_data['success_count'], 'fail_count': state_data['fail_count']})}\n\n"
                 yield f"event: status\ndata: {json.dumps(state_data)}\n\n"
                 yield f"data: {json.dumps({'type': 'state', 'data': state_data})}\n\n"
 
@@ -340,7 +403,7 @@ class JobEngine:
                 yield f"data: {json.dumps({'type': 'state', 'data': state_data})}\n\n"
                 break
 
-            time.sleep(0.2)
+            time.sleep(0.15)
 
 job_engine = JobEngine()
 

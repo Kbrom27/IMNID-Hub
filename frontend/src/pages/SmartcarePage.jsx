@@ -323,6 +323,8 @@ const SmartcarePage = () => {
 
       const data = await res.json();
       setActiveJobId(data.job_id);
+      setLiveLogs([]);
+      setJobState({ status: 'running', progress: 0, message: 'Job initialized...' });
       showToast(
         `Job ${data.job_id} is running in background`,
         'info',

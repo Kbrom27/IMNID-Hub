@@ -134,6 +134,29 @@ def extract_bracket_label(value: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def strip_bahmni_suffixes(value: object) -> str:
+    """Strip trailing CM-13 concept/value collision suffixes ('.', '..', '?', '??', etc.)."""
+    text = (
+        str(value or "")
+        .replace("\u2212", "-")
+        .replace("\u2013", "-")
+        .replace("\u2019", "'")
+        .replace("`", "'")
+        .strip()
+    )
+    text = re.sub(r"\s*[.?]+\s*$", "", text).strip()
+    return re.sub(r"\s+", " ", text)
+
+
+def normalize_form_label(value: str) -> str:
+    """Normalize a Bahmni form/stage bracket label, ignoring repeated trailing 'form'/'set'/'section' suffixes."""
+    base = normalize_label(value)
+    if not base:
+        return ""
+    stripped = re.sub(r"(?:\s+(?:form|set|section)(?:\s+\d+)?)+$", "", base).strip()
+    return stripped or base
+
+
 def read_shared_strings(root: ET.Element) -> List[str]:
     namespace = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     values: List[str] = []
@@ -290,44 +313,77 @@ def find_exact_header(candidate: str, header_info: Sequence[HeaderInfo]) -> str:
     candidate = candidate.strip()
     candidate_base = strip_bracket_suffix(candidate)
     candidate_label = normalize_label(extract_bracket_label(candidate))
+    candidate_form_label = normalize_form_label(extract_bracket_label(candidate))
     candidate_norm = normalize_label(candidate)
     candidate_base_norm = normalize_label(candidate_base)
+    candidate_stripped_cf = strip_bahmni_suffixes(candidate_base).casefold()
+
+    def _labels_match(item_label: str) -> bool:
+        if not candidate_label or not item_label:
+            return True
+        if item_label == candidate_label:
+            return True
+        return bool(candidate_form_label) and normalize_form_label(item_label) == candidate_form_label
+
+    def _pick_by_label(items: Sequence[HeaderInfo]) -> str:
+        if not items:
+            return ""
+        if len(items) == 1:
+            item = items[0]
+            if _labels_match(item.source_label):
+                return item.header
+            return ""
+        if candidate_label:
+            exact_lbl = [item for item in items if item.source_label == candidate_label]
+            if len(exact_lbl) == 1:
+                return exact_lbl[0].header
+            if len(exact_lbl) > 1:
+                # Prefer exact un-suffixed base name when same form has both 'Concept' and 'Concept?'
+                exact_base = [i for i in exact_lbl if i.base_name.casefold() == candidate_base.casefold()]
+                if len(exact_base) == 1:
+                    return exact_base[0].header
+                return exact_lbl[0].header
+            form_lbl = [
+                item
+                for item in items
+                if candidate_form_label and normalize_form_label(item.source_label) == candidate_form_label
+            ]
+            if len(form_lbl) == 1:
+                return form_lbl[0].header
+            if len(form_lbl) > 1:
+                exact_base = [i for i in form_lbl if i.base_name.casefold() == candidate_base.casefold()]
+                if len(exact_base) == 1:
+                    return exact_base[0].header
+                return form_lbl[0].header
+        return ""
 
     exact = [item.header for item in header_info if item.header == candidate]
     if len(exact) == 1:
         return exact[0]
 
     exact_base_items = [item for item in header_info if item.base_name == candidate_base]
-    if len(exact_base_items) == 1:
-        item = exact_base_items[0]
-        if not candidate_label or not item.source_label or item.source_label == candidate_label:
-            return item.header
-    if len(exact_base_items) > 1 and candidate_label:
-        label_match = [
-            item.header
-            for item in exact_base_items
-            if item.source_label == candidate_label
+    matched = _pick_by_label(exact_base_items)
+    if matched:
+        return matched
+
+    if candidate_stripped_cf:
+        stripped_items = [
+            item
+            for item in header_info
+            if strip_bahmni_suffixes(item.base_name).casefold() == candidate_stripped_cf
         ]
-        if len(label_match) == 1:
-            return label_match[0]
+        matched = _pick_by_label(stripped_items)
+        if matched:
+            return matched
 
     normalized_items = [
         item
         for item in header_info
         if item.normalized_header == candidate_norm or item.normalized_base == candidate_base_norm
     ]
-    if len(normalized_items) == 1:
-        item = normalized_items[0]
-        if not candidate_label or not item.source_label or item.source_label == candidate_label:
-            return item.header
-    if len(normalized_items) > 1 and candidate_label:
-        label_match = [
-            item.header
-            for item in normalized_items
-            if item.source_label == candidate_label
-        ]
-        if len(label_match) == 1:
-            return label_match[0]
+    matched = _pick_by_label(normalized_items)
+    if matched:
+        return matched
 
     return ""
 

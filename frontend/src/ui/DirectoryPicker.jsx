@@ -2,12 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   FolderOpen,
   HardDrive,
-  FolderPlus,
-  Check,
-  ChevronDown,
-  FolderTree,
   X,
-  Server,
   FileUp,
   Loader2,
 } from 'lucide-react';
@@ -21,11 +16,11 @@ import {
 /**
  * DirectoryPicker Component
  *
- * Allows users to select an output directory by:
- * 1. Browsing their local computer folder via native OS Directory Picker dialog.
- * 2. Browsing and selecting from Hub server directories without manual typing.
+ * Allows users to select an output directory anywhere on their computer by:
+ * 1. Browsing their local computer folder via native OS Directory Picker (desktop)
+ *    or browser File System Access API (Docker / remote).
+ * 2. Typing or pasting any full folder path on their computer directly.
  * 3. Quick-selecting standard presets via one-click chips.
- * 4. Creating a custom subfolder with one click.
  */
 const DirectoryPicker = ({
   value = '/data/exports',
@@ -36,20 +31,9 @@ const DirectoryPicker = ({
   presetDirs = null,
   allowFileUpload = false,
 }) => {
-  const [showServerMenu, setShowServerMenu] = useState(false);
-  const [serverDirs, setServerDirs] = useState([
-    ...(presetDirs && Array.isArray(presetDirs) ? presetDirs.map(p => typeof p === 'string' ? p : p.path) : []),
-    '/data/schemas',
-    '/data/exports',
-    '/data/exports/bahmni',
-    '/data/exports/o3',
-    '/data/exports/data-export',
-    '/data/exports/analysis',
-    '/data/exports/archive',
-  ]);
-  const [newSubfolder, setNewSubfolder] = useState('');
-  const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isBrowsing, setIsBrowsing] = useState(false);
+  const [pickerNotice, setPickerNotice] = useState('');
   const storedFolder = useStoredDirectoryHandle();
   const [localFolderName, setLocalFolderName] = useState(() =>
     !allowFileUpload && storedFolder?.name ? storedFolder.name : ''
@@ -63,42 +47,12 @@ const DirectoryPicker = ({
 
   const fileInputRef = useRef(null);
   const singleFileInputRef = useRef(null);
-  const menuRef = useRef(null);
 
-  // Load available server directories
-  useEffect(() => {
-    const token =
-      localStorage.getItem('imnid_token') ||
-      localStorage.getItem('access_token') ||
-      '';
-    fetch('/api/v1/interop/directories', {
-      headers: {
-        Authorization: token ? `Bearer ${token}` : '',
-      },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.directories) && data.directories.length > 0) {
-          setServerDirs((prev) => Array.from(new Set([...prev, ...data.directories])));
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  // Close server menu on click outside
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
-        setShowServerMenu(false);
-      }
-    };
-    if (showServerMenu) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [showServerMenu]);
+  const getAuthToken = () =>
+    localStorage.getItem('imnid_token') ||
+    localStorage.getItem('access_token') ||
+    localStorage.getItem('token') ||
+    '';
 
   const uploadFolderFiles = async (folderName, fileList) => {
     setIsUploading(true);
@@ -112,11 +66,7 @@ const DirectoryPicker = ({
         formData.append('files', fileObj, rel);
         count++;
       }
-      const token =
-        localStorage.getItem('imnid_token') ||
-        localStorage.getItem('access_token') ||
-        localStorage.getItem('token') ||
-        '';
+      const token = getAuthToken();
       const res = await fetch('/api/concepts/upload-folder', {
         method: 'POST',
         headers: {
@@ -128,8 +78,8 @@ const DirectoryPicker = ({
         const data = await res.json();
         const serverPath = data.folder_path || `/data/uploads/${folderName}`;
         setLocalFolderName(`${folderName} (${count} file${count === 1 ? '' : 's'} uploaded)`);
+        setPickerNotice('');
         onChange(serverPath);
-        setShowServerMenu(false);
         setIsUploading(false);
         return true;
       } else {
@@ -169,12 +119,51 @@ const DirectoryPicker = ({
     return collected;
   };
 
-  // Browse local folder on the user's computer using native OS dialog
+  // Browse local folder on the user's computer (supports saving anywhere on the computer)
   const handleBrowseLocal = async () => {
-    if (typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
-      try {
-        if (!allowFileUpload) {
-          // Output / Export destination folder mode
+    setPickerNotice('');
+
+    if (!allowFileUpload) {
+      // 1. On local desktop (non-Docker localhost), open native OS folder picker so users
+      //    can choose ANY folder on the computer (including Desktop, Documents, D:\, etc.)
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+      if (isLocalhost) {
+        setIsBrowsing(true);
+        try {
+          const token = getAuthToken();
+          const res = await fetch('/api/v1/interop/browse-local-folder', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              initial_dir: value && !String(value).startsWith('[Local') ? value : '',
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.available) {
+              setIsBrowsing(false);
+              if (data.path) {
+                clearStoredDirectoryHandle();
+                setLocalFolderName('');
+                onChange(data.path);
+              }
+              return;
+            }
+          }
+        } catch (nativeErr) {
+          console.warn('Native folder picker unavailable, falling back to browser picker:', nativeErr);
+        } finally {
+          setIsBrowsing(false);
+        }
+      }
+
+      // 2. Browser File System Access API fallback (Docker / remote / non-native)
+      if (typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+        try {
           const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
           if (dirHandle && dirHandle.name) {
             if (typeof dirHandle.requestPermission === 'function') {
@@ -187,37 +176,56 @@ const DirectoryPicker = ({
             setStoredDirectoryHandle(dirHandle, dirHandle.name);
             setLocalFolderName(dirHandle.name);
             onChange(`[Local Folder] ${dirHandle.name}`);
-            setShowServerMenu(false);
             return;
           }
-        } else {
-          // Upload / Import source folder mode (e.g. schemas, concept trees)
-          // IMPORTANT: Do NOT overwrite storedDirectoryHandle (which belongs to Output Destination).
-          const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
-          if (dirHandle && dirHandle.name) {
-            const files = await collectFilesFromHandle(dirHandle);
-            if (files.length > 0) {
-              const ok = await uploadFolderFiles(dirHandle.name, files);
-              if (ok) return;
-            } else {
-              alert(`No files were found in "${dirHandle.name}". Please pick a folder containing CSV or concept files.`);
-              return;
-            }
+        } catch (err) {
+          if (err?.name === 'AbortError') {
+            return;
+          }
+          if (err?.name === 'SecurityError') {
+            setPickerNotice(
+              'Your browser blocks direct access to top-level system folders (like Desktop or Documents). Create/select a subfolder inside it, paste the full folder path directly into the box above, or use "Save to Folder..." after the job completes.'
+            );
+            return;
+          }
+          console.warn('Directory picker error:', err);
+          setPickerNotice(
+            'Could not open the browser folder picker. You can type or paste any folder path directly into the box above, or click "Save to Folder..." when the job completes.'
+          );
+          return;
+        }
+      } else {
+        setPickerNotice(
+          'Your browser does not support folder picking over this connection. Type or paste any full folder path into the box above, or use "Save to Folder..." / "Download" when the job completes.'
+        );
+      }
+      return;
+    }
+
+    // Upload / Import source folder mode (e.g. schemas, concept trees)
+    if (typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+      try {
+        // IMPORTANT: Do NOT overwrite storedDirectoryHandle (which belongs to Output Destination).
+        const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+        if (dirHandle && dirHandle.name) {
+          const files = await collectFilesFromHandle(dirHandle);
+          if (files.length > 0) {
+            const ok = await uploadFolderFiles(dirHandle.name, files);
+            if (ok) return;
+          } else {
+            alert(`No files were found in "${dirHandle.name}". Please pick a folder containing CSV or concept files.`);
+            return;
           }
         }
       } catch (err) {
-        if (err.name === 'AbortError') {
-          return; // User canceled
-        }
-        if (allowFileUpload) {
-          fileInputRef.current?.click();
+        if (err?.name === 'AbortError') {
           return;
-        } else {
-          console.warn('Directory picker error:', err);
         }
+        fileInputRef.current?.click();
+        return;
       }
     }
-    if (allowFileUpload && fileInputRef.current) {
+    if (fileInputRef.current) {
       fileInputRef.current.click();
     }
   };
@@ -232,7 +240,6 @@ const DirectoryPicker = ({
         const resolved = `/data/uploads/${folderName}`;
         setLocalFolderName(folderName);
         onChange(resolved);
-        setShowServerMenu(false);
       }
     }
     e.target.value = '';
@@ -245,11 +252,7 @@ const DirectoryPicker = ({
       try {
         const formData = new FormData();
         formData.append('file', file);
-        const token =
-          localStorage.getItem('imnid_token') ||
-          localStorage.getItem('access_token') ||
-          localStorage.getItem('token') ||
-          '';
+        const token = getAuthToken();
         const res = await fetch('/api/concepts/upload', {
           method: 'POST',
           headers: {
@@ -262,7 +265,6 @@ const DirectoryPicker = ({
           const serverPath = data.filepath || `/data/uploads/${file.name}`;
           setLocalFolderName(`${file.name} (uploaded)`);
           onChange(serverPath);
-          setShowServerMenu(false);
         } else {
           const errData = await res.json().catch(() => null);
           alert(`File upload failed: ${errData?.detail || res.status}`);
@@ -279,27 +281,10 @@ const DirectoryPicker = ({
   const handleSelectPreset = (dirPath) => {
     onChange(dirPath);
     setLocalFolderName('');
+    setPickerNotice('');
     if (!allowFileUpload) {
       clearStoredDirectoryHandle();
     }
-    setShowServerMenu(false);
-  };
-
-  const handleCreateSubfolder = (e) => {
-    e.preventDefault();
-    const cleaned = newSubfolder.trim().replace(/^[\/\\]+/, '');
-    if (!cleaned) return;
-    const fullPath = `/data/exports/${cleaned}`;
-    if (!serverDirs.includes(fullPath)) {
-      setServerDirs((prev) => [...prev, fullPath]);
-    }
-    onChange(fullPath);
-    setNewSubfolder('');
-    if (!allowFileUpload) {
-      clearStoredDirectoryHandle();
-    }
-    setShowNewFolderInput(false);
-    setShowServerMenu(false);
   };
 
   const commonPresets = useMemo(() => {
@@ -378,7 +363,7 @@ const DirectoryPicker = ({
       </div>
 
       {/* Main Input + Browse Controls */}
-      <div className="relative" ref={menuRef}>
+      <div className="relative">
         <div className="flex items-center gap-2">
           {/* Output path display / editable input */}
           <div className="relative flex-1">
@@ -388,8 +373,16 @@ const DirectoryPicker = ({
               onChange={(e) => {
                 onChange(e.target.value);
                 setLocalFolderName('');
+                setPickerNotice('');
+                if (!allowFileUpload) {
+                  clearStoredDirectoryHandle();
+                }
               }}
-              placeholder="/data/schemas"
+              placeholder={
+                allowFileUpload
+                  ? '/data/schemas'
+                  : 'Enter any folder path on your computer or click Browse Local...'
+              }
               className="w-full h-11 px-3.5 pl-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm font-mono font-medium focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors"
             />
             <FolderOpen className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
@@ -400,13 +393,23 @@ const DirectoryPicker = ({
             type="button"
             variant="secondary"
             size="md"
-            icon={isUploading ? <Loader2 className="w-4 h-4 animate-spin text-teal-600" /> : <HardDrive className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+            icon={
+              isUploading || isBrowsing ? (
+                <Loader2 className="w-4 h-4 animate-spin text-teal-600" />
+              ) : (
+                <HardDrive className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              )
+            }
             onClick={handleBrowseLocal}
-            disabled={isUploading}
-            title="Browse folder on your local computer to upload"
+            disabled={isUploading || isBrowsing}
+            title={
+              allowFileUpload
+                ? 'Browse folder on your local computer to upload'
+                : 'Choose any output folder on your computer'
+            }
             className="shrink-0 font-medium text-slate-700 dark:text-slate-200"
           >
-            {isUploading ? 'Uploading...' : 'Browse Local...'}
+            {isUploading ? 'Uploading...' : isBrowsing ? 'Opening...' : 'Browse Local...'}
           </Button>
 
           {/* Browse File Button (only for upload/import contexts) */}
@@ -424,117 +427,18 @@ const DirectoryPicker = ({
               Upload File...
             </Button>
           )}
-
-          {/* Browse Server / Preset Folders Menu Button */}
-          <Button
-            type="button"
-            variant="secondary"
-            size="md"
-            icon={<Server className="w-4 h-4 text-slate-600 dark:text-slate-300" />}
-            onClick={() => setShowServerMenu(!showServerMenu)}
-            title="Select from server directories and preset folders"
-            aria-label="Select from server directories and preset folders"
-            className="shrink-0 font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <span>Server Folders</span>
-            <ChevronDown className="w-3.5 h-3.5 ml-1 text-slate-400" />
-          </Button>
         </div>
-
-        {/* Server & Presets Dropdown Popover */}
-        {showServerMenu && (
-          <div className="absolute right-0 top-full mt-1.5 w-80 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xl z-50 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800 animate-in fade-in zoom-in-95 duration-100">
-            {/* Header */}
-            <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-850 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <FolderTree className="w-3.5 h-3.5 text-teal-600" />
-                Select Output Folder
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowServerMenu(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Quick Actions */}
-            <div className="p-2 space-y-1">
-              <button
-                type="button"
-                onClick={handleBrowseLocal}
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-teal-50 dark:hover:bg-teal-950/40 hover:text-teal-700 dark:hover:text-teal-300 transition text-left"
-              >
-                <HardDrive className="w-4 h-4 text-teal-600 shrink-0" />
-                <span>Browse Local Computer...</span>
-              </button>
-            </div>
-
-            {/* Available Directories List */}
-            <div className="max-h-52 overflow-y-auto p-1.5 space-y-0.5">
-              <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Server Output Folders
-              </div>
-              {serverDirs.map((dir) => {
-                const isSelected = value === dir;
-                return (
-                  <button
-                    key={dir}
-                    type="button"
-                    onClick={() => handleSelectPreset(dir)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-mono transition text-left ${
-                      isSelected
-                        ? 'bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 font-semibold'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <span className="truncate">{dir}</span>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-teal-600 shrink-0 ml-1.5" />}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Create Subfolder Option */}
-            <div className="p-2.5 bg-slate-50/50 dark:bg-slate-850/50">
-              {!showNewFolderInput ? (
-                <button
-                  type="button"
-                  onClick={() => setShowNewFolderInput(true)}
-                  className="w-full flex items-center justify-center gap-1.5 py-1 text-xs font-medium text-teal-600 dark:text-teal-400 hover:text-teal-700"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  <span>+ Create Subfolder</span>
-                </button>
-              ) : (
-                <form onSubmit={handleCreateSubfolder} className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    New subfolder under /data/exports/:
-                  </div>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={newSubfolder}
-                      onChange={(e) => setNewSubfolder(e.target.value)}
-                      placeholder="e.g. batch_export"
-                      autoFocus
-                      className="flex-1 h-7 px-2 rounded border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-mono"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newSubfolder.trim()}
-                      className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white rounded text-xs font-semibold"
-                    >
-                      Add
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
-        )}
       </div>
+
+      {helperText && (
+        <p className="text-xs text-slate-500 dark:text-slate-400">{helperText}</p>
+      )}
+
+      {pickerNotice && (
+        <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+          {pickerNotice}
+        </p>
+      )}
 
       {/* Preset Chips Bar for 1-Click Selection (min 28px height, 12px text) */}
       <div className="flex flex-wrap items-center gap-2 pt-1">

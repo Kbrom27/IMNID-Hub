@@ -94,6 +94,7 @@ def fetch_openmrs_export_rows(
     end_date: Optional[str],
     org_unit_code: str,
     log_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Tuple[List[str], List[Dict[str, str]]]:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -145,16 +146,23 @@ def fetch_openmrs_export_rows(
         }
         total_p = len(patients)
         completed = 0
+        if progress_callback:
+            progress_callback(0, total_p, f"Extracting 0/{total_p} patients from EMR...")
         for future in as_completed(futures):
             completed += 1
             fixed_row, obs_values = future.result()
-            if not fixed_row:
-                continue
-            for column in obs_values:
-                if column not in seen_obs_columns:
-                    seen_obs_columns.add(column)
-                    all_obs_columns.append(column)
-            buffered_rows.append((fixed_row, obs_values))
+            if fixed_row:
+                for column in obs_values:
+                    if column not in seen_obs_columns:
+                        seen_obs_columns.add(column)
+                        all_obs_columns.append(column)
+                buffered_rows.append((fixed_row, obs_values))
+            if progress_callback:
+                progress_callback(
+                    completed,
+                    total_p,
+                    f"Extracting patient {completed}/{total_p} ({len(buffered_rows)} eligible)...",
+                )
             if log_callback and (completed % 10 == 0 or completed == total_p):
                 log_callback(f"Fetched details for {completed}/{total_p} patients ({len(buffered_rows)} eligible)...")
 
@@ -181,13 +189,45 @@ def write_temporary_export_csv(
         writer.writerows(rows)
 
 
+def pick_bahmni_system_mapping_files(
+    program_value: str,
+    resources_dir: Optional[Path] = None,
+) -> Tuple[Path, Path, Path]:
+    """Return the built-in IMNID Bahmni System Mapping files from ``Resources/Bahmni``."""
+    res = resources_dir or (Path(__file__).resolve().parent / "Resources")
+    bahmni_dir = res / "Bahmni"
+    is_maternal = (
+        program_value == MATERNAL_PROGRAM
+        or "maternal" in str(program_value).lower()
+        or "mid" in str(program_value).lower()
+    )
+    if is_maternal:
+        mapping_path = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Maternal Mapping.xlsx"
+        dict_path = bahmni_dir / "MID System Dictionary.xlsx"
+        value_path = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Maternal Value Mappings.csv"
+    else:
+        mapping_path = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Neonatal Mapping.xlsx"
+        dict_path = bahmni_dir / "NCF System Dictionary.xlsx"
+        value_path = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Neonatal Value Mappings.csv"
+
+    for p in (mapping_path, dict_path, value_path):
+        if not p.is_file():
+            raise RuntimeError(f"Required Bahmni system mapping file not found: {p}")
+
+    return mapping_path, dict_path, value_path
+
+
 def pick_bahmni_mapping_files(
     program_value: str,
     custom_mapping: Optional[Path] = None,
     custom_dict: Optional[Path] = None,
     custom_value: Optional[Path] = None,
     resources_dir: Optional[Path] = None,
+    use_system_mapping: bool = False,
 ) -> Tuple[Path, Path, Path]:
+    if use_system_mapping:
+        return pick_bahmni_system_mapping_files(program_value, resources_dir=resources_dir)
+
     res = resources_dir or (Path(__file__).resolve().parent / "Resources")
     is_maternal = (
         program_value == MATERNAL_PROGRAM
@@ -260,10 +300,12 @@ def run_bahmni_sync(
     mapping_path: Optional[Path] = None,
     dict_path: Optional[Path] = None,
     value_mapping_path: Optional[Path] = None,
+    use_system_mapping: bool = False,
     output_dir: Optional[Path] = None,
     checkpoint_file: Optional[Path] = None,
     dry_run: bool = False,
     log_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[..., None]] = None,
 ) -> Dict[str, Any]:
     start_time = time.time()
     try:
@@ -287,14 +329,35 @@ def run_bahmni_sync(
         raise ValueError(f"Cannot determine DHIS2 program from visit type '{visit_type_name}'.")
 
     resolved_map, resolved_dict, resolved_val = pick_bahmni_mapping_files(
-        program_value, mapping_path, dict_path, value_mapping_path
+        program_value,
+        None if use_system_mapping else mapping_path,
+        None if use_system_mapping else dict_path,
+        None if use_system_mapping else value_mapping_path,
+        use_system_mapping=use_system_mapping,
     )
-    set_mapping_files(resolved_map, resolved_dict, resolved_val)
+    set_mapping_files(
+        resolved_map,
+        resolved_dict,
+        resolved_val,
+        system_mapping=use_system_mapping,
+        program=program_value,
+    )
+    if log_callback:
+        mode_lbl = "System Mapping (Resources/Bahmni)" if use_system_mapping else "Custom / Uploaded Mapping"
+        log_callback(f"Mapping mode: {mode_lbl}")
+        log_callback(f"  Mapping: {resolved_map.name} | Dictionary: {resolved_dict.name} | Values: {resolved_val.name}")
 
+    if progress_callback:
+        progress_callback(5, 100, f"Step 1/3: Connecting to Bahmni EMR and loading '{visit_type_name}' visits...")
     if log_callback:
         log_callback(f"Connecting to EMR at {emr_base_url}...")
     api = create_openmrs_api(emr_base_url, emr_username, emr_password)
     visit_types = api.get_visit_types()
+
+    def _on_extract_progress(done: int, total: int, msg: str) -> None:
+        if progress_callback:
+            pct = 8 + int(round((done / max(total, 1)) * 32))
+            progress_callback(min(pct, 40), total, f"Step 1/3: {msg}")
 
     headers, export_rows = fetch_openmrs_export_rows(
         api=api,
@@ -304,15 +367,27 @@ def run_bahmni_sync(
         end_date=norm_end,
         org_unit_code=resolved_fac_code,
         log_callback=log_callback,
+        progress_callback=_on_extract_progress,
     )
 
     export_path = work_dir / "openmrs_export.csv"
     write_temporary_export_csv(export_path, headers, export_rows)
     if log_callback:
         log_callback(f"Saved EMR export with {len(export_rows)} patient rows to {export_path}")
+    if progress_callback:
+        progress_callback(42, len(export_rows), f"Step 2/3: Transforming {len(export_rows)} patient(s) to DHIS2 schema...")
+
+    def _on_transform_progress(done: int, total: int, msg: str) -> None:
+        if progress_callback:
+            pct = 42 + int(round((done / max(total, 1)) * 13))
+            progress_callback(min(pct, 55), total, f"Step 2/3: {msg}")
 
     transformed_path = work_dir / "dhis2_tracker_import.csv"
-    row_count, transform_counts, missing = transform_rows(export_path, transformed_path)
+    row_count, transform_counts, missing = transform_rows(
+        export_path,
+        transformed_path,
+        progress_callback=_on_transform_progress,
+    )
     if log_callback:
         log_callback(f"Transformed {row_count} rows. Missing fields: {missing}")
 
@@ -353,8 +428,16 @@ def run_bahmni_sync(
         except Exception:
             pass
 
+    if progress_callback:
+        progress_callback(56, max(row_count, 1), f"Step 3/3: {'[DRY RUN] ' if dry_run else ''}Importing {row_count} patient(s) to DHIS2...")
     if log_callback:
         log_callback(f"{'[DRY RUN] ' if dry_run else ''}Importing {row_count} rows to DHIS2 at {dhis2_url}...")
+
+    def _on_import_progress(done, total, msg, succ=0, errs=0) -> None:
+        if progress_callback:
+            pct = 56 + int(round((float(done) / max(float(total), 1.0)) * 43))
+            progress_callback(min(pct, 99), int(total), f"Step 3/3: {msg}", succ, errs)
+
     counts = import_rows(
         base_url=dhis2_url,
         username=dhis2_username,
@@ -363,6 +446,7 @@ def run_bahmni_sync(
         log_path=Path(counts["log_file"]),
         dry_run=dry_run,
         log_callback=log_callback,
+        progress_callback=_on_import_progress,
     )
 
     elapsed = round(time.time() - start_time, 2)

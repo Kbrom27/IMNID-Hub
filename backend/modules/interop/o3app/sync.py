@@ -157,6 +157,7 @@ def run_o3_export(
     output_path: Path,
     schema_root: Optional[Path] = None,
     log_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[..., None]] = None,
 ) -> Tuple[Path, str, int]:
     norm_start = normalize_date_filter(start_date)
     norm_end = normalize_date_filter(end_date)
@@ -210,6 +211,7 @@ def run_o3_export(
         org_unit_code=resolved_code,
         program_value=program_value,
         fetch_concurrency=4,
+        progress_callback=progress_callback,
     )
     return output_path, program_value, count
 
@@ -221,6 +223,7 @@ def run_o3_transform(
     custom_dict: Optional[Path] = None,
     custom_value: Optional[Path] = None,
     log_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[..., None]] = None,
 ) -> Tuple[Path, int, Dict[str, int], Dict[str, List[str]]]:
     with input_path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
@@ -239,7 +242,11 @@ def run_o3_transform(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     set_mapping_files(mapping_path, dictionary_path, value_path)
-    row_count, counts, missing = transform_rows(input_path, out_path)
+    row_count, counts, missing = transform_rows(
+        input_path,
+        out_path,
+        progress_callback=progress_callback,
+    )
 
     if log_callback:
         log_callback(f"Transformed {row_count} row(s) to {out_path.name}")
@@ -258,6 +265,7 @@ def run_o3_import(
     log_path: Optional[Path] = None,
     log_callback: Optional[Callable[[str], None]] = None,
     dry_run: bool = False,
+    progress_callback: Optional[Callable[..., None]] = None,
 ) -> Dict[str, Any]:
     resolved_log = log_path or (input_path.parent / "dhis2_import_value_issues.csv")
     if log_callback:
@@ -270,6 +278,7 @@ def run_o3_import(
         log_path=resolved_log,
         dry_run=dry_run,
         log_callback=log_callback,
+        progress_callback=progress_callback,
     )
     if log_callback:
         log_callback(f"{'[DRY RUN] ' if dry_run else ''}Import complete: {counts.get('processed', 0)} processed, errors: {counts.get('row_errors', 0)}")
@@ -295,6 +304,7 @@ def run_o3_sync(
     checkpoint_file: Optional[Path] = None,
     dry_run: bool = False,
     log_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[..., None]] = None,
 ) -> Dict[str, Any]:
     start_time = time.time()
     try:
@@ -306,10 +316,17 @@ def run_o3_sync(
     work_dir.mkdir(parents=True, exist_ok=True)
     resolved_code = facility_code.strip() or FACILITY_CODES.get(facility_name.strip(), facility_name.strip())
 
+    if progress_callback:
+        progress_callback(5, 100, f"Step 1/3: Connecting to OpenMRS 3 and loading '{visit_type_name}' visits...")
     if log_callback:
         log_callback("Step 1/3: Connecting to OpenMRS 3 and exporting patients...")
     api = create_o3_api(emr_base_url, emr_username, emr_password)
     visit_types = api.get_visit_types()
+
+    def _on_o3_extract(done, total, msg):
+        if progress_callback:
+            pct = 8 + int(round((done / max(total, 1)) * 32))
+            progress_callback(min(pct, 40), total, f"Step 1/3: {msg}")
 
     export_path = work_dir / "openmrs3_export.csv"
     export_path, program_value, count = run_o3_export(
@@ -322,6 +339,7 @@ def run_o3_sync(
         end_date=end_date,
         output_path=export_path,
         log_callback=log_callback,
+        progress_callback=_on_o3_extract,
     )
 
     if count == 0:
@@ -349,8 +367,16 @@ def run_o3_sync(
             "artifacts": {},
         }
 
+    if progress_callback:
+        progress_callback(42, count, f"Step 2/3: Transforming {count} exported O3 patient(s)...")
     if log_callback:
         log_callback("Step 2/3: Transforming exported patients...")
+
+    def _on_o3_transform(done, total, msg):
+        if progress_callback:
+            pct = 42 + int(round((done / max(total, 1)) * 13))
+            progress_callback(min(pct, 55), total, f"Step 2/3: {msg}")
+
     transformed_path = work_dir / "dhis2_tracker_import.csv"
     transformed_path, row_count, transform_counts, missing = run_o3_transform(
         input_path=export_path,
@@ -359,6 +385,7 @@ def run_o3_sync(
         custom_dict=custom_dict,
         custom_value=custom_value,
         log_callback=log_callback,
+        progress_callback=_on_o3_transform,
     )
 
     counts: Dict[str, Any] = {
@@ -401,8 +428,16 @@ def run_o3_sync(
             pass
 
     if not dry_run:
+        if progress_callback:
+            progress_callback(56, max(row_count, 1), f"Step 3/3: Importing {row_count} O3 patient(s) to DHIS2...")
         if log_callback:
             log_callback("Step 3/3: Importing transformed records to DHIS2...")
+
+        def _on_o3_import(done, total, msg, succ=0, errs=0):
+            if progress_callback:
+                pct = 56 + int(round((float(done) / max(float(total), 1.0)) * 43))
+                progress_callback(min(pct, 99), int(total), f"Step 3/3: {msg}", succ, errs)
+
         counts = run_o3_import(
             dhis2_url=dhis2_url,
             dhis2_username=dhis2_username,
@@ -410,8 +445,11 @@ def run_o3_sync(
             input_path=transformed_path,
             log_path=Path(counts["log_file"]),
             log_callback=log_callback,
+            progress_callback=_on_o3_import,
         )
     else:
+        if progress_callback:
+            progress_callback(95, max(row_count, 1), f"[DRY-RUN] Preview complete for {row_count} row(s).")
         if log_callback:
             log_callback(f"[DRY-RUN] Preview complete for {row_count} rows. No writes to DHIS2.")
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -80,30 +81,52 @@ FIELD_SOURCE_ALIASES = {
 _user_mapping_excel_path: Optional[Path] = None
 _user_dictionary_excel_path: Optional[Path] = None
 _user_value_mapping_csv_path: Optional[Path] = None
+_is_system_mapping_active: bool = False
 
 
-def set_mapping_files(mapping_excel_path: Path, dictionary_excel_path: Path, value_mapping_csv_path: Optional[Path] = None) -> None:
-    global _user_mapping_excel_path, _user_dictionary_excel_path, _user_value_mapping_csv_path
+def is_system_mapping_active() -> bool:
+    return _is_system_mapping_active
+
+
+def set_mapping_files(
+    mapping_excel_path: Path,
+    dictionary_excel_path: Path,
+    value_mapping_csv_path: Optional[Path] = None,
+    system_mapping: bool = False,
+    program: Optional[str] = None,
+) -> None:
+    global _user_mapping_excel_path, _user_dictionary_excel_path, _user_value_mapping_csv_path, _is_system_mapping_active
 
     _user_mapping_excel_path = mapping_excel_path
     _user_dictionary_excel_path = dictionary_excel_path
     _user_value_mapping_csv_path = value_mapping_csv_path
+    _is_system_mapping_active = bool(system_mapping)
 
-    try:
-        from config import PROGRAM_SPECS as _ps
-    except ImportError:
-        from backend.modules.interop.config import PROGRAM_SPECS as _ps
-    _ps[MATERNAL_PROGRAM] = {
-        "mapping_path": mapping_excel_path,
-        "dictionary_path": dictionary_excel_path,
-    }
-    _ps[NEONATAL_PROGRAM] = {
-        "mapping_path": mapping_excel_path,
-        "dictionary_path": dictionary_excel_path,
-    }
+    # Sync both module aliases when `interop/` is on sys.path alongside `backend.modules.interop.*`
+    for mod_name in ("transform.mapping", "backend.modules.interop.transform.mapping"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None and mod is not sys.modules.get(__name__):
+            mod._user_mapping_excel_path = mapping_excel_path
+            mod._user_dictionary_excel_path = dictionary_excel_path
+            mod._user_value_mapping_csv_path = value_mapping_csv_path
+            mod._is_system_mapping_active = bool(system_mapping)
+
+    spec_targets = (program,) if (program and program in (MATERNAL_PROGRAM, NEONATAL_PROGRAM)) else (MATERNAL_PROGRAM, NEONATAL_PROGRAM)
+    for cfg_name in ("config", "backend.modules.interop.config"):
+        cfg_mod = sys.modules.get(cfg_name)
+        if cfg_mod is not None and hasattr(cfg_mod, "PROGRAM_SPECS"):
+            for target_prog in spec_targets:
+                cfg_mod.PROGRAM_SPECS[target_prog] = {
+                    "mapping_path": mapping_excel_path,
+                    "dictionary_path": dictionary_excel_path,
+                }
 
     if value_mapping_csv_path:
         set_value_mapping_path(value_mapping_csv_path)
+        for rules_name in ("rules.tracker_mapping_rules", "backend.modules.interop.rules.tracker_mapping_rules"):
+            r_mod = sys.modules.get(rules_name)
+            if r_mod is not None and hasattr(r_mod, "set_value_mapping_path"):
+                r_mod.set_value_mapping_path(value_mapping_csv_path)
 
 
 def source_column_org_unit(header: str) -> str:

@@ -114,24 +114,39 @@ def resolve_safe_output_dir(
     fallback_sub: Optional[Path] = None,
     ctx: Optional[JobContext] = None,
 ) -> Path:
-    default_dir = fallback_sub or settings.exports_dir
+    from backend.core.storage import register_output_dir
+
+    default_dir = (fallback_sub or settings.exports_dir).resolve()
     if not output_dir or not output_dir.strip():
         default_dir.mkdir(parents=True, exist_ok=True)
         return default_dir
 
     raw = output_dir.strip()
-    target_path = Path(raw)
-    if not target_path.is_absolute():
-        target_path = default_dir / target_path
+    if raw.lower().startswith("[local"):
+        default_dir.mkdir(parents=True, exist_ok=True)
+        return default_dir
+
+    expanded = os.path.expanduser(raw)
+    norm_slash = expanded.replace("\\", "/")
+    if (norm_slash == "/data/exports" or norm_slash.startswith("/data/exports/")) and not Path("/data").exists():
+        sub = norm_slash[len("/data/exports"):].lstrip("/")
+        target_path = (settings.exports_dir.resolve() / sub) if sub else settings.exports_dir.resolve()
+    else:
+        target_path = Path(expanded)
+        if not target_path.is_absolute():
+            target_path = default_dir / target_path
+
     try:
         target_path.mkdir(parents=True, exist_ok=True)
         test_file = target_path / f".perm_check_{os.getpid()}"
         test_file.touch()
         test_file.unlink()
-        return target_path
+        resolved = target_path.resolve()
+        register_output_dir(resolved)
+        return resolved
     except (PermissionError, OSError) as e:
         msg = (
-            f"Notice: Output directory '{raw}' cannot be created or written to in the container environment ({e}). "
+            f"Notice: Output directory '{raw}' cannot be created or written to in the current environment ({e}). "
             f"Saving output safely to '{default_dir}'."
         )
         logger.warning(msg)
@@ -283,11 +298,11 @@ def run_bahmni_export_worker(
     out_path = out_dir / out_fname
 
     ctx.log(f"Connecting to OpenMRS (Bahmni) at {emr_base_url}...")
-    ctx.update_progress(10, 100, "Connecting to EMR...")
+    ctx.update_progress(5, 100, "Connecting to Bahmni EMR...")
     api = create_openmrs_api(emr_base_url, emr_username, emr_password)
     visit_types = api.get_visit_types()
 
-    ctx.update_progress(30, 100, f"Extracting patients for '{visit_type_name}'...")
+    ctx.update_progress(12, 100, f"Loading '{visit_type_name}' visits...")
     headers, rows = fetch_openmrs_export_rows(
         api=api,
         visit_types=visit_types,
@@ -296,8 +311,10 @@ def run_bahmni_export_worker(
         end_date=norm_end,
         org_unit_code=resolved_code,
         log_callback=lambda msg: ctx.log(msg),
+        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 95, msg),
     )
 
+    ctx.update_progress(96, len(rows), f"Writing {len(rows)} rows to {out_path.name}...", log_update=False)
     write_temporary_export_csv(out_path, headers, rows)
     ctx.log(f"Export complete. {len(rows)} patient rows written to {out_path.name}")
     ctx.artifacts["output_file"] = out_path.name
@@ -312,6 +329,7 @@ def run_bahmni_transform_worker(
     mapping_path: Optional[str] = None,
     dict_path: Optional[str] = None,
     value_mapping_path: Optional[str] = None,
+    mapping_mode: str = "upload",
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -333,6 +351,7 @@ def run_bahmni_transform_worker(
         out_fname += ".csv"
     out_path = out_dir / out_fname
 
+    use_sys = str(mapping_mode or "").strip().lower() == "system"
     ctx.log(f"Transforming CSV: {in_path.name} -> {out_path.name}")
     ctx.update_progress(20, 100, "Setting mapping files...")
 
@@ -345,33 +364,46 @@ def run_bahmni_transform_worker(
     except Exception:
         pass
 
-    custom_val = resolve_optional_file(value_mapping_path)
-    if not custom_val or not custom_val.is_file():
-        expected_val_name = (
-            "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if program_val == MATERNAL_PROGRAM
-            else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
+    if use_sys:
+        m_path, d_path, v_path = pick_bahmni_mapping_files(
+            program_value=program_val,
+            use_system_mapping=True,
         )
-        storage_file = get_mappings_storage_dir() / expected_val_name
-        if storage_file.is_file():
-            custom_val = storage_file
+        ctx.log("Mapping mode: Built-in Bahmni System Mapping")
+    else:
+        custom_val = resolve_optional_file(value_mapping_path)
+        if not custom_val or not custom_val.is_file():
+            expected_val_name = (
+                "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if program_val == MATERNAL_PROGRAM
+                else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
+            )
+            storage_file = get_mappings_storage_dir() / expected_val_name
+            if storage_file.is_file():
+                custom_val = storage_file
 
-    custom_map = resolve_optional_file(mapping_path)
-    custom_dict_p = resolve_optional_file(dict_path)
+        custom_map = resolve_optional_file(mapping_path)
+        custom_dict_p = resolve_optional_file(dict_path)
 
-    m_path, d_path, v_path = pick_bahmni_mapping_files(
-        program_value=program_val,
-        custom_mapping=custom_map,
-        custom_dict=custom_dict_p,
-        custom_value=custom_val,
-    )
+        m_path, d_path, v_path = pick_bahmni_mapping_files(
+            program_value=program_val,
+            custom_mapping=custom_map,
+            custom_dict=custom_dict_p,
+            custom_value=custom_val,
+            use_system_mapping=False,
+        )
+        ctx.log("Mapping mode: Custom / Uploaded Mapping Files")
 
     ctx.log(f"Using mapping: {m_path.name}")
     ctx.log(f"Using dictionary: {d_path.name}")
     ctx.log(f"Using value mapping: {v_path.name}")
 
-    set_mapping_files(m_path, d_path, v_path)
-    ctx.update_progress(50, 100, "Transforming rows to DHIS2 Tracker schema...")
-    row_count, counts, missing_fields = transform_rows(in_path, out_path)
+    set_mapping_files(m_path, d_path, v_path, system_mapping=use_sys, program=program_val)
+    ctx.update_progress(15, 100, "Transforming rows to DHIS2 Tracker schema...")
+    row_count, counts, missing_fields = transform_rows(
+        in_path,
+        out_path,
+        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
+    )
 
     ctx.log(f"Transformation complete. {row_count} row(s) transformed.")
     ctx.artifacts["output_file"] = out_path.name
@@ -409,7 +441,29 @@ def run_bahmni_import_worker(
     ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run})...")
     ctx.update_progress(20, 100, "Importing to DHIS2 Tracker...")
 
+    # Ensure PROGRAM_SPECS dictionary covers all DHIS2 stages present in the transformed CSV
+    # (e.g., CPAP Followup sheet / Medication and Intervention when using System Mapping across restarts).
+    try:
+        with in_path.open("r", newline="", encoding="utf-8-sig") as fh:
+            rdr = csv.DictReader(fh)
+            hdrs = rdr.fieldnames or []
+            first = next(rdr, {}) or {}
+        prog_raw = str(first.get("program") or "")
+        is_neo = (prog_raw == NEONATAL_PROGRAM) or ("neonatal" in prog_raw.lower())
+        prog_key = NEONATAL_PROGRAM if is_neo else MATERNAL_PROGRAM
+        sys_m, sys_d, sys_v = pick_bahmni_mapping_files(prog_key, use_system_mapping=True)
+        # If CSV contains stages from the complete System Dictionary (e.g. CPAP / Medication and Intervention),
+        # ensure the active dictionary spec for this program points to the System Dictionary.
+        if any(
+            h.startswith(("CPAP Followup sheet :: ", "Medication and Intervention :: "))
+            for h in hdrs
+        ):
+            set_mapping_files(sys_m, sys_d, sys_v, system_mapping=True, program=prog_key)
+    except Exception:
+        pass
+
     log_path = in_path.with_name(f"dhis2_import_log_{ctx.job_id}.csv")
+    ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
     import_stats = import_rows(
         base_url=dhis2_url,
         username=dhis2_username,
@@ -418,6 +472,9 @@ def run_bahmni_import_worker(
         log_path=log_path,
         dry_run=dry_run,
         log_callback=lambda msg: ctx.log(msg),
+        progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
+            done, total, 10, 99, msg, success_count=succ, fail_count=errs
+        ),
     )
 
     if log_path.is_file() and log_path.stat().st_size > 0:
@@ -464,14 +521,16 @@ def run_bahmni_pipeline_worker(
     mapping_path: Optional[str] = None,
     dict_path: Optional[str] = None,
     value_mapping_path: Optional[str] = None,
+    mapping_mode: str = "upload",
 ) -> Dict[str, Any]:
+    use_sys = str(mapping_mode or "").strip().lower() == "system"
     ctx.log(f"Starting Bahmni direct sync for visit type '{visit_type_name}' ({start_date} to {end_date})")
-    ctx.update_progress(10, 100, "Extracting patients from Bahmni...")
+    ctx.update_progress(2, 100, "Initializing Bahmni sync pipeline...")
 
     work_dir = resolve_safe_output_dir(output_dir, settings.exports_dir / f"job_{ctx.job_id}", ctx=ctx)
     checkpoint_file = get_checkpoint_path()
 
-    if not value_mapping_path:
+    if not use_sys and not value_mapping_path:
         expected_val_name = (
             "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if "delivery" in visit_type_name.lower() or "maternal" in visit_type_name.lower()
             else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
@@ -498,6 +557,16 @@ def run_bahmni_pipeline_worker(
     }
     save_sync_checkpoint(initial_checkpoint)
 
+    def _on_bahmni_sync_progress(pct, total, msg, succ=None, errs=None):
+        ctx.update_progress(
+            progress=pct,
+            total=total,
+            message=msg,
+            success_count=succ,
+            fail_count=errs,
+            log_update=False,
+        )
+
     try:
         res = run_bahmni_sync(
             emr_base_url=emr_base_url,
@@ -511,13 +580,15 @@ def run_bahmni_pipeline_worker(
             dhis2_url=dhis2_url,
             dhis2_username=dhis2_username,
             dhis2_password=dhis2_password,
-            mapping_path=resolve_optional_file(mapping_path),
-            dict_path=resolve_optional_file(dict_path),
-            value_mapping_path=resolve_optional_file(value_mapping_path),
+            mapping_path=None if use_sys else resolve_optional_file(mapping_path),
+            dict_path=None if use_sys else resolve_optional_file(dict_path),
+            value_mapping_path=None if use_sys else resolve_optional_file(value_mapping_path),
+            use_system_mapping=use_sys,
             output_dir=work_dir,
             checkpoint_file=checkpoint_file,
             dry_run=dry_run,
             log_callback=lambda msg: ctx.log(msg),
+            progress_callback=_on_bahmni_sync_progress,
         )
     except Exception as exc:
         chk = load_sync_checkpoint()
@@ -569,11 +640,11 @@ def run_o3_export_worker(
     out_path = out_dir / out_fname
 
     ctx.log(f"Connecting to OpenMRS 3 at {emr_base_url}...")
-    ctx.update_progress(10, 100, "Connecting to OpenMRS 3...")
+    ctx.update_progress(5, 100, "Connecting to OpenMRS 3...")
     api = create_o3_api(emr_base_url, emr_username, emr_password)
     visit_types = api.get_visit_types()
 
-    ctx.update_progress(30, 100, f"Exporting O3 patients for '{visit_type_name}'...")
+    ctx.update_progress(12, 100, f"Loading O3 patients for '{visit_type_name}'...")
     output_path, program_val, count = run_o3_export(
         api=api,
         visit_types=visit_types,
@@ -584,6 +655,7 @@ def run_o3_export_worker(
         end_date=end_date,
         output_path=out_path,
         log_callback=lambda msg: ctx.log(msg),
+        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
     )
 
     ctx.log(f"Export complete. {count} O3 patient rows written to {out_path.name}")
@@ -621,7 +693,7 @@ def run_o3_transform_worker(
     out_path = out_dir / out_fname
 
     ctx.log(f"Transforming O3 export: {in_path.name} -> {out_path.name}")
-    ctx.update_progress(20, 100, "Verifying O3 mapping files...")
+    ctx.update_progress(15, 100, "Verifying O3 mapping files...")
 
     output_path, row_count, counts, missing = run_o3_transform(
         input_path=in_path,
@@ -630,6 +702,7 @@ def run_o3_transform_worker(
         custom_dict=Path(custom_dict) if custom_dict else None,
         custom_value=Path(custom_value) if custom_value else None,
         log_callback=lambda msg: ctx.log(msg),
+        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
     )
 
     ctx.log(f"O3 Transformation complete. {row_count} row(s) transformed.")
@@ -666,7 +739,7 @@ def run_o3_import_worker(
                 raise FileNotFoundError(f"Input transformed CSV not found: {input_csv_path}")
 
     ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run})...")
-    ctx.update_progress(20, 100, "Importing to DHIS2 Tracker...")
+    ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
 
     import_stats = run_o3_import(
         input_path=in_path,
@@ -675,6 +748,9 @@ def run_o3_import_worker(
         dhis2_password=dhis2_password,
         dry_run=dry_run,
         log_callback=lambda msg: ctx.log(msg),
+        progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
+            done, total, 10, 99, msg, success_count=succ, fail_count=errs
+        ),
     )
 
     errs = int(import_stats.get("row_errors", 0) or 0)
@@ -717,7 +793,7 @@ def run_o3_pipeline_worker(
     transform_filename: Optional[str] = None,
 ) -> Dict[str, Any]:
     ctx.log(f"Starting OpenMRS 3 direct sync for visit type '{visit_type_name}' ({start_date} to {end_date})")
-    ctx.update_progress(10, 100, "Extracting patients from OpenMRS 3...")
+    ctx.update_progress(2, 100, "Initializing OpenMRS 3 sync pipeline...")
 
     work_dir = resolve_safe_output_dir(output_dir, settings.exports_dir / f"job_{ctx.job_id}", ctx=ctx)
     checkpoint_file = get_checkpoint_path()
@@ -743,6 +819,16 @@ def run_o3_pipeline_worker(
     }
     save_sync_checkpoint(initial_checkpoint)
 
+    def _on_o3_sync_progress(pct, total, msg, succ=None, errs=None):
+        ctx.update_progress(
+            progress=pct,
+            total=total,
+            message=msg,
+            success_count=succ,
+            fail_count=errs,
+            log_update=False,
+        )
+
     try:
         res = run_o3_sync(
             emr_base_url=emr_base_url,
@@ -761,6 +847,7 @@ def run_o3_pipeline_worker(
             checkpoint_file=checkpoint_file,
             dry_run=dry_run,
             log_callback=lambda msg: ctx.log(msg),
+            progress_callback=_on_o3_sync_progress,
         )
     except Exception as exc:
         chk = load_sync_checkpoint()
@@ -823,7 +910,7 @@ def run_resume_worker(
     target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
 
     ctx.log(f"Resuming sync from {transformed_csv} into DHIS2 ({target_url})...")
-    ctx.update_progress(30, 100, "Importing transformed records...")
+    ctx.update_progress(10, 100, "Resuming DHIS2 Tracker import...")
 
     import_stats = import_rows(
         base_url=target_url,
@@ -831,6 +918,10 @@ def run_resume_worker(
         password=target_pass,
         input_path=Path(transformed_csv),
         log_path=Path(resolved_log),
+        log_callback=lambda msg: ctx.log(msg),
+        progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
+            done, total, 10, 99, msg, success_count=succ, fail_count=errs
+        ),
     )
 
     checkpoint["status"] = "completed" if import_stats.get("row_errors", 0) == 0 else "completed_with_errors"

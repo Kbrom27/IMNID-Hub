@@ -1,8 +1,10 @@
 import os
+import platform
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Body, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -62,6 +64,7 @@ class TransformRequest(BaseModel):
     custom_mapping: Optional[str] = None
     custom_dict: Optional[str] = None
     custom_value: Optional[str] = None
+    mapping_mode: Optional[str] = "upload"  # "system" or "upload"
     output_dir: Optional[str] = None
     filename: Optional[str] = None
 
@@ -98,6 +101,7 @@ class SyncPipelineRequest(BaseModel):
     mapping_path: Optional[str] = None
     dict_path: Optional[str] = None
     value_mapping_path: Optional[str] = None
+    mapping_mode: Optional[str] = "upload"  # "system" or "upload"
 
 
 
@@ -220,6 +224,142 @@ def list_export_directories(current_user: Dict = Depends(get_current_user)):
     return {"directories": all_dirs}
 
 
+def _pick_native_os_directory(initial_dir: str = "") -> Dict[str, Any]:
+    """Open a native OS folder selection dialog on local desktop environments."""
+    system = platform.system()
+    start_dir = ""
+    if initial_dir:
+        try:
+            p = Path(os.path.expanduser(initial_dir))
+            if p.is_dir():
+                start_dir = str(p)
+        except Exception:
+            pass
+
+    if system == "Windows":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$dlg.Description = 'Select Output Folder'; "
+            "$dlg.ShowNewFolderButton = $true; "
+        )
+        if start_dir:
+            escaped = start_dir.replace("'", "''")
+            ps_script += f"$dlg.SelectedPath = '{escaped}'; "
+        ps_script += (
+            "$top = New-Object System.Windows.Forms.Form; "
+            "$top.TopMost = $true; $top.StartPosition = 'CenterScreen'; "
+            "$res = $dlg.ShowDialog($top); "
+            "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }"
+        )
+        for shell in ("powershell", "pwsh"):
+            exe = shutil.which(shell)
+            if not exe:
+                continue
+            try:
+                proc = subprocess.run(
+                    [exe, "-NoProfile", "-STA", "-Command", ps_script],
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                selected = (proc.stdout or "").strip()
+                return {"available": True, "path": selected, "canceled": not bool(selected)}
+            except Exception:
+                continue
+        return {"available": False, "path": "", "canceled": False}
+
+    if system == "Darwin":
+        if shutil.which("osascript"):
+            try:
+                proc = subprocess.run(
+                    ["osascript", "-e", 'POSIX path of (choose folder with prompt "Select Output Folder")'],
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                if proc.returncode == 0:
+                    selected = (proc.stdout or "").strip().rstrip("/") or "/"
+                    return {"available": True, "path": selected, "canceled": False}
+                return {"available": True, "path": "", "canceled": True}
+            except Exception:
+                pass
+        return {"available": False, "path": "", "canceled": False}
+
+    # Linux desktop (only when graphical display is active)
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return {"available": False, "path": "", "canceled": False}
+
+    zenity = shutil.which("zenity")
+    if zenity:
+        try:
+            cmd = [zenity, "--file-selection", "--directory", "--title=Select Output Folder"]
+            if start_dir:
+                cmd.append(f"--filename={start_dir.rstrip('/')}/")
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            if proc.returncode == 0:
+                selected = (proc.stdout or "").strip()
+                return {"available": True, "path": selected, "canceled": not bool(selected)}
+            if proc.returncode == 1:
+                return {"available": True, "path": "", "canceled": True}
+        except Exception:
+            pass
+
+    kdialog = shutil.which("kdialog")
+    if kdialog:
+        try:
+            cmd = [kdialog, "--getexistingdirectory", start_dir or str(Path.home()), "--title", "Select Output Folder"]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            if proc.returncode == 0:
+                selected = (proc.stdout or "").strip()
+                return {"available": True, "path": selected, "canceled": not bool(selected)}
+            if proc.returncode == 1:
+                return {"available": True, "path": "", "canceled": True}
+        except Exception:
+            pass
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        selected = filedialog.askdirectory(title="Select Output Folder", initialdir=start_dir or str(Path.home()))
+        root.destroy()
+        return {"available": True, "path": str(selected or "").strip(), "canceled": not bool(selected)}
+    except Exception:
+        return {"available": False, "path": "", "canceled": False}
+
+
+@router.post("/browse-local-folder")
+def browse_local_folder(
+    request: Request,
+    body: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: Dict = Depends(get_current_user),
+):
+    """
+    Open the native OS folder picker when IMNID-Hub is running directly on the user's
+    computer (non-Docker localhost), allowing output to be saved anywhere on the machine.
+    """
+    from backend.core.database import is_running_in_docker
+    from backend.core.storage import register_output_dir
+
+    client_host = (request.client.host if request.client else "") or ""
+    is_local_client = client_host in ("127.0.0.1", "::1", "localhost")
+    if is_running_in_docker() or not is_local_client:
+        return {"available": False, "path": "", "canceled": False}
+
+    initial_dir = str((body or {}).get("initial_dir") or "").strip()
+    result = _pick_native_os_directory(initial_dir=initial_dir)
+    if result.get("path"):
+        register_output_dir(Path(result["path"]))
+    return result
+
+
 @router.get("/sync/status")
 def sync_status(current_user: Dict = Depends(get_current_user)):
     return get_sync_status()
@@ -277,12 +417,53 @@ def trigger_bahmni_transform(req: TransformRequest, current_user: Dict = Depends
             "mapping_path": req.mapping_path or req.mapping_file or req.custom_mapping,
             "dict_path": req.dict_path or req.dictionary_file or req.custom_dict,
             "value_mapping_path": req.value_mapping_path or req.value_mapping_file or req.custom_value,
+            "mapping_mode": req.mapping_mode or "upload",
             "output_dir": req.output_dir,
             "filename": req.filename,
         },
         user_id=current_user.get("username", "system"),
     )
     return {"job_id": job_id, "title": job_title, "status": "submitted"}
+
+
+@router.get("/bahmni/verify-mappings")
+def verify_bahmni_system_mappings(current_user: Dict = Depends(get_current_user)):
+    import openpyxl
+    from backend.modules.interop.config import RESOURCES_DIR
+
+    bahmni_dir = RESOURCES_DIR / "Bahmni"
+    mat_map = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Maternal Mapping.xlsx"
+    neo_map = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Neonatal Mapping.xlsx"
+    mat_dict = bahmni_dir / "MID System Dictionary.xlsx"
+    neo_dict = bahmni_dir / "NCF System Dictionary.xlsx"
+    mat_val = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Maternal Value Mappings.csv"
+    neo_val = bahmni_dir / "EMR-DHIS2 Tracker Bahmni Neonatal Value Mappings.csv"
+
+    all_files = (mat_map, neo_map, mat_dict, neo_dict, mat_val, neo_val)
+    missing = [p.name for p in all_files if not p.is_file()]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Missing Bahmni system mapping file(s): {', '.join(missing)}")
+
+    def _xlsx_count(p: Path) -> int:
+        wb = openpyxl.load_workbook(p, read_only=True)
+        cnt = max(0, sum(1 for _ in wb.active.iter_rows(values_only=True)) - 1) if wb.active else 0
+        wb.close()
+        return cnt
+
+    def _csv_count(p: Path) -> int:
+        with p.open("r", encoding="utf-8", errors="ignore") as f:
+            return max(0, sum(1 for _ in f) - 1)
+
+    return {
+        "status": "verified",
+        "directory": str(bahmni_dir),
+        "maternal_mapping": {"filename": mat_map.name, "rows": _xlsx_count(mat_map)},
+        "neonatal_mapping": {"filename": neo_map.name, "rows": _xlsx_count(neo_map)},
+        "maternal_dictionary": {"filename": mat_dict.name, "rows": _xlsx_count(mat_dict)},
+        "neonatal_dictionary": {"filename": neo_dict.name, "rows": _xlsx_count(neo_dict)},
+        "maternal_value_mapping": {"filename": mat_val.name, "rows": _csv_count(mat_val)},
+        "neonatal_value_mapping": {"filename": neo_val.name, "rows": _csv_count(neo_val)},
+    }
 
 
 @router.post("/bahmni/import")
@@ -362,6 +543,7 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(g
             "mapping_path": req.mapping_path,
             "dict_path": req.dict_path,
             "value_mapping_path": req.value_mapping_path,
+            "mapping_mode": req.mapping_mode or "upload",
         },
         user_id=current_user.get("username", "system"),
     )

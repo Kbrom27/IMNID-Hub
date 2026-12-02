@@ -149,6 +149,7 @@ export const useHmisJob = () => {
     setActiveJobId(jobId);
     setLiveLogs([]);
     setIsStreaming(true);
+    setJobState({ status: 'running', progress: 0, message: 'Job initialized...' });
     setOutputArtifacts(null);
     setComputedIndicators(null);
 

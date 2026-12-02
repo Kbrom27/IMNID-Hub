@@ -22,6 +22,7 @@ from openpyxl import Workbook
 from backend.core.config import settings
 from backend.core.database import get_server_connection
 from backend.core.jobs.engine import JobContext
+from backend.core.storage import resolve_output_dir
 
 from backend.modules.hmis.rmh_delivery_register import (
     build_register as build_rmh_register,
@@ -519,11 +520,14 @@ def fetch_openmrs_df(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     log_fn: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> pd.DataFrame:
     """Fetch patient visits and obs from OpenMRS 3 directly into a pandas DataFrame."""
     log = log_fn or print
     norm_url = normalize_base_url(base_url)
     log(f"Connecting to OpenMRS 3 API: {norm_url} (user: {username})")
+    if progress_callback:
+        progress_callback(0, 100, "Connecting to OpenMRS 3 API...")
 
     api = create_o3_api(norm_url, username, password)
     if not api.login_session():
@@ -537,6 +541,8 @@ def fetch_openmrs_df(
 
     try:
         log(f"Extracting '{visit_type_name}' patient records ({start_date or 'all'} to {end_date or 'all'})...")
+        if progress_callback:
+            progress_callback(5, 100, f"Loading '{visit_type_name}' visits from OpenMRS 3...")
         _, _, count = run_o3_export(
             api=api,
             visit_types=visit_types,
@@ -547,6 +553,7 @@ def fetch_openmrs_df(
             end_date=end_date or "",
             output_path=tmp_path,
             log_callback=log,
+            progress_callback=progress_callback,
         )
         log(f"Extracted {count} patient record(s) from OpenMRS 3.")
         if count == 0 or not tmp_path.exists():
@@ -576,7 +583,7 @@ def run_rmh_delivery_register_openmrs_worker(
     sheet_per_facility: bool = False,
 ) -> dict:
     ctx.log("Starting Delivery Register generation from OpenMRS 3...")
-    ctx.update_progress(10, 100, "Preparing OpenMRS data...")
+    ctx.update_progress(5, 100, "Preparing OpenMRS data...", log_update=False)
 
     if input_file:
         file_path = Path(input_file)
@@ -584,8 +591,10 @@ def run_rmh_delivery_register_openmrs_worker(
             file_path = settings.uploads_dir / input_file
         if not file_path.is_file():
             raise FileNotFoundError(f"Input OpenMRS CSV not found: {input_file}")
+        ctx.update_progress(15, 100, f"Loading OpenMRS export CSV: {file_path.name}", log_update=False)
         ctx.log(f"Loading OpenMRS export CSV: {file_path.name}")
         df = pd.read_csv(file_path)
+        ctx.update_progress(55, 100, f"Loaded {len(df):,} raw records from CSV.", log_update=False)
     else:
         creds = resolve_openmrs_creds(openmrs_url, username, password)
         df = fetch_openmrs_df(
@@ -598,11 +607,13 @@ def run_rmh_delivery_register_openmrs_worker(
             start_date=start,
             end_date=end,
             log_fn=ctx.log,
+            progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
     ctx.log(f"Raw OpenMRS records: {len(df):,}")
-    ctx.update_progress(40, 100, "Mapping OpenMRS 3 fields to MoH Delivery Register...")
+    ctx.update_progress(60, 100, "Mapping OpenMRS 3 fields to MoH Delivery Register...")
     df = normalize_openmrs_maternal_df(df)
+    ctx.update_progress(68, 100, "Filtering deliveries by date and facility...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and RMH_RAW["facility"] in df.columns:
         fac_norm = facility_name.strip().lower()
@@ -616,9 +627,10 @@ def run_rmh_delivery_register_openmrs_worker(
     all_tallies = []
 
     if sheet_per_facility and RMH_RAW["facility"] in df:
-        facilities = df[RMH_RAW["facility"]].dropna().unique()
+        facilities = sorted(df[RMH_RAW["facility"]].dropna().unique())
         ctx.log(f"Generating {len(facilities)} facility sheet(s)...")
-        for fac in sorted(facilities):
+        for idx, fac in enumerate(facilities, start=1):
+            ctx.set_step_progress(idx - 1, max(len(facilities), 1), 72, 92, f"Building Delivery Register sheet ({idx}/{len(facilities)}): {fac}")
             grp = df[df[RMH_RAW["facility"]] == fac]
             reg_name = _safe_mode(grp[RMH_RAW["region"]]) if RMH_RAW["region"] in grp else ""
             d_from, d_to = _safe_date_range(grp[RMH_RAW["enroll_date"]]) if RMH_RAW["enroll_date"] in grp else ("—", "—")
@@ -631,6 +643,7 @@ def run_rmh_delivery_register_openmrs_worker(
             t = compute_rmh_tally(reg)
             t["_facility"] = sheet_name
             all_tallies.append(t)
+            ctx.set_step_progress(idx, max(len(facilities), 1), 72, 92, f"Built sheet {idx}/{len(facilities)}: {fac}")
     else:
         fac_list = df[RMH_RAW["facility"]].dropna().unique() if RMH_RAW["facility"] in df else []
         fac_label = fac_list[0] if len(fac_list) == 1 else (facility_name or "OpenMRS Facility")
@@ -638,7 +651,9 @@ def run_rmh_delivery_register_openmrs_worker(
         d_from, d_to = _safe_date_range(df[RMH_RAW["enroll_date"]]) if RMH_RAW["enroll_date"] in df else ("—", "—")
 
         ctx.log(f"Building Delivery Register for {len(df):,} deliveries...")
+        ctx.update_progress(75, 100, f"Building Delivery Register for {len(df):,} deliveries...", log_update=False)
         reg = build_rmh_register(df)
+        ctx.update_progress(84, 100, "Formatting Delivery Register worksheet...", log_update=False)
         ws = wb.create_sheet(title="Delivery Register")
         write_rmh_sheet(ws, reg, fac_label, str(reg_name), d_from, d_to)
 
@@ -646,10 +661,11 @@ def run_rmh_delivery_register_openmrs_worker(
         t["_facility"] = fac_label
         all_tallies.append(t)
 
+    ctx.update_progress(92, 100, "Writing Tally Summary and saving workbook...", log_update=False)
     ws_tally = wb.create_sheet(title="Tally Summary")
     write_rmh_tally_sheet(ws_tally, all_tallies)
 
-    target_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     out_name = (output_filename or "delivery_register_openmrs.xlsx").strip()
     if not out_name.lower().endswith(".xlsx"):
@@ -700,7 +716,7 @@ def run_rmh_aggregate_report_openmrs_worker(
     output_dir: Optional[str] = None,
 ) -> dict:
     ctx.log(f"Starting 01.2 RMH Monthly Report calculation from OpenMRS 3 ({period})...")
-    ctx.update_progress(10, 100, "Preparing OpenMRS maternal records...")
+    ctx.update_progress(5, 100, "Preparing OpenMRS maternal records...", log_update=False)
 
     if input_file:
         file_path = Path(input_file)
@@ -708,8 +724,10 @@ def run_rmh_aggregate_report_openmrs_worker(
             file_path = settings.uploads_dir / input_file
         if not file_path.is_file():
             raise FileNotFoundError(f"Input OpenMRS CSV not found: {input_file}")
+        ctx.update_progress(15, 100, f"Loading OpenMRS export CSV: {file_path.name}", log_update=False)
         ctx.log(f"Loading OpenMRS export CSV: {file_path.name}")
         df = pd.read_csv(file_path)
+        ctx.update_progress(55, 100, f"Loaded {len(df):,} raw records from CSV.", log_update=False)
     else:
         creds = resolve_openmrs_creds(openmrs_url, username, password)
         df = fetch_openmrs_df(
@@ -721,10 +739,13 @@ def run_rmh_aggregate_report_openmrs_worker(
             start_date=start,
             end_date=end,
             log_fn=ctx.log,
+            progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
     ctx.log(f"Loaded {len(df):,} maternal records from OpenMRS 3.")
+    ctx.update_progress(62, 100, "Mapping OpenMRS 3 maternal fields...", log_update=False)
     df = normalize_openmrs_maternal_df(df)
+    ctx.update_progress(68, 100, "Filtering deliveries for reporting period...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and RMH_RAW["facility"] in df.columns:
         fac_norm = facility_name.strip().lower()
@@ -734,13 +755,14 @@ def run_rmh_aggregate_report_openmrs_worker(
     ctx.log(f"Deliveries within reporting period: {len(df):,}")
 
     ctx.log("Computing MoH 01.2 indicators from OpenMRS data...")
-    ctx.update_progress(60, 100, "Computing indicators...")
+    ctx.update_progress(75, 100, "Computing MoH 01.2 indicators...")
     computed_values = compute_rmh_indicators(df)
     non_null_count = sum(1 for v in computed_values.values() if isinstance(v, (int, float)))
     not_avail_count = sum(1 for v in computed_values.values() if v == "Not available")
     ctx.log(f"Computed {non_null_count} indicators with valid values ({not_avail_count} marked Not available).")
+    ctx.update_progress(88, 100, "Writing RMH Report workbook and JSON...", log_update=False)
 
-    target_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     out_name = (output_filename or preview_filename or f"rmh_{period}_openmrs.xlsx").strip()
     if not out_name.lower().endswith(".xlsx"):
@@ -799,7 +821,7 @@ def run_nh_neonatal_register_openmrs_worker(
     sheet_per_facility: bool = False,
 ) -> dict:
     ctx.log("Starting NICU Register generation from OpenMRS 3...")
-    ctx.update_progress(10, 100, "Preparing OpenMRS neonatal records...")
+    ctx.update_progress(5, 100, "Preparing OpenMRS neonatal records...", log_update=False)
 
     if input_file:
         file_path = Path(input_file)
@@ -807,8 +829,10 @@ def run_nh_neonatal_register_openmrs_worker(
             file_path = settings.uploads_dir / input_file
         if not file_path.is_file():
             raise FileNotFoundError(f"Input OpenMRS CSV not found: {input_file}")
+        ctx.update_progress(15, 100, f"Loading OpenMRS export CSV: {file_path.name}", log_update=False)
         ctx.log(f"Loading OpenMRS export CSV: {file_path.name}")
         df = pd.read_csv(file_path)
+        ctx.update_progress(55, 100, f"Loaded {len(df):,} raw records from CSV.", log_update=False)
     else:
         creds = resolve_openmrs_creds(openmrs_url, username, password)
         df = fetch_openmrs_df(
@@ -821,11 +845,13 @@ def run_nh_neonatal_register_openmrs_worker(
             start_date=start,
             end_date=end,
             log_fn=ctx.log,
+            progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
     ctx.log(f"Raw OpenMRS neonatal records: {len(df):,}")
-    ctx.update_progress(40, 100, "Mapping OpenMRS 3 fields to MoH NICU Register...")
+    ctx.update_progress(60, 100, "Mapping OpenMRS 3 fields to MoH NICU Register...")
     df = normalize_openmrs_neonatal_df(df)
+    ctx.update_progress(68, 100, "Filtering admissions by date and facility...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and NH_RAW["facility"] in df.columns:
         fac_norm = facility_name.strip().lower()
@@ -839,9 +865,10 @@ def run_nh_neonatal_register_openmrs_worker(
     all_tallies = []
 
     if sheet_per_facility and NH_RAW["facility"] in df:
-        facilities = df[NH_RAW["facility"]].dropna().unique()
+        facilities = sorted(df[NH_RAW["facility"]].dropna().unique())
         ctx.log(f"Generating {len(facilities)} facility sheet(s)...")
-        for fac in sorted(facilities):
+        for idx, fac in enumerate(facilities, start=1):
+            ctx.set_step_progress(idx - 1, max(len(facilities), 1), 72, 92, f"Building NICU Register sheet ({idx}/{len(facilities)}): {fac}")
             grp = df[df[NH_RAW["facility"]] == fac]
             reg_name = _safe_mode(grp[NH_RAW["region"]]) if NH_RAW["region"] in grp else ""
             d_from, d_to = _safe_date_range(grp[NH_RAW["enroll_date"]]) if NH_RAW["enroll_date"] in grp else ("—", "—")
@@ -854,6 +881,7 @@ def run_nh_neonatal_register_openmrs_worker(
             t = compute_nh_tally(reg)
             t["_facility"] = sheet_name
             all_tallies.append(t)
+            ctx.set_step_progress(idx, max(len(facilities), 1), 72, 92, f"Built sheet {idx}/{len(facilities)}: {fac}")
     else:
         fac_list = df[NH_RAW["facility"]].dropna().unique() if NH_RAW["facility"] in df else []
         fac_label = fac_list[0] if len(fac_list) == 1 else (facility_name or "OpenMRS Facility")
@@ -861,7 +889,9 @@ def run_nh_neonatal_register_openmrs_worker(
         d_from, d_to = _safe_date_range(df[NH_RAW["enroll_date"]]) if NH_RAW["enroll_date"] in df else ("—", "—")
 
         ctx.log(f"Building NICU Register for {len(df):,} admissions...")
+        ctx.update_progress(75, 100, f"Building NICU Register for {len(df):,} admissions...", log_update=False)
         reg = build_nh_register(df)
+        ctx.update_progress(84, 100, "Formatting NICU Register worksheet...", log_update=False)
         ws = wb.create_sheet(title="NICU Register")
         write_nh_sheet(ws, reg, fac_label, str(reg_name), d_from, d_to)
 
@@ -869,10 +899,11 @@ def run_nh_neonatal_register_openmrs_worker(
         t["_facility"] = fac_label
         all_tallies.append(t)
 
+    ctx.update_progress(92, 100, "Writing Tally Summary and saving workbook...", log_update=False)
     ws_tally = wb.create_sheet(title="Tally Summary")
     write_nh_tally_sheet(ws_tally, all_tallies)
 
-    target_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     out_name = (output_filename or "nicu_register_openmrs.xlsx").strip()
     if not out_name.lower().endswith(".xlsx"):
@@ -923,7 +954,7 @@ def run_nh_aggregate_report_openmrs_worker(
     output_dir: Optional[str] = None,
 ) -> dict:
     ctx.log(f"Starting 04.2 NCH Monthly Report calculation from OpenMRS 3 ({period})...")
-    ctx.update_progress(10, 100, "Preparing OpenMRS neonatal records...")
+    ctx.update_progress(5, 100, "Preparing OpenMRS neonatal records...", log_update=False)
 
     if input_file:
         file_path = Path(input_file)
@@ -931,8 +962,10 @@ def run_nh_aggregate_report_openmrs_worker(
             file_path = settings.uploads_dir / input_file
         if not file_path.is_file():
             raise FileNotFoundError(f"Input OpenMRS CSV not found: {input_file}")
+        ctx.update_progress(15, 100, f"Loading OpenMRS export CSV: {file_path.name}", log_update=False)
         ctx.log(f"Loading OpenMRS export CSV: {file_path.name}")
         df = pd.read_csv(file_path)
+        ctx.update_progress(55, 100, f"Loaded {len(df):,} raw records from CSV.", log_update=False)
     else:
         creds = resolve_openmrs_creds(openmrs_url, username, password)
         df = fetch_openmrs_df(
@@ -944,10 +977,13 @@ def run_nh_aggregate_report_openmrs_worker(
             start_date=start,
             end_date=end,
             log_fn=ctx.log,
+            progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
     ctx.log(f"Loaded {len(df):,} neonatal records from OpenMRS 3.")
+    ctx.update_progress(62, 100, "Mapping OpenMRS 3 neonatal fields...", log_update=False)
     df = normalize_openmrs_neonatal_df(df)
+    ctx.update_progress(68, 100, "Filtering admissions for reporting period...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and NH_RAW["facility"] in df.columns:
         fac_norm = facility_name.strip().lower()
@@ -957,13 +993,14 @@ def run_nh_aggregate_report_openmrs_worker(
     ctx.log(f"Admissions within reporting period: {len(df):,}")
 
     ctx.log("Computing MoH 04.2 indicators from OpenMRS data...")
-    ctx.update_progress(60, 100, "Computing indicators...")
+    ctx.update_progress(75, 100, "Computing MoH 04.2 indicators...")
     computed_values = compute_nh_indicators(df)
     non_null_count = sum(1 for v in computed_values.values() if isinstance(v, (int, float)))
     not_avail_count = sum(1 for v in computed_values.values() if v == "Not available")
     ctx.log(f"Computed {non_null_count} indicators with valid values ({not_avail_count} marked Not available).")
+    ctx.update_progress(88, 100, "Writing NCH Report workbook and JSON...", log_update=False)
 
-    target_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     out_name = (output_filename or preview_filename or f"nh_{period}_openmrs.xlsx").strip()
     if not out_name.lower().endswith(".xlsx"):

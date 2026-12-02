@@ -58,9 +58,9 @@ except ImportError:
     )
 
 try:
-    from utils import blank_to_empty, normalize_date, normalize_label, read_xlsx_rows, row_to_dict
+    from utils import blank_to_empty, normalize_date, normalize_label, read_xlsx_rows, row_to_dict, strip_bahmni_suffixes
 except ImportError:
-    from backend.modules.interop.utils import blank_to_empty, normalize_date, normalize_label, read_xlsx_rows, row_to_dict
+    from backend.modules.interop.utils import blank_to_empty, normalize_date, normalize_label, read_xlsx_rows, row_to_dict, strip_bahmni_suffixes
 
 
 METADATA_PATH = RESOURCES_DIR / "metadata.json"
@@ -171,7 +171,7 @@ def build_program_configs() -> Dict[str, ProgramConfig]:
 
 
 def extract_row_value(row: Dict[str, str], header: str) -> str:
-    return blank_to_empty(row.get(header, ""))
+    return str(row.get(header, "") or "").strip()
 
 
 def parse_option_codes(
@@ -198,8 +198,18 @@ def parse_option_codes(
         canonical_label = label or code
         if code:
             code_map[code.casefold()] = canonical_code
-        label_map[normalize_label(canonical_code)] = canonical_code
-        label_map[normalize_label(canonical_label)] = canonical_code
+        sym_label = canonical_label.replace("\u2212", "-").replace("\u2013", "-").casefold()
+        if sym_label:
+            code_map.setdefault(sym_label, canonical_code)
+        stripped_label = strip_bahmni_suffixes(canonical_label).casefold()
+        if stripped_label:
+            code_map.setdefault(stripped_label, canonical_code)
+        norm_code = normalize_label(canonical_code)
+        norm_label = normalize_label(canonical_label)
+        if norm_code:
+            label_map.setdefault(norm_code, canonical_code)
+        if norm_label:
+            label_map.setdefault(norm_label, canonical_code)
         token_map.append((option_tokens(canonical_label), canonical_code))
 
     return code_map, label_map, token_map
@@ -218,7 +228,7 @@ def split_option_parts(value: str, multi_value: bool) -> List[str]:
         return []
     if not multi_value:
         return [text]
-    parts = re.split(r"\s*\|\s*|;", text)
+    parts = re.split(r"\s*[|;,]\s*", text)
     return [part.strip() for part in parts if part.strip()]
 
 
@@ -230,12 +240,19 @@ def resolve_option_code(
 ) -> str:
     from difflib import SequenceMatcher
 
-    exact_code = code_map.get(part.casefold())
+    sym_cf = part.strip().replace("\u2212", "-").replace("\u2013", "-").casefold()
+    exact_code = code_map.get(sym_cf) or code_map.get(part.casefold())
     if exact_code:
         return exact_code
 
+    stripped_cf = strip_bahmni_suffixes(part).casefold()
+    if stripped_cf:
+        stripped_code = code_map.get(stripped_cf)
+        if stripped_code:
+            return stripped_code
+
     normalized = normalize_label(part)
-    mapped = label_map.get(normalized)
+    mapped = label_map.get(normalized) if normalized else None
     if mapped:
         return mapped
 
@@ -244,6 +261,11 @@ def resolve_option_code(
         return code_map["1"]
     if boolean_value == "false" and "0" in code_map:
         return code_map["0"]
+
+    if normalized in {"m", "male", "boy"} and "male" in label_map:
+        return label_map["male"]
+    if normalized in {"f", "female", "girl"} and "female" in label_map:
+        return label_map["female"]
 
     part_token_set = set(option_tokens(part))
     best_code = ""
@@ -303,7 +325,25 @@ def normalize_import_option_value(
 
     if not deduped:
         return ""
-    return ";".join(deduped) if multi_value else deduped[-1]
+    return ",".join(deduped) if multi_value else deduped[-1]
+
+
+def _option_value_present(value: str, options_text: str) -> bool:
+    if not options_text:
+        return False
+    code_map, label_map, _ = parse_option_codes(options_text)
+    val_clean = str(value or "").strip()
+    if not val_clean:
+        return False
+    sym_cf = val_clean.replace("\u2212", "-").replace("\u2013", "-").casefold()
+    stripped_cf = strip_bahmni_suffixes(val_clean).casefold()
+    normalized = normalize_label(val_clean)
+    return (
+        val_clean.casefold() in code_map
+        or sym_cf in code_map
+        or (bool(stripped_cf) and stripped_cf in code_map)
+        or (bool(normalized) and normalized in label_map)
+    )
 
 
 def normalize_import_value(
@@ -313,8 +353,10 @@ def normalize_import_value(
     target_header: str = "",
     discarded_parts: Optional[List[str]] = None,
 ) -> str:
-    text = blank_to_empty(value)
+    text = str(value or "").strip()
     if not text:
+        return ""
+    if text.casefold() in BLANK_MARKERS and not _option_value_present(text, options_text):
         return ""
     if should_suppress_value(text, target_header):
         return ""
@@ -346,6 +388,12 @@ def normalize_import_value(
             discarded_parts=discarded_parts,
         )
 
+    if data_type in {"BOOLEAN", "TRUE_ONLY"}:
+        bool_val = normalize_boolean_token(text)
+        if data_type == "TRUE_ONLY":
+            return "true" if bool_val == "true" else ""
+        return bool_val or ""
+
     if data_type == "DATE":
         normalized = normalize_date(text)
         return normalized if re.fullmatch(r"\d{4}-\d{2}-\d{2}", normalized) else ""
@@ -357,7 +405,20 @@ def normalize_import_value(
         return normalize_datetime_value(text)
 
     if data_type in {"INTEGER", "INTEGER_ZERO_OR_POSITIVE", "INTEGER_POSITIVE", "INTEGER_NEGATIVE"}:
-        return normalize_numeric_value(text, integer_only=True)
+        int_str = normalize_numeric_value(text, integer_only=True)
+        if not int_str:
+            return ""
+        try:
+            int_val = int(int_str)
+        except ValueError:
+            return ""
+        if data_type == "INTEGER_POSITIVE" and int_val <= 0:
+            return ""
+        if data_type == "INTEGER_ZERO_OR_POSITIVE" and int_val < 0:
+            return ""
+        if data_type == "INTEGER_NEGATIVE" and int_val >= 0:
+            return ""
+        return int_str
 
     if data_type in {"NUMBER", "PERCENTAGE", "UNIT_INTERVAL"}:
         return normalize_numeric_value(text, integer_only=False)
@@ -377,6 +438,8 @@ def infer_stage_date(stage_fields: Sequence[StageField], row: Dict[str, str], fa
         if not value:
             continue
         date_value = normalize_date(value)
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) or date_value > today_date():
+            continue
         field_name = field.data_element_name.casefold()
         if any(hint in field_name for hint in EVENT_DATE_HINTS):
             preferred.append(date_value)
@@ -387,6 +450,9 @@ def infer_stage_date(stage_fields: Sequence[StageField], row: Dict[str, str], fa
         return preferred[-1]
     if generic:
         return generic[-1]
+    visit_date = normalize_date(extract_row_value(row, "visit_date"))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", visit_date) and visit_date <= today_date():
+        return visit_date
     return fallback
 
 
@@ -420,8 +486,20 @@ def build_attribute_payload(
         if "mrn" in norm_attr or "mrn" in normalize_label(header):
             raw_value = clean_mrn_identifier(raw_value or extract_row_value(row, "patient_id"))
         elif not raw_value:
-            if norm_attr in ("neonate mrn", "mrn", "patient id"):
+            if norm_attr in ("neonate first name", "mothers first name", "first name"):
+                raw_value = extract_row_value(row, "first_name")
+            elif norm_attr in ("neonate last name", "mothers father name", "mothers grandfather name", "family name"):
+                raw_value = extract_row_value(row, "family_name")
+            elif norm_attr in ("neonate mrn", "mrn", "patient id"):
                 raw_value = clean_mrn_identifier(extract_row_value(row, "patient_id"))
+            elif norm_attr in ("neonate sex", "sex", "gender"):
+                raw_value = extract_row_value(row, "gender")
+            elif norm_attr in ("age", "maternal age"):
+                raw_value = extract_row_value(row, "age")
+            elif norm_attr in ("mothers phone number", "primary contact"):
+                raw_value = extract_row_value(row, "primary_contact")
+            elif norm_attr in ("mothers adress", "mothers address", "address"):
+                raw_value = extract_row_value(row, "address1")
         discarded_parts: List[str] = []
         value = normalize_import_value(
             raw_value,
@@ -520,11 +598,12 @@ def build_stage_payloads(
         if not data_values:
             continue
 
+        stage_date = infer_stage_date(stage_fields, row, default_date)
         payloads.append(
             {
                 "stage_name": stage_name,
                 "programStage": stage_fields[0].stage_id,
-                "eventDate": default_date,
+                "eventDate": stage_date or default_date,
                 "dataValues": data_values,
                 "data_value_fields": data_value_fields,
             }

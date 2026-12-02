@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -24,6 +25,7 @@ from backend.core.config import settings
 from backend.core.database import get_server_connection
 from backend.core.connections import normalize_container_url
 from backend.core.jobs.engine import JobContext
+from backend.core.storage import resolve_output_dir
 
 from backend.modules.concepts.bahmni_converter import run_bahmni_conversion
 from backend.modules.concepts.openmrs_importer import (
@@ -97,6 +99,33 @@ def zip_directory(source_dir: Path, zip_file_path: Path):
 
 
 # ==============================================================================
+def _make_log_progress_fn(
+    ctx: JobContext,
+    start_pct: int,
+    end_pct: int,
+    step_scale: float = 8.0,
+):
+    """Wrap ctx.log so progress advances smoothly as log milestones arrive without altering tool logic."""
+    state = {"count": 0, "pct": start_pct}
+
+    def _log(msg: str) -> None:
+        ctx.log(msg)
+        state["count"] += 1
+        ratio = state["count"] / (state["count"] + step_scale)
+        pct = start_pct + int(round(ratio * max(end_pct - start_pct, 1)))
+        if pct > state["pct"] or state["count"] <= 3:
+            state["pct"] = max(state["pct"], min(pct, end_pct))
+            first_line = str(msg).strip().splitlines()[0][:140] if msg else ""
+            ctx.update_progress(
+                progress=state["pct"],
+                total=100,
+                message=first_line or ctx.message,
+                log_update=False,
+            )
+
+    return _log
+
+
 # Worker: Bahmni Concept Conversion
 # ==============================================================================
 def run_bahmni_convert_worker(
@@ -106,10 +135,11 @@ def run_bahmni_convert_worker(
     output_dir: Optional[str] = None,
 ):
     ctx.log(f"Starting Bahmni (CSV) to OpenMRS 3 (JSON) Conversion...")
+    ctx.update_progress(10, 100, "Reading Bahmni CSV files...", log_update=False)
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -117,12 +147,9 @@ def run_bahmni_convert_worker(
             concepts_csv=concepts_csv,
             sets_csv=sets_csv,
             out_dir=target_out_dir,
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 15, 85, step_scale=6.0),
         )
-        ctx.update_progress(
-            progress=100,
-            message=f"Converted {res['concepts_count']} concepts and {res['concept_sets_count']} sets.",
-        )
+        ctx.update_progress(90, 100, "Packaging converted concept JSON files...", log_update=False)
         zip_path = settings.exports_dir / f"bahmni_concepts_{ctx.job_id}.zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             if res.get("concepts_file") and Path(res["concepts_file"]).is_file():
@@ -139,6 +166,10 @@ def run_bahmni_convert_worker(
         ctx.artifacts["concepts_file"] = res.get("concepts_file")
         ctx.artifacts["concept_sets_file"] = res.get("concept_sets_file")
         ctx.log(f"Conversion complete. JSON files written to {target_out_dir}")
+        ctx.update_progress(
+            progress=100,
+            message=f"Converted {res['concepts_count']} concepts and {res['concept_sets_count']} sets.",
+        )
     except Exception as e:
         ctx.add_error(f"Bahmni conversion failed: {str(e)}")
         ctx.status = "failed"
@@ -168,13 +199,13 @@ def run_concept_import_worker(
         with open(sets_file, encoding="utf-8") as f:
             concept_sets = json.load(f)
 
-    target_out_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_out_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
     report_path = target_out_dir / f"import_report_{ctx.job_id}.csv"
 
     def progress_callback(cur, tot, msg):
-        pct = int((cur / max(1, tot)) * 100)
-        ctx.update_progress(progress=pct, total=tot, message=msg)
+        pct = min(98, int((cur / max(1, tot)) * 98))
+        ctx.update_progress(progress=pct, total=tot, message=msg, log_update=False)
 
     try:
         res = run_concept_import(
@@ -293,17 +324,27 @@ def run_export_set_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        ctx.update_progress(10, 100, f"Exporting concept set '{root_display}'...", log_update=False)
+        last_pct = {"v": 10}
+
+        def _set_progress(cur, tot, msg):
+            pct = 10 + int(round((cur / max(1, tot)) * 80))
+            last_pct["v"] = max(last_pct["v"], min(90, pct))
+            ctx.update_progress(progress=last_pct["v"], total=tot, message=msg, log_update=False)
+
         res = export_concept_set(
             client=client,
             root_uuid=resolved_uuid,
             out_dir=target_out_dir,
             log_fn=lambda msg: ctx.log(msg),
+            progress_fn=_set_progress,
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
+        ctx.update_progress(92, 100, "Packaging concept set ZIP archive...", log_update=False)
 
         # Name exported zip file directly after the concept set name
         import re
@@ -359,7 +400,7 @@ def run_dhis2_metadata_convert_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     if dry_run:
@@ -398,13 +439,15 @@ def run_dhis2_metadata_convert_worker(
         return
 
     try:
+        ctx.update_progress(10, 100, "Converting DHIS2 metadata to concept folders...", log_update=False)
         res = run_metadata_conversion(
             excel_paths=excel_paths,
             json_path=json_path,
             selected_program_ids=selected_program_ids,
             out_dir=target_out_dir,
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 15, 88, step_scale=8.0),
         )
+        ctx.update_progress(92, 100, "Packaging converted concept folders into ZIP...", log_update=False)
 
         import re
         zip_filename = f"dhis2_concept_folders_{ctx.job_id}.zip"
@@ -462,13 +505,13 @@ def run_bulk_folder_import_worker(
 ):
     ctx.log(f"Starting Bulk Folder Import from {program_dir} (dry_run={dry_run})...")
     client = get_openmrs_client(base_url, username, password)
-    target_out_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_out_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
     report_path = target_out_dir / f"bulk_import_report_{ctx.job_id}.csv"
 
     def progress_callback(cur, tot, msg):
-        pct = int((cur / max(1, tot)) * 100)
-        ctx.update_progress(progress=pct, total=tot, message=msg)
+        pct = min(98, int((cur / max(1, tot)) * 98))
+        ctx.update_progress(progress=pct, total=tot, message=msg, log_update=False)
 
     try:
         res = run_bulk_folder_import(
@@ -543,8 +586,9 @@ def run_generate_schemas_worker(
                         excel_rows_by_stage.setdefault(current_stage, []).append(row)
 
             results = []
-            for stage in stages:
+            for idx, stage in enumerate(stages, start=1):
                 s_name = stage["name"]
+                ctx.set_step_progress(idx - 1, max(len(stages), 1), 20, 95, f"[DRY RUN] Simulating stage {idx}/{len(stages)}: {s_name}")
                 ctx.log(f"[DRY RUN] Simulating stage: {s_name}")
                 res = generate_form_for_stage(
                     stage_name=s_name,
@@ -564,6 +608,7 @@ def run_generate_schemas_worker(
                     "unresolved_count": u_count,
                     "form_uuid": res["form_uuid"],
                 })
+                ctx.set_step_progress(idx, max(len(stages), 1), 20, 95, f"[DRY RUN] Simulated {idx}/{len(stages)}: {s_name}")
 
             ctx.log(f"[DRY RUN] Simulation complete for {len(results)} form(s):")
             for r in results:
@@ -589,10 +634,11 @@ def run_generate_schemas_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        ctx.update_progress(10, 100, f"Generating O3 form schemas for '{program_name}'...", log_update=False)
         results = generate_forms_for_program(
             program_name=program_name,
             metadata_path=Path(metadata_path),
@@ -602,8 +648,9 @@ def run_generate_schemas_worker(
             data_dictionary_path=Path(data_dictionary_path)
             if data_dictionary_path
             else None,
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 15, 88, step_scale=8.0),
         )
+        ctx.update_progress(92, 100, "Packaging generated form schemas into ZIP...", log_update=False)
         prog_safe = safe_program_name(program_name)
         stage_dir = target_out_dir / prog_safe
 
@@ -656,11 +703,16 @@ def run_export_all_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
+    ctx.update_progress(5, 100, "Connecting to OpenMRS 3.x concept API...", log_update=False)
+    last_pct = {"v": 5}
+
     def progress_callback(cur, tot, msg):
-        ctx.update_progress(total=tot, message=msg)
+        pct = 8 + int(round((cur / max(1, tot)) * 87))
+        last_pct["v"] = max(last_pct["v"], min(95, pct))
+        ctx.update_progress(progress=last_pct["v"], total=tot, message=msg, log_update=False)
 
     try:
         res = export_all_concepts(
@@ -703,10 +755,11 @@ def run_generate_enhanced_schemas_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        ctx.update_progress(10, 100, f"Generating enhanced schemas for '{program_name}'...", log_update=False)
         res = run_enhanced_form_generation(
             metadata_path=metadata_path,
             concepts_path=concepts_path,
@@ -714,8 +767,9 @@ def run_generate_enhanced_schemas_worker(
             program_name=program_name,
             encounter_type=encounter_type,
             data_dictionary_path=data_dictionary_path,
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 15, 88, step_scale=8.0),
         )
+        ctx.update_progress(92, 100, "Packaging enhanced form schemas into ZIP...", log_update=False)
         stage_dir = Path(res["output_dir"])
         zip_path = settings.exports_dir / f"enhanced_schemas_{ctx.job_id}.zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
@@ -752,16 +806,18 @@ def run_merge_schemas_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        ctx.update_progress(10, 100, "Merging form schemas...", log_update=False)
         res = run_merge_forms(
             base_dir=base_dir,
             fix_dir=fix_dir,
             out_dir=target_out_dir,
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 15, 88, step_scale=8.0),
         )
+        ctx.update_progress(92, 100, "Packaging merged form schemas into ZIP...", log_update=False)
         zip_path = settings.exports_dir / f"merged_schemas_{ctx.job_id}.zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             for root, _, files in os.walk(target_out_dir):
@@ -800,17 +856,20 @@ def run_export_form_concepts_worker(
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
-    target_out_dir = Path(output_dir) if output_dir else job_export_dir
+    target_out_dir = resolve_output_dir(output_dir, job_export_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        ctx.update_progress(5, 100, "Scanning form schemas and connecting to OpenMRS...", log_update=False)
         res = export_form_concepts(
             client=client,
             forms_dir=forms_dir,
             out_dir=target_out_dir,
             log_fn=lambda msg: ctx.log(msg),
+            progress_fn=lambda cur, tot, msg: ctx.set_step_progress(cur, max(tot, 1), 10, 90, msg),
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
+        ctx.update_progress(92, 100, "Packaging exported form concepts into ZIP...", log_update=False)
         zip_path = settings.exports_dir / f"form_concepts_{ctx.job_id}.zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             for fr in res.get("results", []):
@@ -857,11 +916,13 @@ def run_import_form_schemas_worker(
     client = get_openmrs_client(base_url, username, password)
 
     try:
+        ctx.update_progress(5, 100, "Preparing form schemas for import...", log_update=False)
         res = import_form_schemas(
             client=client,
             forms_dir=forms_dir,
             dry_run=dry_run,
             log_fn=lambda msg: ctx.log(msg),
+            progress_fn=lambda cur, tot, msg: ctx.set_step_progress(cur, max(tot, 1), 10, 95, msg),
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
         ctx.artifacts.update(res)
@@ -891,13 +952,13 @@ def run_concept_drug_import_worker(
     ctx.log(f"Starting OpenMRS Drug Formulation Importer (format={file_format}, dry_run={dry_run})...")
     client = get_openmrs_client(base_url, username, password)
 
-    target_out_dir = Path(output_dir) if output_dir else settings.exports_dir
+    target_out_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_out_dir.mkdir(parents=True, exist_ok=True)
     report_path = target_out_dir / f"drug_import_report_{ctx.job_id}.csv"
 
     def progress_callback(cur, tot, msg):
-        pct = int((cur / max(1, tot)) * 100)
-        ctx.update_progress(progress=pct, total=tot, message=msg)
+        pct = min(98, int((cur / max(1, tot)) * 98))
+        ctx.update_progress(progress=pct, total=tot, message=msg, log_update=False)
 
     try:
         res = run_concept_drug_import(
@@ -973,15 +1034,41 @@ def run_legacy21_export_worker(
 
     fn = filename or "concepts.csv"
     try:
+        ctx.update_progress(5, 100, "Connecting to OpenMRS 2.1 API...", log_update=False)
+        exp_state = {"concept_batches": 0, "form_batches": 0, "pct": 5}
+
+        def _legacy_export_log(msg: str) -> None:
+            ctx.log(msg)
+            text = str(msg or "")
+            if "Fetching concepts batch:" in text:
+                exp_state["concept_batches"] += 1
+                b = exp_state["concept_batches"]
+                pct = 10 + int(round((b / (b + 12.0)) * 68))
+                exp_state["pct"] = max(exp_state["pct"], min(78, pct))
+                ctx.update_progress(exp_state["pct"], 100, text, log_update=False)
+            elif "Total concepts fetched:" in text:
+                exp_state["pct"] = max(exp_state["pct"], 80)
+                ctx.update_progress(exp_state["pct"], 100, text, log_update=False)
+            elif "Fetching forms batch:" in text:
+                exp_state["form_batches"] += 1
+                b = exp_state["form_batches"]
+                pct = 82 + int(round((b / (b + 4.0)) * 11))
+                exp_state["pct"] = max(exp_state["pct"], min(93, pct))
+                ctx.update_progress(exp_state["pct"], 100, text, log_update=False)
+            elif "Total forms fetched:" in text:
+                exp_state["pct"] = max(exp_state["pct"], 95)
+                ctx.update_progress(exp_state["pct"], 100, text, log_update=False)
+
         res = export_legacy21_concepts(
             base_url=base_url,
             username=username,
             password=password,
             out_dir=dest_dir,
             filename=fn,
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_legacy_export_log,
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
+        ctx.update_progress(97, 100, "Finalizing exported CSV...", log_update=False)
         if user_out_path:
             import shutil
             shutil.copy2(res["output_file"], user_out_path / res["filename"])
@@ -1025,13 +1112,15 @@ def run_legacy21_convert_worker(
             pass
 
     try:
+        ctx.update_progress(10, 100, "Converting DHIS2 mapping to OpenMRS 2.1 CSVs...", log_update=False)
         res = convert_dhis2_to_legacy21(
             input_file=input_file,
             output_root=dest_dir,
             parent_folder_name=parent_folder or "MID",
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 15, 88, step_scale=8.0),
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
+        ctx.update_progress(92, 100, "Packaging OpenMRS 2.1 CSV folders into ZIP...", log_update=False)
 
         parent_name = res.get("parent_folder", parent_folder or "MID")
 
@@ -1208,12 +1297,55 @@ def run_legacy21_bulk_import_worker(
         argv.extend(["--password", password])
     argv.append("--insecure")
 
-    # Attach live hooks
-    bci.SAY_HOOK = lambda msg: ctx.log(msg)
+    # Attach live hooks with real progress tracking across phases and concept creation
+    bci_state = {"pct": 10}
+    _created_re = re.compile(r"created\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+
+    def _bci_say_hook(msg: str) -> None:
+        ctx.log(msg)
+        text = str(msg or "").strip()
+        if not text:
+            return
+        m = _created_re.search(text)
+        if m:
+            done_c, total_c = int(m.group(1)), int(m.group(2))
+            pct = 35 + int(round((done_c / max(total_c, 1)) * 43))
+            bci_state["pct"] = max(bci_state["pct"], min(78, pct))
+            ctx.update_progress(
+                progress=bci_state["pct"],
+                total=total_c,
+                success_count=done_c,
+                message=f"Creating concepts on server ({done_c}/{total_c})...",
+                log_update=False,
+            )
+            return
+        if text.startswith("Reading export "):
+            bci_state["pct"] = max(bci_state["pct"], 12)
+            ctx.update_progress(bci_state["pct"], 100, "Reading server concept export snapshot...", log_update=False)
+        elif text.startswith("Scanning "):
+            bci_state["pct"] = max(bci_state["pct"], 18)
+            ctx.update_progress(bci_state["pct"], 100, "Scanning concept CSV folder...", log_update=False)
+        elif text.startswith("Pre-flight check"):
+            bci_state["pct"] = max(bci_state["pct"], 24)
+            ctx.update_progress(bci_state["pct"], 100, "Running Bahmni pre-flight server check...", log_update=False)
+        elif text.startswith("Planning "):
+            bci_state["pct"] = max(bci_state["pct"], 30)
+            ctx.update_progress(bci_state["pct"], 100, "Building concept dependency and conflict plan...", log_update=False)
+        elif text.startswith("Creating ") and "concept(s) through the API" in text:
+            bci_state["pct"] = max(bci_state["pct"], 35)
+            ctx.update_progress(bci_state["pct"], 100, text, log_update=False)
+        elif text.startswith("Updating '"):
+            bci_state["pct"] = max(bci_state["pct"], 80)
+            ctx.update_progress(bci_state["pct"], 100, text, log_update=False)
+        elif text.startswith("Wrote "):
+            bci_state["pct"] = max(bci_state["pct"], 82)
+            ctx.update_progress(bci_state["pct"], 100, text, log_update=False)
+
+    bci.SAY_HOOK = _bci_say_hook
     bci.CANCEL_HOOK = lambda: ctx.is_canceled()
 
     try:
-        ctx.update_progress(progress=10, message="Executing legacy importer logic...")
+        ctx.update_progress(progress=10, message="Starting Legacy 2.1 Bulk Concept Importer...")
         exit_code = bci.main(argv)
 
         config_dir = job_dest_dir / "config"
@@ -1510,9 +1642,10 @@ def run_legacy21_dd_diff_convert_worker(
             existing_concepts_path=resolved_existing,
             output_root=job_export_dir,
             parent_folder_name=parent_folder or "NCF_Added",
-            log_fn=lambda msg: ctx.log(msg),
+            log_fn=_make_log_progress_fn(ctx, 18, 88, step_scale=8.0),
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
+        ctx.update_progress(progress=92, message="Packaging converted DD Differences ZIP...", log_update=False)
 
         parent_name = res.get("parent_folder", parent_folder or "NCF_Added")
         generated_dir = job_export_dir / parent_name
@@ -1715,6 +1848,7 @@ def run_legacy21_config_merge_worker(
                 if conn:
                     raw_url = (conn.get("base_url") or "").strip()
             resolved_base_url = normalize_container_url(raw_url or "https://172.16.75.128/openmrs")
+            ctx.update_progress(progress=30, message=f"Fetching existing configs over HTTP(S) from {resolved_base_url}...", log_update=False)
             ctx.log(f"Fetching existing hospital configs over HTTP(S) from: {resolved_base_url}")
 
         ctx.update_progress(progress=55, message="Merging hospital and IMNID clinical configs...")

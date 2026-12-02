@@ -218,6 +218,7 @@ def apply_maternal_diagnosis_transform(
 def transform_rows(
     input_path: Path,
     output_path: Path,
+    progress_callback=None,
 ) -> tuple[int, Dict[str, int], Dict[str, List[str]]]:
     from o3app.config import normalize_program_value
 
@@ -280,7 +281,12 @@ def transform_rows(
                 tuple(ordered_target_headers) + tuple(NEONATAL_INVESTIGATION_HEADERS)
             )
 
-        for row in chain([first_row], reader):
+        all_input_rows = [first_row] + list(reader)
+        total_input_rows = len(all_input_rows)
+        if progress_callback:
+            progress_callback(0, total_input_rows, f"Transforming {total_input_rows} O3 row(s)...")
+
+        for row_idx, row in enumerate(all_input_rows, start=1):
             program_value = normalize_program_value(row.get("program", ""))
             gender = row.get("gender", "")
             age = row.get("age")
@@ -343,6 +349,8 @@ def transform_rows(
 
             rows_to_write.append(transformed_row)
             counts[program_value] += 1
+            if progress_callback:
+                progress_callback(row_idx, total_input_rows, f"Transformed {row_idx}/{total_input_rows} O3 row(s)...")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", newline="", encoding="utf-8") as handle:

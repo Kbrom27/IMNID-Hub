@@ -1,4 +1,6 @@
 import os
+import re
+import math
 import json
 import logging
 from datetime import datetime
@@ -107,12 +109,33 @@ def run_metadata_import_worker(
         raise ValueError(f"Metadata file does not exist: {json_file_path}")
 
     ctx.log(f"Starting Metadata Import for {json_file_path} (Mode: {import_mode}, Strategy: {import_strategy})")
-    ctx.update_progress(10, 100, "Reading metadata package...")
+    ctx.update_progress(10, 100, "Reading metadata package...", log_update=False)
 
-    importer = DHIS2MetadataImporter(log_callback=lambda msg: ctx.log(msg))
+    meta_state = {"pct": 10, "lines": 0}
+
+    def _meta_log(msg: str) -> None:
+        ctx.log(msg)
+        text = str(msg or "")
+        meta_state["lines"] += 1
+        low = text.lower()
+        if "metadata analysis" in low:
+            meta_state["pct"] = max(meta_state["pct"], 25)
+            ctx.update_progress(meta_state["pct"], 100, "Analyzing metadata objects...", log_update=False)
+        elif "sending" in low or "uploading" in low or "posting" in low or "import request" in low:
+            meta_state["pct"] = max(meta_state["pct"], 45)
+            ctx.update_progress(meta_state["pct"], 100, f"Uploading metadata to DHIS2 ({import_mode})...", log_update=False)
+        elif "status" in low or "polling" in low or "task" in low or "response" in low:
+            next_pct = min(90, max(meta_state["pct"] + 4, 65))
+            meta_state["pct"] = next_pct
+            ctx.update_progress(meta_state["pct"], 100, text.strip()[:140] or "Processing DHIS2 metadata response...", log_update=False)
+        elif "summary" in low or "imported" in low or "updated" in low:
+            meta_state["pct"] = max(meta_state["pct"], 92)
+            ctx.update_progress(meta_state["pct"], 100, "Finalizing metadata import summary...", log_update=False)
+
+    importer = DHIS2MetadataImporter(log_callback=_meta_log)
 
     try:
-        ctx.update_progress(30, 100, f"Sending metadata to DHIS2 ({import_mode})...")
+        ctx.update_progress(20, 100, f"Preparing metadata package for DHIS2 ({import_mode})...", log_update=False)
         importer._run_import(
             dhis2_base_url=dhis2_base_url,
             api_version=api_version,
@@ -169,16 +192,58 @@ def run_dhis2_sync_worker(
     ctx.log(f"Starting DHIS2 Direct Sync (Dry Run: {dry_run}) from {source_url} to {target_url}")
     ctx.log(f"  • Programs: {selected_progs}")
     ctx.log(f"  • Facility Scope: {org_mode} (UID: {selected_org_uid or 'All'})")
-    ctx.update_progress(5, 100, "Initializing sync...")
+    ctx.update_progress(5, 100, "Initializing sync...", log_update=False)
+
+    sync_state = {
+        "pct": 5,
+        "prog_idx": 0,
+        "prog_total": max(len(selected_progs), 1),
+        "fetch_pages": 0,
+    }
+    _batch_re = re.compile(r"Batch\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+
+    def _set_sync_pct(pct: int, msg: str) -> None:
+        sync_state["pct"] = max(sync_state["pct"], min(98, pct))
+        ctx.update_progress(progress=sync_state["pct"], total=100, message=msg, log_update=False)
 
     def log_fn(msg, tag=None):
         ctx.log(f"[{tag}] {msg}" if tag else msg)
+        text = str(msg or "")
+        low = text.lower()
+        if "page" in low and ("fetch" in low or "loaded" in low or "teis" in low) and sync_state["pct"] < 40:
+            sync_state["fetch_pages"] += 1
+            p = sync_state["fetch_pages"]
+            pct = 15 + int(round((p / (p + 6.0)) * 25))
+            _set_sync_pct(min(40, pct), text.strip()[:140])
 
     def status_fn(msg):
-        ctx.update_progress(message=msg)
-
-    def progress_fn(current, total):
-        ctx.update_progress(progress=current, total=total)
+        text = str(msg or "").strip()
+        if not text:
+            return
+        low = text.lower()
+        m = _batch_re.search(text)
+        if m:
+            cur_b, tot_b = int(m.group(1)), max(int(m.group(2)), 1)
+            if low.startswith("patient records"):
+                pct = 42 + int(round((cur_b / tot_b) * 26))
+                _set_sync_pct(min(68, pct), text)
+                return
+            if low.startswith("clinical visits"):
+                pct = 70 + int(round((cur_b / tot_b) * 18))
+                _set_sync_pct(min(88, pct), text)
+                return
+            if low.startswith("relationships"):
+                pct = 90 + int(round((cur_b / tot_b) * 6))
+                _set_sync_pct(min(96, pct), text)
+                return
+        if "connecting" in low or "metadata" in low:
+            _set_sync_pct(10, text)
+        elif low.startswith("fetching records for"):
+            sync_state["prog_idx"] += 1
+            pct = 14 + int(round((sync_state["prog_idx"] / (sync_state["prog_total"] + 1)) * 24))
+            _set_sync_pct(min(38, pct), text)
+        else:
+            ctx.update_progress(message=text, log_update=False)
 
     def is_cancelled():
         return ctx.is_canceled()
@@ -236,20 +301,39 @@ def run_data_export_worker(
         raise ValueError("DHIS2 URL, username, and password are required.")
 
     ctx.log(f"Starting Data Export for program '{program_name}' ({program_id})")
+    ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
+    exp_state = {"pct": 5, "pages": 0}
+
+    def _set_exp_pct(pct: int, msg: str) -> None:
+        exp_state["pct"] = max(exp_state["pct"], min(96, pct))
+        ctx.update_progress(progress=exp_state["pct"], total=100, message=msg, log_update=False)
+
     def on_progress(completed, total, ou_name, total_teis):
         if total > 0:
-            pct = 20 + int((completed / total) * 75)
-            ctx.update_progress(
-                progress=pct,
-                total=100,
-                message=f"[{completed}/{total}] {ou_name}: {total_teis} total TEIs"
-            )
+            pct = 20 + int((completed / total) * 70)
+            _set_exp_pct(pct, f"[{completed}/{total}] {ou_name}: {total_teis} total TEIs")
+
+    def on_export_log(msg: str) -> None:
+        ctx.log(msg)
+        text = str(msg or "")
+        low = text.lower()
+        if "fetching metadata" in low:
+            _set_exp_pct(12, "Fetching DHIS2 program metadata...")
+        elif "identifying organisation units" in low or "loaded " in low and "organisation units" in low:
+            _set_exp_pct(18, text.strip()[:140])
+        elif "fetched page " in low:
+            exp_state["pages"] += 1
+            p = exp_state["pages"]
+            pct = 22 + int(round((p / (p + 6.0)) * 62))
+            _set_exp_pct(min(84, pct), text.strip()[:140])
+        elif low.startswith("processing ") and "teis" in low:
+            _set_exp_pct(92, text.strip()[:140])
 
     exporter = DataExportPage(
         base_url=base_url,
         username=username,
         password=password,
-        log_callback=lambda msg: ctx.log(msg),
+        log_callback=on_export_log,
         progress_callback=on_progress,
     )
 
@@ -264,7 +348,7 @@ def run_data_export_worker(
     dest_dir = resolve_output_dir(output_dir, settings.exports_dir)
 
     try:
-        ctx.update_progress(20, 100, "Fetching tracker entities...")
+        ctx.update_progress(10, 100, "Connecting to DHIS2 and fetching metadata...", log_update=False)
         res = exporter.export(
             program_name=program_name,
             ou_mode=ou_mode,
@@ -327,7 +411,54 @@ def run_redcap_import_worker(
     else:
         ctx.log(" • Template CSV: None (headers will be automatically inferred)")
     ctx.log("=================================================================")
-    ctx.update_progress(10, 100, "Connecting to DHIS2 and fetching metadata...")
+    ctx.update_progress(8, 100, "Connecting to DHIS2 and fetching metadata...", log_update=False)
+
+    rc_state = {"pct": 8, "upload_batches": 1}
+    _rc_tei_re = re.compile(r"Processing TEI\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+    _rc_up_re = re.compile(r"Uploading\s+(\d+)\s+REDCap rows in batches of\s+(\d+)", re.IGNORECASE)
+    _rc_batch_re = re.compile(r"Batch\s+(\d+):", re.IGNORECASE)
+
+    def _set_rc_pct(pct: int, msg: str, total: Optional[int] = None) -> None:
+        rc_state["pct"] = max(rc_state["pct"], min(97, pct))
+        ctx.update_progress(
+            progress=rc_state["pct"],
+            total=total if total is not None else 100,
+            message=msg,
+            log_update=False,
+        )
+
+    def _redcap_log(msg: str) -> None:
+        ctx.log(msg)
+        text = str(msg or "").strip()
+        if not text:
+            return
+        m_tei = _rc_tei_re.search(text)
+        if m_tei:
+            done_t, tot_t = int(m_tei.group(1)), max(int(m_tei.group(2)), 1)
+            pct = 30 + int(round((done_t / tot_t) * 44))
+            _set_rc_pct(min(74, pct), f"Processing TEI {done_t}/{tot_t}...", total=tot_t)
+            return
+        m_up = _rc_up_re.search(text)
+        if m_up:
+            tot_rows, bsz = int(m_up.group(1)), max(int(m_up.group(2)), 1)
+            rc_state["upload_batches"] = max(1, math.ceil(tot_rows / bsz))
+            _set_rc_pct(78, text)
+            return
+        m_b = _rc_batch_re.search(text)
+        if m_b:
+            b_idx = int(m_b.group(1))
+            pct = 78 + int(round((b_idx / max(rc_state["upload_batches"], 1)) * 18))
+            _set_rc_pct(min(96, pct), text)
+            return
+        low = text.lower()
+        if "fetching dhis2 metadata" in low:
+            _set_rc_pct(12, text)
+        elif "fetching teis" in low:
+            _set_rc_pct(20, text)
+        elif low.startswith("teis found:"):
+            _set_rc_pct(28, text)
+        elif "transformed to redcap shape" in low:
+            _set_rc_pct(76, text)
 
     try:
         from .import_redcap import run_pipeline
@@ -341,7 +472,7 @@ def run_redcap_import_worker(
             template_path=template_path,
             start_date=start_date,
             end_date=end_date,
-            log=lambda msg: ctx.log(msg),
+            log=_redcap_log,
             dry_run=dry_run,
         )
 
@@ -433,6 +564,7 @@ def run_csv_import_worker(
             success_count=successes,
             fail_count=failures,
             message=f"Uploading TEI [{current}/{total}]: {tei_id}",
+            log_update=False,
         )
 
     try:
@@ -513,20 +645,39 @@ def run_analysis_export_worker(
         raise ValueError("DHIS2 URL, username, and password are required.")
 
     ctx.log(f"Starting Analytical Export for '{program_name}' ({program_id})")
+    ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
+    an_state = {"pct": 5, "pages": 0}
+
+    def _set_an_pct(pct: int, msg: str) -> None:
+        an_state["pct"] = max(an_state["pct"], min(96, pct))
+        ctx.update_progress(progress=an_state["pct"], total=100, message=msg, log_update=False)
+
     def on_progress(completed, total, ou_name, total_teis):
         if total > 0:
-            pct = 20 + int((completed / total) * 75)
-            ctx.update_progress(
-                progress=pct,
-                total=100,
-                message=f"[{completed}/{total}] {ou_name}: {total_teis} total TEIs"
-            )
+            pct = 20 + int((completed / total) * 70)
+            _set_an_pct(pct, f"[{completed}/{total}] {ou_name}: {total_teis} total TEIs")
+
+    def on_analysis_log(msg: str) -> None:
+        ctx.log(msg)
+        text = str(msg or "")
+        low = text.lower()
+        if "fetching metadata" in low:
+            _set_an_pct(12, "Fetching DHIS2 program metadata...")
+        elif "identifying organisation units" in low or ("loaded " in low and "organisation units" in low):
+            _set_an_pct(18, text.strip()[:140])
+        elif "fetched page " in low:
+            an_state["pages"] += 1
+            p = an_state["pages"]
+            pct = 22 + int(round((p / (p + 6.0)) * 62))
+            _set_an_pct(min(84, pct), text.strip()[:140])
+        elif low.startswith("processing ") and "teis" in low:
+            _set_an_pct(92, text.strip()[:140])
 
     exporter = AnalysisExportPage(
         base_url=base_url,
         username=username,
         password=password,
-        log_callback=lambda msg: ctx.log(msg),
+        log_callback=on_analysis_log,
         progress_callback=on_progress,
     )
 
@@ -541,7 +692,7 @@ def run_analysis_export_worker(
     dest_dir = resolve_output_dir(output_dir, settings.exports_dir)
 
     try:
-        ctx.update_progress(20, 100, "Extracting and unfolding stages...")
+        ctx.update_progress(10, 100, "Connecting to DHIS2 and fetching metadata...", log_update=False)
         res = exporter.export(
             program_name=program_name,
             ou_mode=ou_mode,
@@ -604,8 +755,9 @@ def run_data_cleaning_worker(
         in_rows, in_cols = len(in_df), len(in_df.columns)
         ctx.log(f"Loaded input dataset: {in_rows} rows, {in_cols} columns")
 
-        ctx.update_progress(progress=40, total=100, message="Detecting TEI identifiers and unfolding repeated stages...")
+        ctx.update_progress(progress=40, total=100, message="Detecting TEI identifiers and unfolding repeated stages...", log_update=False)
         transform_file_to_one_row_per_tei(input_csv, output_csv)
+        ctx.update_progress(progress=80, total=100, message="Verifying transformed wide-format CSV...", log_update=False)
 
         out_df = pd.read_csv(output_csv, dtype=str, keep_default_na=False, na_values=[])
         out_rows, out_cols = len(out_df), len(out_df.columns)
@@ -661,6 +813,17 @@ def run_data_dictionary_worker(
 
     dest_dir = resolve_output_dir(output_dir, settings.exports_dir)
 
+    dd_state = {"count": 0, "pct": 15}
+
+    def _dd_log(msg: str) -> None:
+        ctx.log(msg)
+        dd_state["count"] += 1
+        c = dd_state["count"]
+        pct = 20 + int(round((c / (c + 6.0)) * 72))
+        dd_state["pct"] = max(dd_state["pct"], min(92, pct))
+        first_line = str(msg or "").strip().splitlines()[0][:140]
+        ctx.update_progress(dd_state["pct"], 100, first_line or "Exporting data dictionary...", log_update=False)
+
     exporter = DataDictionaryExportPage(
         url=dhis2_url,
         username=username,
@@ -668,11 +831,11 @@ def run_data_dictionary_worker(
         program_name=program_name,
         filename=out_filename,
         directory=str(dest_dir),
-        log_callback=lambda msg: ctx.log(msg),
+        log_callback=_dd_log,
     )
 
     try:
-        ctx.update_progress(40, 100, "Extracting data elements and option sets...")
+        ctx.update_progress(20, 100, "Extracting data elements and option sets...", log_update=False)
         res = exporter.export_data()
         ctx.artifacts["output_file"] = out_filename
         ctx.set_result_file(out_filename)
@@ -732,6 +895,7 @@ def run_ncf_nid_sync_worker(
             message=msg,
             success_count=success_cnt,
             fail_count=fail_cnt,
+            log_update=False,
         )
         ctx.meta["counters"] = counters
 
@@ -813,10 +977,70 @@ def run_mother_neonate_linker_worker(
     ctx.update_progress(progress=5, total=100, message="Connecting to DHIS2...")
 
     client = LinkerClient(base_url=dhis2_url, username=username, password=password)
-    linker = MotherNeonateLinker(client=client, log_callback=lambda msg: ctx.log(msg))
+
+    lk_state = {
+        "pct": 10,
+        "phase": "mothers",
+        "m_pages": 0,
+        "n_pages": 0,
+        "total_neonates": 0,
+        "processed_neonates": 0,
+    }
+    _m_cnt_re = re.compile(r"->\s+(\d+)\s+mother enrollments", re.IGNORECASE)
+    _n_cnt_re = re.compile(r"->\s+(\d+)\s+neonate enrollments", re.IGNORECASE)
+
+    def _set_lk_pct(pct: int, msg: str, total: Optional[int] = None) -> None:
+        lk_state["pct"] = max(lk_state["pct"], min(97, pct))
+        ctx.update_progress(
+            progress=lk_state["pct"],
+            total=total if total is not None else 100,
+            message=msg,
+            log_update=False,
+        )
+
+    def _linker_log(msg: str) -> None:
+        ctx.log(msg)
+        text = str(msg or "").strip()
+        if not text:
+            return
+        if "Fetching Mothers" in text:
+            lk_state["phase"] = "mothers"
+            _set_lk_pct(15, "Fetching maternal enrollments from DHIS2...")
+            return
+        if "Fetching Neonates" in text:
+            lk_state["phase"] = "neonates"
+            _set_lk_pct(38, "Fetching neonatal enrollments from DHIS2...")
+            return
+        if "...page " in text:
+            if lk_state["phase"] == "mothers":
+                lk_state["m_pages"] += 1
+                p = lk_state["m_pages"]
+                _set_lk_pct(16 + int(round((p / (p + 4.0)) * 16)), f"Fetching mothers ({text})...")
+            else:
+                lk_state["n_pages"] += 1
+                p = lk_state["n_pages"]
+                _set_lk_pct(40 + int(round((p / (p + 4.0)) * 15)), f"Fetching neonates ({text})...")
+            return
+        m_m = _m_cnt_re.search(text)
+        if m_m:
+            _set_lk_pct(35, f"Loaded {int(m_m.group(1)):,} mother enrollment(s).")
+            return
+        m_n = _n_cnt_re.search(text)
+        if m_n:
+            lk_state["total_neonates"] = int(m_n.group(1))
+            _set_lk_pct(58, f"Loaded {lk_state['total_neonates']:,} neonate enrollment(s). Matching...", total=lk_state["total_neonates"] or 100)
+            return
+        if text.startswith("[no match]") or text.startswith("[MATCH -"):
+            lk_state["processed_neonates"] += 1
+            done_n = lk_state["processed_neonates"]
+            tot_n = max(lk_state["total_neonates"], done_n, 1)
+            pct = 60 + int(round((done_n / tot_n) * 36))
+            _set_lk_pct(min(96, pct), f"Matching/linking neonate {done_n}/{tot_n}...", total=tot_n)
+
+    linker = MotherNeonateLinker(client=client, log_callback=_linker_log)
 
     try:
-        ctx.update_progress(progress=15, total=100, message=f"Fetching TEIs and matching records at {org_unit_name}...")
+        ctx.update_progress(progress=10, total=100, message=f"Fetching TEIs and matching records at {org_unit_name}...", log_update=False)
         res = linker._run_worker(
             ou_id=org_unit_id,
             ou_display=org_unit_name,

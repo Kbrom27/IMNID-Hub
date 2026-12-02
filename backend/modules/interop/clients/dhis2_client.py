@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Sequence
 
 import requests
 import urllib3
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 try:
     from config import BLANK_MARKERS
@@ -24,6 +27,20 @@ except ImportError:
     from backend.modules.interop.utils import blank_to_empty, normalize_date
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+def _install_connection_retries(session: requests.Session) -> None:
+    retry = Retry(
+        total=5,
+        connect=5,
+        read=5,
+        backoff_factor=1.0,
+        status_forcelist=(500, 502, 503, 504),
+        allowed_methods=frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"}),
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
 
 
 EVENT_DATE_HINTS = (
@@ -143,7 +160,7 @@ def split_option_parts(value: str, multi_value: bool) -> List[str]:
         return []
     if not multi_value:
         return [text]
-    parts = re.split(r"\s*\|\s*|;", text)
+    parts = re.split(r"\s*[|;,]\s*", text)
     return [part.strip() for part in parts if part.strip()]
 
 
@@ -316,6 +333,7 @@ class Dhis2Client:
         self.session.verify = False
         self.session.auth = (username, password)
         self.org_unit_cache: Dict[str, str] = {}
+        _install_connection_retries(self.session)
 
     def _request(self, method: str, path: str, **kwargs) -> Dict:
         url = f"{self.base_url}/{path.lstrip('/')}"
@@ -335,6 +353,35 @@ class Dhis2Client:
 
     def validate_credentials(self) -> None:
         self._request("GET", "me.json", params={"fields": "id,displayName,username"})
+
+    def _request_retry_connection(
+        self,
+        method: str,
+        path: str,
+        *,
+        verify,
+        attempts: int = 3,
+        backoff: float = 1.5,
+        **kwargs,
+    ) -> object:
+        last_error: Optional[requests.ConnectionError] = None
+        for attempt in range(attempts):
+            try:
+                return self._request(method, path, **kwargs)
+            except requests.ConnectionError as exc:
+                last_error = exc
+                if attempt == attempts - 1:
+                    break
+                applied = None
+                try:
+                    applied = verify()
+                except requests.ConnectionError:
+                    applied = None
+                if applied:
+                    return applied
+                time.sleep(backoff * (attempt + 1))
+        assert last_error is not None
+        raise last_error
 
     @staticmethod
     def _extract_import_reference(payload: Dict) -> str:
@@ -395,23 +442,33 @@ class Dhis2Client:
                 or conflict.get("attribute")
                 or ""
             ).strip()
-            value_code = str(
+            raw_value_text = str(
                 conflict.get("value")
                 or conflict.get("message")
                 or conflict.get("errorMessage")
                 or conflict.get("errorCode")
                 or ""
-            ).strip().casefold()
+            ).strip()
+            value_code = raw_value_text.casefold()
             value_rejected = (
                 value_code.startswith("value_not_valid")
                 or "not valid" in value_code
+                or "not a valid" in value_code
                 or "invalid" in value_code
                 or "option" in value_code
                 or "value_type" in value_code
+                or "positive" in value_code
+                or "negative" in value_code
+                or "future" in value_code
+                or "boolean" in value_code
+                or "integer" in value_code
+                or "number" in value_code
+                or "format" in value_code
             )
             if value_rejected:
                 candidates = [object_id]
-                candidates.extend(re.findall(r"\b[A-Za-z][A-Za-z0-9]{10}\b", value_code))
+                # Extract 11-char DHIS2 UIDs from ORIGINAL-CASE text (not lowercased!)
+                candidates.extend(re.findall(r"\b[A-Za-z][A-Za-z0-9]{10}\b", raw_value_text))
                 args = conflict.get("args")
                 if isinstance(args, list):
                     candidates.extend(str(item or "").strip() for item in args)
@@ -419,6 +476,56 @@ class Dhis2Client:
                     if looks_like_uid(candidate):
                         data_elements.append(candidate)
         return data_elements
+
+    @staticmethod
+    def _extract_conflict_messages(error: Dhis2RequestError) -> List[str]:
+        payload = error.payload if isinstance(error.payload, dict) else {}
+        messages: List[str] = []
+
+        def collect_conflicts(value: object) -> None:
+            if isinstance(value, dict):
+                conflict_value = str(value.get("value") or "").strip()
+                message = str(
+                    value.get("message")
+                    or value.get("errorMessage")
+                    or value.get("errorCode")
+                    or ""
+                ).strip()
+                if conflict_value and (
+                    "option" in conflict_value.casefold()
+                    or "value" in conflict_value.casefold()
+                    or "invalid" in conflict_value.casefold()
+                    or "not valid" in conflict_value.casefold()
+                    or "positive" in conflict_value.casefold()
+                    or "future" in conflict_value.casefold()
+                ):
+                    messages.append(conflict_value)
+                elif message:
+                    messages.append(message)
+                nested = value.get("conflicts")
+                if isinstance(nested, list):
+                    for item in nested:
+                        collect_conflicts(item)
+                for key in (
+                    "response", "importSummaries", "importSummary",
+                    "validationReport", "validationReports",
+                    "trackerTypeReport", "objectReports", "errorReports",
+                ):
+                    if key in value:
+                        collect_conflicts(value[key])
+            elif isinstance(value, list):
+                for item in value:
+                    collect_conflicts(item)
+
+        collect_conflicts(payload)
+
+        seen: set[str] = set()
+        unique: List[str] = []
+        for message in messages:
+            if message and message.casefold() not in seen:
+                seen.add(message.casefold())
+                unique.append(message)
+        return unique
 
     def resolve_org_unit(self, org_unit_code: str) -> str:
         code = blank_to_empty(org_unit_code)
@@ -497,15 +604,18 @@ class Dhis2Client:
         row: Optional[Dict[str, str]] = None,
         issues: Optional[List[ImportValueIssue]] = None,
     ) -> List[Dict[str, str]]:
-        conflicting_ids = set(self._extract_conflicting_data_elements(error))
-        conflicting_ids.discard(config.record_id_attribute_id)
+        conflicting_ids = {uid.casefold() for uid in self._extract_conflicting_data_elements(error)}
+        conflicting_ids.discard(config.record_id_attribute_id.casefold())
         if not conflicting_ids:
             return attributes
+
+        conflict_messages = self._extract_conflict_messages(error)
+        reason_detail = " ".join(conflict_messages) if conflict_messages else format_dhis2_error(error)
 
         attribute_fields = {field.attribute_id: field for field in config.attributes.values()}
         for item in attributes:
             attribute_id = str(item.get("attribute") or "")
-            if attribute_id not in conflicting_ids or row is None:
+            if attribute_id.casefold() not in conflicting_ids or row is None:
                 continue
             field = attribute_fields.get(attribute_id)
             add_import_value_issue(
@@ -517,13 +627,13 @@ class Dhis2Client:
                 field.attribute_name if field else attribute_id,
                 attribute_id,
                 str(item.get("value") or ""),
-                "DHIS2 rejected this attribute value during import, so the value was discarded and the tracked entity was retried.",
+                f"DHIS2 rejected this attribute value during import, so the value was discarded and the tracked entity was retried. ({reason_detail})",
             )
 
         return [
             item
             for item in attributes
-            if str(item.get("attribute") or "") not in conflicting_ids
+            if str(item.get("attribute") or "").casefold() not in conflicting_ids
         ]
 
     def get_tracked_entity(self, tei_id: str) -> Dict:
@@ -547,11 +657,26 @@ class Dhis2Client:
         issues: Optional[List[ImportValueIssue]] = None,
     ) -> str:
         submitted_attributes = list(attributes)
+        record_id = next(
+            value["value"]
+            for value in attributes
+            if value["attribute"] == config.record_id_attribute_id
+        )
+
+        def _already_created() -> str:
+            created = self.search_tracked_entity(
+                record_attribute_id=config.record_id_attribute_id,
+                record_id=record_id,
+                tracked_entity_type=config.tracked_entity_type,
+            )
+            return str(created.get("trackedEntityInstance") or "").strip() if created else ""
+
         while True:
             try:
-                payload = self._request(
+                payload = self._request_retry_connection(
                     "POST",
                     "trackedEntityInstances",
+                    verify=_already_created,
                     json={
                         "trackedEntityType": config.tracked_entity_type,
                         "orgUnit": org_unit_id,
@@ -571,7 +696,11 @@ class Dhis2Client:
                     raise
                 submitted_attributes = filtered
 
-        created_id = self._extract_import_reference(payload)
+        created_id = (
+            payload
+            if isinstance(payload, str) and looks_like_uid(payload)
+            else self._extract_import_reference(payload)
+        )
         if created_id:
             return created_id
 
@@ -677,6 +806,15 @@ class Dhis2Client:
         ]
         existing_event = matching_events[-1] if matching_events else None
 
+        def _event_applied() -> bool:
+            current = self.get_tracked_entity(tei_id)
+            for enrollment in current.get("enrollments") or []:
+                if reference_id(enrollment.get("program")) == program_uid:
+                    for event in enrollment.get("events") or []:
+                        if reference_id(event.get("programStage")) == str(event_payload["programStage"]):
+                            return True
+            return False
+
         base_payload = {
             "program": program_uid,
             "programStage": event_payload["programStage"],
@@ -703,14 +841,19 @@ class Dhis2Client:
                     )
                     return True
 
-                self._request(
+                self._request_retry_connection(
                     "POST",
                     "events",
+                    verify=_event_applied,
                     json={**base_payload, "dataValues": data_values},
                 )
                 return True
             except Dhis2RequestError as exc:
-                conflicting_ids = set(self._extract_conflicting_data_elements(exc))
+                conflicting_ids = {uid.casefold() for uid in self._extract_conflicting_data_elements(exc)}
+                conflict_messages = self._extract_conflict_messages(exc)
+                reason_detail = (
+                    " ".join(conflict_messages) if conflict_messages else format_dhis2_error(exc)
+                )
                 if not conflicting_ids:
                     if config and row is not None:
                         for item in data_values:
@@ -729,12 +872,12 @@ class Dhis2Client:
                                 str(field_info.get("field_name") or data_element_id),
                                 data_element_id,
                                 str(item.get("value") or ""),
-                                "DHIS2 rejected the event but did not identify a single bad value; this value was not synced.",
+                                f"DHIS2 rejected the event but did not identify a single bad value; this value was not synced. ({reason_detail})",
                             )
                     return False
                 for item in data_values:
                     data_element_id = str(item.get("dataElement") or "")
-                    if data_element_id not in conflicting_ids or not config or row is None:
+                    if data_element_id.casefold() not in conflicting_ids or not config or row is None:
                         continue
                     field_info = (
                         data_value_fields.get(data_element_id)
@@ -750,13 +893,34 @@ class Dhis2Client:
                         str(field_info.get("field_name") or data_element_id),
                         data_element_id,
                         str(item.get("value") or ""),
-                        "DHIS2 rejected this value during import, so the value was discarded and the event was retried.",
+                        f"DHIS2 rejected this value during import, so the value was discarded and the event was retried. ({reason_detail})",
                     )
                 filtered = [
-                    item for item in data_values if str(item.get("dataElement") or "") not in conflicting_ids
+                    item
+                    for item in data_values
+                    if str(item.get("dataElement") or "").casefold() not in conflicting_ids
                 ]
                 if len(filtered) == len(data_values):
-                    raise
+                    if config and row is not None:
+                        for item in data_values:
+                            data_element_id = str(item.get("dataElement") or "")
+                            field_info = (
+                                data_value_fields.get(data_element_id)
+                                if isinstance(data_value_fields, dict)
+                                else {}
+                            ) or {}
+                            add_import_value_issue(
+                                issues,
+                                row,
+                                config,
+                                str(event_payload.get("stage_name") or ""),
+                                str(field_info.get("column") or data_element_id),
+                                str(field_info.get("field_name") or data_element_id),
+                                data_element_id,
+                                str(item.get("value") or ""),
+                                f"DHIS2 rejected the event and conflicting UIDs did not match submitted data elements. ({reason_detail})",
+                            )
+                    return False
                 data_values = filtered
                 continue
 

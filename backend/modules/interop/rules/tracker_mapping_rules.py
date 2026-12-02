@@ -236,6 +236,7 @@ _user_value_mapping_path: Optional[Path] = None
 
 SUPPORTED_EXTERNAL_TRANSFORMS = {"date", "time", "datetime", "all_text"}
 _EXTERNAL_VALUE_RULES_CACHE: Dict[Path, Tuple[Optional[float], List[Dict[str, str]]]] = {}
+_EXTERNAL_VALUE_INDEX_CACHE: Dict[Path, Tuple[Optional[float], Dict[str, List[Dict[str, str]]]]] = {}
 
 
 INFERRED_OPTION_ALIASES: Dict[FrozenSet[str], Dict[str, Sequence[str]]] = {
@@ -275,6 +276,7 @@ def set_value_mapping_path(value_mapping_path: Optional[Path]) -> None:
     global _user_value_mapping_path
     _user_value_mapping_path = value_mapping_path
     _EXTERNAL_VALUE_RULES_CACHE.clear()
+    _EXTERNAL_VALUE_INDEX_CACHE.clear()
 
 
 def set_value_mapping_paths(maternal_path: Optional[Path] = None, neonatal_path: Optional[Path] = None) -> None:
@@ -369,14 +371,62 @@ def external_rule_matches(rule: Dict[str, str], target_header: str, program: str
     return normalize_target_key(rule.get("target_header", "")) == normalize_target_key(target_header)
 
 
+def _get_indexed_external_rules(target_header: str, program: str = "") -> List[Dict[str, str]]:
+    value_mapping_path = value_mapping_path_for_program(program)
+    if not value_mapping_path.exists():
+        return []
+    modified_time = value_mapping_path.stat().st_mtime
+    cached_mtime, cached_index = _EXTERNAL_VALUE_INDEX_CACHE.get(value_mapping_path, (None, {}))
+    if cached_mtime != modified_time:
+        rules = load_external_value_rules(program)
+        index: Dict[str, List[Dict[str, str]]] = {}
+        for r in rules:
+            tk = normalize_target_key(r.get("target_header", ""))
+            if tk:
+                index.setdefault(tk, []).append(r)
+        _EXTERNAL_VALUE_INDEX_CACHE[value_mapping_path] = (modified_time, index)
+        cached_index = index
+    norm_prog = normalize_program_key(program)
+    candidates = cached_index.get(normalize_target_key(target_header), [])
+    if not norm_prog:
+        return candidates
+    return [
+        r for r in candidates
+        if not normalize_program_key(r.get("program", "")) or normalize_program_key(r.get("program", "")) == norm_prog
+    ]
+
+
 def get_external_field_transform(target_header: str, program: str = "") -> str:
-    for rule in load_external_value_rules(program):
-        if not external_rule_matches(rule, target_header, program):
-            continue
+    for rule in _get_indexed_external_rules(target_header, program):
         transform = str(rule.get("transform") or "").strip().lower()
         if transform in SUPPORTED_EXTERNAL_TRANSFORMS and not rule.get("source_value"):
             return transform
     return ""
+
+
+def _clean_symbol_value(value: object) -> str:
+    """Normalize whitespace, Unicode minus/dash, and trailing CM-13 '.' / '?' suffixes while preserving +/- symbols."""
+    text = (
+        str(value or "")
+        .replace("\u2212", "-")
+        .replace("\u2013", "-")
+        .replace("\u2019", "'")
+        .replace("`", "'")
+        .strip()
+    )
+    text = re.sub(r"\s*[.?]+\s*$", "", text).strip()
+    return re.sub(r"\s+", " ", text).casefold()
+
+
+def _has_polarity_conflict(a: str, b: str) -> bool:
+    """Prevent symbol-bearing clinical values (A+ vs A-, +ve vs -Ve, + vs ++) from colliding under alphanumeric norm."""
+    a_c = str(a or "").replace("\u2212", "-").replace("\u2013", "-").strip()
+    b_c = str(b or "").replace("\u2212", "-").replace("\u2013", "-").strip()
+    a_plus, a_minus = a_c.count("+"), a_c.count("-")
+    b_plus, b_minus = b_c.count("+"), b_c.count("-")
+    if (a_plus or a_minus or b_plus or b_minus) and (a_plus != b_plus or a_minus != b_minus):
+        return True
+    return False
 
 
 def resolve_external_value_mapping(
@@ -384,19 +434,40 @@ def resolve_external_value_mapping(
     target_header: str,
     program: str = "",
 ) -> str:
-    normalized_value = normalize_rule_text(raw_value)
-    if not normalized_value:
+    raw_trimmed = str(raw_value or "").strip()
+    if not raw_trimmed:
         return ""
 
-    for rule in load_external_value_rules(program):
-        if not external_rule_matches(rule, target_header, program):
-            continue
-        source_value = str(rule.get("source_value") or "").strip()
-        dhis2_value = str(rule.get("dhis2_value") or "").strip()
-        if not source_value or not dhis2_value:
-            continue
-        if normalized_value == normalize_rule_text(source_value):
-            return dhis2_value
+    raw_exact_cf = raw_trimmed.replace("\u2212", "-").replace("\u2013", "-").casefold()
+    raw_stripped_cf = _clean_symbol_value(raw_trimmed)
+    normalized_value = normalize_rule_text(raw_trimmed)
+
+    matching_rules = [
+        rule
+        for rule in _get_indexed_external_rules(target_header, program)
+        if str(rule.get("source_value") or "").strip()
+        and str(rule.get("dhis2_value") or "").strip()
+    ]
+
+    # Pass 1: exact casefold match (preserves A+ vs A-, +ve vs -Ve, + vs ++ vs +++)
+    for rule in matching_rules:
+        src = str(rule["source_value"]).strip().replace("\u2212", "-").replace("\u2013", "-").casefold()
+        if raw_exact_cf == src:
+            return str(rule["dhis2_value"]).strip()
+
+    # Pass 2: suffix-stripped exact casefold match (handles '.', '..', '...', '?', '??' without symbol collisions)
+    if raw_stripped_cf:
+        for rule in matching_rules:
+            if raw_stripped_cf == _clean_symbol_value(rule["source_value"]):
+                return str(rule["dhis2_value"]).strip()
+
+    # Pass 3: alphanumeric normalized fallback (guarding +/- clinical values from colliding)
+    if normalized_value:
+        for rule in matching_rules:
+            src_raw = str(rule["source_value"]).strip()
+            if normalized_value == normalize_rule_text(src_raw) and not _has_polarity_conflict(raw_trimmed, src_raw):
+                return str(rule["dhis2_value"]).strip()
+
     return ""
 
 

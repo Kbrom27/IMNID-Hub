@@ -748,10 +748,13 @@ def write_o3_patients_csv(
     org_unit_code: str,
     program_value: str,
     fetch_concurrency: int = 12,
+    progress_callback=None,
 ) -> int:
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
     buffered_rows: List[Tuple[List[str], Dict[str, str]]] = []
+    total_patients = len(patients)
+    completed = 0
 
     with ThreadPoolExecutor(max_workers=max(1, fetch_concurrency)) as executor:
         futures = {}
@@ -773,15 +776,24 @@ def write_o3_patients_csv(
             )
             futures[fut] = (patient_uuid, display)
 
-        for future in list(futures.keys()):
+        if progress_callback and total_patients > 0:
+            progress_callback(0, total_patients, f"Extracting 0/{total_patients} O3 patients...")
+
+        for future in as_completed(futures):
+            completed += 1
             fixed_row, obs_values = future.result()
-            if not fixed_row:
-                continue
-            for column in obs_values:
-                if column not in seen_obs_columns:
-                    seen_obs_columns.add(column)
-                    all_obs_columns.append(column)
-            buffered_rows.append((fixed_row, obs_values))
+            if fixed_row:
+                for column in obs_values:
+                    if column not in seen_obs_columns:
+                        seen_obs_columns.add(column)
+                        all_obs_columns.append(column)
+                buffered_rows.append((fixed_row, obs_values))
+            if progress_callback and total_patients > 0:
+                progress_callback(
+                    completed,
+                    total_patients,
+                    f"Extracting O3 patient {completed}/{total_patients} ({len(buffered_rows)} eligible)...",
+                )
 
     output_filename.parent.mkdir(parents=True, exist_ok=True)
     with output_filename.open("w", newline="", encoding="utf-8-sig") as handle:

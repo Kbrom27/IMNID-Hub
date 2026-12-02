@@ -34,6 +34,7 @@ class DHIS2Client:
         verify_ssl: bool = True,
         timeout: int = 30,
         log_fn: Optional[Callable[[str], None]] = None,
+        on_page: Optional[Callable[[int, Optional[int], int, str], None]] = None,
     ):
         self.base = normalize_dhis2_url(url)
         self.username = username
@@ -41,6 +42,7 @@ class DHIS2Client:
         self.verify_ssl = verify_ssl
         self.timeout = timeout
         self.log = log_fn or LOGGER.info
+        self.on_page = on_page
 
         self.session = requests.Session()
         self.session.auth = (username, password)
@@ -115,6 +117,12 @@ class DHIS2Client:
             pager = data.get("pager", {})
             page_count = pager.get("pageCount")
             cur_page = pager.get("page", req_params["page"])
+            if self.on_page:
+                try:
+                    cb_page_count = page_count if page_count is not None else data.get("pageCount")
+                    self.on_page(int(cur_page), int(cb_page_count) if cb_page_count else None, len(items), endpoint)
+                except Exception:
+                    pass
             if page_count is not None:
                 if cur_page >= page_count or not chunk:
                     break

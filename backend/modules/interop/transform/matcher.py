@@ -30,7 +30,9 @@ try:
         deduplicate,
         extract_bracket_label,
         find_exact_header,
+        normalize_form_label,
         normalize_label,
+        strip_bahmni_suffixes,
         strip_bracket_suffix,
         token_signature,
     )
@@ -40,10 +42,17 @@ except ImportError:
         deduplicate,
         extract_bracket_label,
         find_exact_header,
+        normalize_form_label,
         normalize_label,
+        strip_bahmni_suffixes,
         strip_bracket_suffix,
         token_signature,
     )
+
+try:
+    from transform.mapping import is_system_mapping_active
+except ImportError:
+    from backend.modules.interop.transform.mapping import is_system_mapping_active
 
 
 FIELD_SOURCE_ALIASES = {
@@ -79,9 +88,13 @@ def score_header_match(
         score = SequenceMatcher(None, candidate_norm, header.normalized_base).ratio()
 
     if form_name and header.source_label:
-        score += 0.03 * SequenceMatcher(None, normalize_label(form_name), header.source_label).ratio()
+        score += 0.03 * SequenceMatcher(
+            None, normalize_form_label(form_name), normalize_form_label(header.source_label)
+        ).ratio()
     if stage_name and header.source_label:
-        score += 0.02 * SequenceMatcher(None, normalize_label(stage_name), header.source_label).ratio()
+        score += 0.02 * SequenceMatcher(
+            None, normalize_form_label(stage_name), normalize_form_label(header.source_label)
+        ).ratio()
     if has_explicit_source:
         score += 0.01
 
@@ -96,6 +109,32 @@ def resolve_alias_source_header(field: MappingField, header_info: Sequence[Heade
 
 
 def resolve_source_header(field: MappingField, header_info: Sequence[HeaderInfo]) -> str:
+    # In System Mapping mode (IMNID Bahmni standard forms), match strictly by exact /
+    # CM-13 suffix-normalized concept & form name (handling '?', '??', '.', '..' and
+    # 'form' / 'form form' / 'Section' suffixes, plus vital-sign server concepts) without
+    # un-scoped cross-form fuzzy guessing or legacy Axum/Tula FIELD_RULES overrides.
+    if is_system_mapping_active():
+        if field.source_name:
+            exact_sys = find_exact_header(field.source_name, header_info)
+            if exact_sys:
+                return exact_sys
+        if field.stage_name == "Tracked Entity Attributes":
+            alias_sys = resolve_alias_source_header(field, header_info)
+            if alias_sys:
+                return alias_sys
+        else:
+            for cand in deduplicate(
+                v for v in (
+                    f"{field.data_element_name} [{field.stage_name}]" if field.data_element_name and field.stage_name else "",
+                    f"{field.form_name} [{field.stage_name}]" if field.form_name and field.stage_name else "",
+                )
+                if v
+            ):
+                exact_sys = find_exact_header(cand, header_info)
+                if exact_sys:
+                    return exact_sys
+        return ""
+
     preferred_candidates = deduplicate(get_preferred_source_headers(field.target_header))
     strict_preferred_sources = uses_strict_preferred_sources(field.target_header)
     for candidate in preferred_candidates:

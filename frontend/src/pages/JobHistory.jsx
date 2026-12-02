@@ -186,24 +186,62 @@ export const JobHistory = () => {
     }
 
     setIsStreaming(true);
-    const es = new EventSource(`/api/jobs/${jobId}/stream`);
+    const token = localStorage.getItem('imnid_token');
+    const es = new EventSource(`/api/jobs/${jobId}/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`);
     eventSourceRef.current = es;
+
+    const applyStateUpdate = (stateData) => {
+      if (!stateData) return;
+      setLiveState((prev) => ({ ...(prev || {}), ...stateData }));
+      if (['completed', 'failed', 'canceled'].includes(stateData.status)) {
+        setIsStreaming(false);
+        es.close();
+        fetchJobs();
+      }
+    };
 
     es.onmessage = (event) => {
       try {
         const parsed = JSON.parse(event.data);
         if (parsed.type === 'log') {
-          setLiveLogs((prev) => [...prev, parsed.data]);
-        } else if (parsed.type === 'state') {
-          setLiveState(parsed.data);
-          if (['completed', 'failed', 'canceled'].includes(parsed.data.status)) {
-            setIsStreaming(false);
-          }
+          const line = typeof parsed.data === 'string' ? parsed.data : parsed.data?.line || JSON.stringify(parsed.data);
+          setLiveLogs((prev) => [...prev, line]);
+        } else if (parsed.type === 'progress') {
+          setLiveState((prev) => ({ ...(prev || {}), ...(parsed.data || parsed) }));
+        } else if (parsed.type === 'state' || parsed.type === 'status') {
+          applyStateUpdate(parsed.data || parsed);
         }
       } catch (e) {
         console.error(e);
       }
     };
+
+    es.addEventListener('log', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        setLiveLogs((prev) => [...prev, data.line || event.data]);
+      } catch {
+        if (event.data) setLiveLogs((prev) => [...prev, event.data]);
+      }
+    });
+
+    es.addEventListener('progress', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        setLiveState((prev) => ({ ...(prev || {}), ...data }));
+      } catch (e) {
+        console.error(e);
+      }
+    });
+
+    es.addEventListener('status', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        applyStateUpdate(data);
+      } catch (e) {
+        console.error(e);
+      }
+    });
 
     es.onerror = () => {
       setIsStreaming(false);

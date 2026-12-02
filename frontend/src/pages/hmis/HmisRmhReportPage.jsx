@@ -27,6 +27,7 @@ import { useHmisJob } from './useHmisJob';
 import {
   HmisConnectionCard,
   Dhis2OrgUnitSelect,
+  BahmniVisitTypeSelect,
 } from './HmisServerSelectors';
 
 const ETH_MONTHS = [
@@ -48,6 +49,7 @@ const ETH_MONTHS = [
 const TAB_ITEMS = [
   { key: 'dhis2', label: 'DHIS2 Tracker', icon: Database },
   { key: 'openmrs', label: 'OpenMRS 3', icon: Server },
+  { key: 'bahmni', label: 'Bahmni', icon: Server },
 ];
 
 const HmisRmhReportPage = () => {
@@ -84,6 +86,10 @@ const HmisRmhReportPage = () => {
   const openmrsVisitType = 'Delivery';
   const [openmrsCsvFile, setOpenmrsCsvFile] = useState(null);
   const [openmrsCsvPath, setOpenmrsCsvPath] = useState('');
+  const [bahmniMode, setBahmniMode] = useState('live');
+  const [bahmniVisitType, setBahmniVisitType] = useState('Delivery');
+  const [bahmniCsvFile, setBahmniCsvFile] = useState(null);
+  const [bahmniCsvPath, setBahmniCsvPath] = useState('');
   const [indicatorSearch, setIndicatorSearch] = useState('');
 
   useEffect(() => {
@@ -147,6 +153,26 @@ const HmisRmhReportPage = () => {
       output_filename: getSanitizedFilename(outputFilename, 'rmh_report_openmrs.xlsx'),
       output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
     });
+  };
+
+  const handleRunBahmniReport = () => {
+    handleSubmitJob('/api/hmis/rmh/aggregate-report-bahmni', {
+      input_file: bahmniMode === 'csv' ? bahmniCsvPath || (bahmniCsvFile?.name || '') : undefined,
+      visit_type: bahmniVisitType || 'Delivery',
+      period: effectivePeriod,
+      start: effectiveStart,
+      end: effectiveEnd,
+      output_filename: getSanitizedFilename(outputFilename, 'rmh_report_bahmni.xlsx'),
+      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+    });
+  };
+
+  const handleBahmniCsvSelect = async (file) => {
+    setBahmniCsvFile(file);
+    if (file) {
+      const path = await handleFileUpload(file);
+      if (path) setBahmniCsvPath(path);
+    }
   };
 
   const renderPeriodSelector = () => (
@@ -422,6 +448,97 @@ const HmisRmhReportPage = () => {
               >
                 <BarChart2 className="w-4 h-4 mr-1.5" />
                 Generate RMH Report from OpenMRS
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Bahmni Form */}
+      {sourceTab === 'bahmni' && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm">Bahmni Maternal Health Extraction</CardTitle>
+              <div className="inline-flex rounded-md p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setBahmniMode('live')}
+                  className={`px-2.5 py-1 rounded transition-colors ${
+                    bahmniMode === 'live'
+                      ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-700'
+                  }`}
+                >
+                  Live Server
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBahmniMode('csv')}
+                  className={`px-2.5 py-1 rounded transition-colors ${
+                    bahmniMode === 'csv'
+                      ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-700'
+                  }`}
+                >
+                  CSV Upload
+                </button>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-4 pt-0">
+            {bahmniMode === 'live' ? (
+              <div className="space-y-3">
+                <HmisConnectionCard type="bahmni" />
+                <BahmniVisitTypeSelect
+                  value={bahmniVisitType}
+                  onChange={setBahmniVisitType}
+                  defaultType="Delivery"
+                />
+                {renderPeriodSelector()}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <FileDropzone
+                  label="Upload Bahmni Delivery Encounters CSV"
+                  accept=".csv"
+                  onFileSelect={handleBahmniCsvSelect}
+                />
+                {bahmniCsvFile && (
+                  <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
+                    <span className="font-medium truncate">{bahmniCsvFile.name}</span>
+                    <span className="text-teal-600/70">
+                      {(bahmniCsvFile.size / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
+                )}
+                {renderPeriodSelector()}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <DirectoryPicker
+                label="Output Directory"
+                value={outputDir}
+                onChange={setOutputDir}
+              />
+              <TextInput
+                label="Output File Name"
+                value={outputFilename}
+                onChange={(e) => setOutputFilename(e.target.value)}
+                placeholder="rmh_report_bahmni.xlsx"
+              />
+            </div>
+
+            <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                variant="primary"
+                onClick={handleRunBahmniReport}
+                disabled={isViewer || isStreaming || (bahmniMode === 'csv' && !bahmniCsvFile && !bahmniCsvPath)}
+              >
+                <BarChart2 className="w-4 h-4 mr-1.5" />
+                Generate RMH Report from Bahmni
               </Button>
             </div>
           </CardContent>

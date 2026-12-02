@@ -92,6 +92,7 @@ def import_rows(
     log_path: Optional[Path] = None,
     dry_run: bool = False,
     log_callback: Optional[Callable[[str], None]] = None,
+    progress_callback: Optional[Callable[..., None]] = None,
 ) -> Dict[str, object]:
     raise_csv_field_limit()
     configs = build_program_configs()
@@ -124,16 +125,31 @@ def import_rows(
                 + ", ".join(required_columns)
             )
 
-        for row_idx, row in enumerate(reader, 1):
+        all_rows = list(reader)
+        total_rows = len(all_rows)
+        if progress_callback:
+            progress_callback(
+                0,
+                max(total_rows, 1),
+                f"{'[DRY RUN] ' if dry_run else ''}Starting DHIS2 import for {total_rows} O3 patient(s)...",
+                0,
+                0,
+            )
+
+        for row_idx, row in enumerate(all_rows, 1):
             program_value = normalize_program_value(row.get("program", ""))
             config = configs.get(program_value)
             if not config:
                 counts["skipped"] += 1
+                if progress_callback:
+                    progress_callback(row_idx, total_rows, f"Skipped row {row_idx}/{total_rows}", counts["processed"], counts["row_errors"])
                 continue
 
             record_id = extract_row_value(row, "Record ID")
             if not record_id:
                 counts["skipped"] += 1
+                if progress_callback:
+                    progress_callback(row_idx, total_rows, f"Skipped row {row_idx}/{total_rows}", counts["processed"], counts["row_errors"])
                 continue
 
             try:
@@ -192,7 +208,8 @@ def import_rows(
                     if not had_enrollment:
                         counts["created_enrollments"] += 1
 
-                    for event_payload in stage_payloads:
+                    total_stages = max(len(stage_payloads), 1)
+                    for st_idx, event_payload in enumerate(stage_payloads, start=1):
                         event_upserted = client.upsert_event(
                             tei_id=tei_id,
                             enrollment_id=reference_id(enrollment.get("enrollment")),
@@ -206,10 +223,28 @@ def import_rows(
                         )
                         if event_upserted:
                             counts["upserted_events"] += 1
+                        if progress_callback and total_rows <= 100:
+                            sub_done = (row_idx - 1) + (st_idx / total_stages)
+                            st_label = str(event_payload.get("stage_name") or f"Stage {st_idx}")
+                            progress_callback(
+                                sub_done,
+                                total_rows,
+                                f"Importing patient {row_idx}/{total_rows} ({record_id}) — {st_label} ({st_idx}/{total_stages})",
+                                counts["processed"],
+                                counts["row_errors"],
+                            )
 
                 counts["processed"] += 1
-                if log_callback and (counts["processed"] % 10 == 0 or counts["processed"] == 1):
-                    log_callback(f"{'[DRY RUN] ' if dry_run else ''}Processed row {counts['processed']} ({record_id})")
+                if progress_callback:
+                    progress_callback(
+                        row_idx,
+                        total_rows,
+                        f"{'[DRY RUN] ' if dry_run else ''}Imported patient {row_idx}/{total_rows} ({record_id})",
+                        counts["processed"],
+                        counts["row_errors"],
+                    )
+                if log_callback and (counts["processed"] % 10 == 0 or counts["processed"] == 1 or row_idx == total_rows):
+                    log_callback(f"{'[DRY RUN] ' if dry_run else ''}Processed row {counts['processed']}/{total_rows} ({record_id})")
             except Exception as exc:
                 counts["row_errors"] += 1
                 add_import_value_issue(
@@ -225,6 +260,14 @@ def import_rows(
                 )
                 if log_callback:
                     log_callback(f"Row {row_idx} error ({record_id}): {format_dhis2_error(exc)}")
+                if progress_callback:
+                    progress_callback(
+                        row_idx,
+                        total_rows,
+                        f"Row {row_idx}/{total_rows} failed ({record_id})",
+                        counts["processed"],
+                        counts["row_errors"],
+                    )
                 continue
 
     resolved_log_path = log_path or default_import_log_path(input_path)
