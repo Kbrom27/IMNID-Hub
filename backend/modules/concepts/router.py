@@ -861,6 +861,7 @@ class Legacy21ExportRequest(BaseModel):
     output_dir: Optional[str] = None
     filename: Optional[str] = "concepts.csv"
     server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker'
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -880,6 +881,7 @@ async def legacy21_export(
             output_dir=req.output_dir,
             filename=req.filename,
             server_type=req.server_type,
+            deployment_type=req.deployment_type or "centos",
             base_url=req.base_url,
             username=req.username,
             password=req.password,
@@ -925,6 +927,7 @@ class Legacy21BulkImportRequest(BaseModel):
     mode: str = "api"
     apply: bool = False
     server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker'
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -935,6 +938,12 @@ class Legacy21BulkImportRequest(BaseModel):
     batch_size: int = 100
     add_to_obs_templates: bool = True
     deploy_configs_ssh: bool = True
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    docker_container: Optional[str] = None
 
 
 @router.post("/legacy-21/bulk-import")
@@ -959,6 +968,7 @@ async def legacy21_bulk_import(
             mode=req.mode or "api",
             apply=req.apply,
             server_type=req.server_type or "bahmni",
+            deployment_type=req.deployment_type or "centos",
             base_url=req.base_url,
             username=req.username,
             password=req.password,
@@ -969,6 +979,12 @@ async def legacy21_bulk_import(
             batch_size=req.batch_size or 100,
             add_to_obs_templates=req.add_to_obs_templates,
             deploy_configs_ssh=req.deploy_configs_ssh,
+            ssh_host=req.ssh_host,
+            ssh_port=req.ssh_port,
+            ssh_user=req.ssh_user,
+            ssh_password=req.ssh_password,
+            ssh_remote_dir=req.ssh_remote_dir,
+            docker_container=req.docker_container,
         ),
     )
     return {"status": "submitted", "job_id": job_id}
@@ -1025,6 +1041,8 @@ class Legacy21SshTestRequest(BaseModel):
     ssh_password: Optional[str] = None
     ssh_remote_dir: Optional[str] = None
     server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = None  # 'centos' | 'docker'
+    docker_container: Optional[str] = None
 
 
 @router.post("/legacy-21/ssh-test")
@@ -1036,14 +1054,22 @@ async def legacy21_ssh_test(
     from backend.core.database import get_server_connection
     from backend.modules.concepts.bahmni_ssh_deployer import (
         DEFAULT_CLINICAL_DIR,
+        DEFAULT_DOCKER_DIR,
+        normalize_deployment_type,
         parse_ssh_target,
         test_ssh_connection,
     )
 
     saved_ssh = get_server_connection("bahmni_ssh")
-    saved_host, saved_port, saved_rdir = parse_ssh_target(
-        saved_ssh.get("base_url") if saved_ssh else ""
+    saved_ssh_url = saved_ssh.get("base_url") if saved_ssh else ""
+    deploy_mode = normalize_deployment_type(
+        req.deployment_type,
+        ssh_url=req.ssh_host or saved_ssh_url,
+        remote_dir=req.ssh_remote_dir,
     )
+    eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode == "docker" else DEFAULT_CLINICAL_DIR
+
+    saved_host, saved_port, saved_rdir = parse_ssh_target(saved_ssh_url, default_dir=eff_default_dir)
 
     fallback_url = ""
     if not (req.ssh_host or "").strip() and not saved_host:
@@ -1052,13 +1078,13 @@ async def legacy21_ssh_test(
             fallback_url = (conn.get("base_url") or "").strip()
 
     if (req.ssh_host or "").strip():
-        host, parsed_port, parsed_rdir = parse_ssh_target(req.ssh_host, default_dir=saved_rdir or DEFAULT_CLINICAL_DIR)
+        host, parsed_port, parsed_rdir = parse_ssh_target(req.ssh_host, default_dir=saved_rdir or eff_default_dir)
         port = int(req.ssh_port or parsed_port or saved_port or 22)
-        remote_dir = (req.ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or DEFAULT_CLINICAL_DIR
+        remote_dir = (req.ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or eff_default_dir
     else:
         host = saved_host or parse_ssh_target("", fallback_url or "https://172.16.75.128")[0]
         port = int(req.ssh_port or saved_port or 22)
-        remote_dir = (req.ssh_remote_dir or "").strip() or saved_rdir or DEFAULT_CLINICAL_DIR
+        remote_dir = (req.ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
 
     username = (req.ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
     password = req.ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
@@ -1074,6 +1100,8 @@ async def legacy21_ssh_test(
             password=password,
             port=port,
             remote_clinical_dir=remote_dir,
+            deployment_type=deploy_mode,
+            docker_container=req.docker_container,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"SSH connection failed: {exc}")
@@ -1082,6 +1110,7 @@ async def legacy21_ssh_test(
 class Legacy21ConfigMergeRequest(BaseModel):
     source_mode: str = "live"  # 'live' (fetch via HTTPS) | 'upload' (manual files) | 'ssh' (fetch & deploy via SSH)
     server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = None  # 'centos' | 'docker'
     base_url: Optional[str] = None
     existing_app_file: Optional[str] = None
     existing_fc_file: Optional[str] = None
@@ -1094,6 +1123,7 @@ class Legacy21ConfigMergeRequest(BaseModel):
     ssh_user: Optional[str] = None
     ssh_password: Optional[str] = None
     ssh_remote_dir: Optional[str] = None
+    docker_container: Optional[str] = None
     ssh_deploy: bool = False
 
 
@@ -1136,6 +1166,7 @@ async def legacy21_config_merge(
             ctx,
             source_mode=req.source_mode or "live",
             server_type=req.server_type or "bahmni",
+            deployment_type=req.deployment_type,
             base_url=req.base_url,
             existing_app_file=req.existing_app_file,
             existing_fc_file=req.existing_fc_file,
@@ -1148,6 +1179,7 @@ async def legacy21_config_merge(
             ssh_user=req.ssh_user,
             ssh_password=req.ssh_password,
             ssh_remote_dir=req.ssh_remote_dir,
+            docker_container=req.docker_container,
             ssh_deploy=req.ssh_deploy,
         ),
     )

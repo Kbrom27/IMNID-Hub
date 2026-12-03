@@ -334,13 +334,21 @@ def export_legacy21_concepts(
     log_fn: Optional[Callable[[str], None]] = None,
     progress_fn: Optional[Callable[[int, int, str], None]] = None,
     is_canceled_fn: Optional[Callable[[], bool]] = None,
+    deployment_type: str = "centos",
 ) -> dict:
-    """Exports concepts from OpenMRS 2.1 exactly matching openmrs_concept_exporter.py."""
+    """Exports concepts from OpenMRS 2.1/Bahmni (CentOS bare-metal or Ubuntu Docker) into standardized CSV."""
     log = log_fn or (lambda msg: None)
     prog = progress_fn or (lambda cur, tot, msg: None)
     is_canceled = is_canceled_fn or (lambda: False)
+    is_docker = (deployment_type or "centos").strip().lower() in ("docker", "ubuntu", "ubuntu_docker")
 
     base = base_url.rstrip("/")
+    if is_docker:
+        # Docker Bahmni users sometimes paste .../bahmni or .../home — strip UI suffix cleanly
+        for ui_suffix in ("/bahmni/home", "/bahmni/clinical", "/bahmni", "/home"):
+            if base.lower().endswith(ui_suffix):
+                base = base[: -len(ui_suffix)].rstrip("/")
+                break
     if not base.endswith("/ws/rest/v1"):
         if not base.endswith("/openmrs"):
             base = f"{base}/openmrs/ws/rest/v1"
@@ -350,18 +358,37 @@ def export_legacy21_concepts(
     auth = HTTPBasicAuth(username, password)
     headers = {"Accept": "application/json"}
 
-    log(f"Exporting from: {base}")
+    log(f"Exporting from: {base}" + (" [Ubuntu Docker]" if is_docker else ""))
     log(f"Username: {username}")
 
     # Step 0: Test connection
     try:
-        r = requests.get(
-            f"{base}/session",
-            auth=auth,
-            headers=headers,
-            verify=False,
-            timeout=10,
-        )
+        try:
+            r = requests.get(
+                f"{base}/session",
+                auth=auth,
+                headers=headers,
+                verify=False,
+                timeout=15 if is_docker else 10,
+            )
+        except requests.exceptions.RequestException as first_err:
+            if is_docker and (base.startswith("https://") or base.startswith("http://")):
+                alt_base = (
+                    "http://" + base[len("https://") :]
+                    if base.startswith("https://")
+                    else "https://" + base[len("http://") :]
+                )
+                log(f"Docker fallback: retrying session check over alternate scheme ({alt_base})...")
+                r = requests.get(
+                    f"{alt_base}/session",
+                    auth=auth,
+                    headers=headers,
+                    verify=False,
+                    timeout=15,
+                )
+                base = alt_base
+            else:
+                raise first_err
         if r.status_code == 200:
             if r.url and r.url.startswith("https://") and base.startswith("http://"):
                 base = "https://" + base[len("http://") :]

@@ -52,6 +52,43 @@ const Settings = () => {
     );
   };
 
+  const getSshPlatformMode = (urlStr) => {
+    const s = String(urlStr || '').trim().toLowerCase();
+    return s.includes('mode=docker') || s.startsWith('docker:') ? 'docker' : 'centos';
+  };
+
+  const handleSshPlatformSwitch = (conn, nextMode) => {
+    const raw = String(conn.base_url || '').trim();
+    const withoutQuery = raw.split('?')[0].trim();
+    let hostPort = '172.16.75.128:22';
+    let pathPart = '';
+
+    if (withoutQuery) {
+      const normalized = withoutQuery.startsWith('ssh://') ? withoutQuery : `ssh://${withoutQuery.replace(/^https?:\/\//i, '')}`;
+      try {
+        const u = new URL(normalized);
+        hostPort = `${u.hostname || '172.16.75.128'}:${u.port || '22'}`;
+        pathPart = (u.pathname || '').replace(/\/+$/, '');
+      } catch {
+        hostPort = withoutQuery.replace(/^ssh:\/\//i, '').split('/')[0] || '172.16.75.128:22';
+      }
+    }
+
+    if (nextMode === 'docker') {
+      const dockerPath =
+        !pathPart || pathPart === '/' || pathPart === '/var/www/bahmni_config/openmrs/apps/clinical'
+          ? '/auto'
+          : pathPart;
+      handleChange(conn.system, 'base_url', `ssh://${hostPort}${dockerPath}?mode=docker`);
+    } else {
+      const centosPath =
+        !pathPart || pathPart === '/' || pathPart === '/auto' || pathPart.startsWith('/docker:')
+          ? '/var/www/bahmni_config/openmrs/apps/clinical'
+          : pathPart;
+      handleChange(conn.system, 'base_url', `ssh://${hostPort}${centosPath}`);
+    }
+  };
+
   const testConnection = async (conn) => {
     setTesting(prev => ({ ...prev, [conn.system]: true }));
     setTestResults(prev => ({ ...prev, [conn.system]: null }));
@@ -172,9 +209,47 @@ const Settings = () => {
 
                 {/* Input Fields (13px labels, 14px inputs) */}
                 <div className="space-y-3.5">
+                  {c.system === 'bahmni_ssh' && (
+                    <div>
+                      <span className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Bahmni Server Platform
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={!isOperator}
+                          onClick={() => handleSshPlatformSwitch(c, 'centos')}
+                          className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                            getSshPlatformMode(c.base_url) === 'centos'
+                              ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                              : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          CentOS (Bare-Metal)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isOperator}
+                          onClick={() => handleSshPlatformSwitch(c, 'docker')}
+                          className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                            getSshPlatformMode(c.base_url) === 'docker'
+                              ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                              : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          Ubuntu (Docker)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label htmlFor={`settings-${c.system}-url`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      {c.system === 'bahmni_ssh' ? 'SSH Host, Port & Remote Clinical Dir' : 'Base Server URL'}
+                      {c.system === 'bahmni_ssh'
+                        ? getSshPlatformMode(c.base_url) === 'docker'
+                          ? 'SSH Host, Port & Config Target (Ubuntu Docker)'
+                          : 'SSH Host, Port & Remote Clinical Dir'
+                        : 'Base Server URL'}
                     </label>
                     <input
                       id={`settings-${c.system}-url`}
@@ -189,13 +264,24 @@ const Settings = () => {
                         c.system === 'dhis2_moh' ? 'https://dhis.moh.gov.et' :
                         c.system === 'openmrs' ? 'http://localhost/openmrs' :
                         c.system === 'bahmni' ? 'http://localhost:8080/openmrs' :
-                        c.system === 'bahmni_ssh' ? 'ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical' :
-                        'https://server.example.org'
+                        c.system === 'bahmni_ssh'
+                          ? (getSshPlatformMode(c.base_url) === 'docker'
+                              ? 'ssh://10.0.0.10:22/auto?mode=docker'
+                              : 'ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical')
+                          : 'https://server.example.org'
                       }
                     />
                     {c.system === 'bahmni_ssh' && (
                       <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        Accepts <code className="font-mono">ssh://&lt;host&gt;:&lt;port&gt;/var/www/bahmni_config/openmrs/apps/clinical</code> or a plain IP/hostname (e.g. <code className="font-mono">172.16.75.128</code>). Used by CM-16 for SSH config merge &amp; deploy.
+                        {getSshPlatformMode(c.base_url) === 'docker' ? (
+                          <>
+                            Keep <code className="font-mono">/auto?mode=docker</code> to auto-discover Bahmni Docker bind mounts, volumes, or containers over SSH (supports non-root Ubuntu users via sudo), or set a host path / <code className="font-mono">docker:&lt;container&gt;:&lt;path&gt;</code>.
+                          </>
+                        ) : (
+                          <>
+                            Accepts <code className="font-mono">ssh://&lt;host&gt;:&lt;port&gt;/var/www/bahmni_config/openmrs/apps/clinical</code> or a plain IP/hostname (e.g. <code className="font-mono">172.16.75.128</code>). Used by CM-13 &amp; CM-16 for SSH config merge &amp; deploy.
+                          </>
+                        )}
                       </p>
                     )}
                     {/* Notice if env_url differs from vault */}

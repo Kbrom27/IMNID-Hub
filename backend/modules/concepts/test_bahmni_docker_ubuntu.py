@@ -1,0 +1,827 @@
+"""Unit tests for generic Ubuntu Docker SSH auto-discovery, fetch, deploy,
+CM-11 Docker export normalization, and CentOS bare-metal isolation.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from backend.modules.concepts import bahmni_ssh_deployer as Ssh
+from backend.modules.concepts import legacy21_exporter as Exp
+
+
+class TestDockerDeploymentHelpers(unittest.TestCase):
+    def test_deployment_type_normalization_and_url_formatting(self):
+        # CentOS defaults remain 100% identical
+        self.assertEqual(Ssh.normalize_deployment_type(None), "centos")
+        self.assertEqual(Ssh.normalize_deployment_type("centos"), "centos")
+        self.assertEqual(
+            Ssh.format_ssh_url("172.16.75.128"),
+            "ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical",
+        )
+        self.assertEqual(
+            Ssh.parse_ssh_target("ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical"),
+            ("172.16.75.128", 22, "/var/www/bahmni_config/openmrs/apps/clinical"),
+        )
+
+        # Docker detection from explicit flag, ?mode=docker query, or docker: spec
+        self.assertEqual(Ssh.normalize_deployment_type("docker"), "docker")
+        self.assertEqual(
+            Ssh.normalize_deployment_type(None, ssh_url="ssh://10.0.0.10:22/auto?mode=docker"),
+            "docker",
+        )
+        self.assertEqual(
+            Ssh.normalize_deployment_type(None, remote_dir="docker:bahmni-web:/var/www/bahmni_config/openmrs/apps/clinical"),
+            "docker",
+        )
+        # Explicit centos overrides ?mode=docker in saved URL
+        self.assertEqual(
+            Ssh.normalize_deployment_type("centos", ssh_url="ssh://10.0.0.10:22/auto?mode=docker"),
+            "centos",
+        )
+        # Docker URL formatting preserves ?mode=docker and defaults path to /auto
+        self.assertEqual(
+            Ssh.format_ssh_url("10.0.0.10", deployment_type="docker"),
+            "ssh://10.0.0.10:22/auto?mode=docker",
+        )
+        self.assertEqual(
+            Ssh.format_ssh_url("ssh://10.0.0.10:2222/auto?mode=docker"),
+            "ssh://10.0.0.10:2222/auto?mode=docker",
+        )
+        self.assertEqual(
+            Ssh.parse_ssh_target("ssh://10.0.0.10:2222/auto?mode=docker", default_dir=Ssh.DEFAULT_DOCKER_DIR),
+            ("10.0.0.10", 2222, "/auto"),
+        )
+        self.assertEqual(
+            Ssh.parse_docker_remote_spec("docker:bahmni-web:/usr/local/apache2/htdocs/bahmni_config/openmrs/apps/clinical"),
+            ("bahmni-web", "/usr/local/apache2/htdocs/bahmni_config/openmrs/apps/clinical"),
+        )
+        self.assertEqual(Ssh.parse_docker_remote_spec("docker:proxy"), ("proxy", None))
+        self.assertEqual(Ssh.parse_docker_remote_spec("/var/www/bahmni_config/openmrs/apps/clinical"), (None, None))
+
+    def test_docker_bind_mount_autodiscovery_fetch_and_deploy(self):
+        """Ubuntu host with non-root user + sudo docker + bind mount in /opt/bahmni-docker."""
+        calls = []
+        mounts = [
+            {
+                "Type": "bind",
+                "Source": "/opt/bahmni-docker/bahmni-standard/bahmni-config",
+                "Destination": "/usr/local/apache2/htdocs/bahmni_config",
+                "RW": False,  # Read-only inside container, writable on host!
+            }
+        ]
+        target_host_dir = "/opt/bahmni-docker/bahmni-standard/bahmni-config/openmrs/apps/clinical"
+
+        class FakeUbuntuBindSSH:
+            def __init__(self, host, username, password, port=22, timeout=20):
+                self.host = host
+                self.username = username
+                self.password = password
+                self._client = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def exec(self, cmd, stdin_data=None, get_pty=False):
+                calls.append(("exec", cmd))
+                if "HAS_DOCKER=" in cmd:
+                    return 0, "HOST=ubuntu-emr-01\nUID_NUM=1000\nHAS_DOCKER=1\nDOCKER_OK=0\n", ""
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "BACKUP_DIR=/home/ubuntu/bahmni_config_backup_20261203_110000\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo):
+                calls.append(("exec_privileged", use_sudo, script))
+                if script == "true" or "docker ps -q >/dev/null" in script:
+                    return 0, "", ""
+                if "docker inspect --format" in script:
+                    return 0, f"/bahmni-standard-proxy-1\tbahmni/proxy:latest\t{json.dumps(mounts)}\n", ""
+                if "HIT\\t" in script:
+                    if target_host_dir in script:
+                        return 0, f"HIT\t1\t{target_host_dir}\t2048\t512\t0\n", ""
+                    return 0, "", ""
+                if "JSON_VALID=" in script:
+                    return 0, "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\n", ""
+                if f"cat {target_host_dir}/app.json" in script:
+                    return 0, '{"config": {"conceptSetUI": {}}}', ""
+                if f"cat {target_host_dir}/formConditions.js" in script:
+                    return 0, "Bahmni.ConceptSet.FormConditions.rules = {};\n", ""
+                return 0, "", ""
+
+            def read_file(self, path):
+                # Simulate root-owned directory not readable via direct SFTP -> triggers sudo cat fallback
+                return None
+
+            def upload_file(self, local_path, remote_path):
+                calls.append(("upload", remote_path))
+
+        with patch.object(Ssh, "_SSHClient", FakeUbuntuBindSSH):
+            info = Ssh.test_ssh_connection(
+                "10.10.1.5",
+                "ubuntu",
+                "ubuntu_pw",
+                remote_clinical_dir="/auto",
+                deployment_type="docker",
+            )
+            self.assertTrue(info["ok"])
+            self.assertTrue(info["dir_exists"])
+            self.assertEqual(info["deployment_type"], "docker")
+            self.assertEqual(info["target_kind"], "docker_mount")
+            self.assertTrue(info["persistent"])
+            self.assertEqual(info["docker_container"], "bahmni-standard-proxy-1")
+            self.assertEqual(info["remote_clinical_dir"], target_host_dir)
+            self.assertEqual(info["app_json_bytes"], 2048)
+            self.assertEqual(info["form_conditions_bytes"], 512)
+
+            app_txt, fc_txt, warns = Ssh.fetch_configs_via_ssh(
+                "10.10.1.5",
+                "ubuntu",
+                "ubuntu_pw",
+                remote_clinical_dir="/auto",
+                deployment_type="docker",
+            )
+            self.assertEqual(warns, [])
+            self.assertIn("conceptSetUI", app_txt or "")
+            self.assertIn("FormConditions", fc_txt or "")
+
+            with tempfile.TemporaryDirectory() as td:
+                app_p = os.path.join(td, "app.json")
+                fc_p = os.path.join(td, "formConditions.js")
+                Path(app_p).write_text('{"config": {"conceptSetUI": {"A": {}}}}', encoding="utf-8")
+                Path(fc_p).write_text("// merged\n", encoding="utf-8")
+
+                dep = Ssh.deploy_configs_via_ssh(
+                    "10.10.1.5",
+                    "ubuntu",
+                    "ubuntu_pw",
+                    merged_app_path=app_p,
+                    merged_fc_path=fc_p,
+                    remote_clinical_dir="/auto",
+                    deployment_type="docker",
+                    verify_base_url="http://10.10.1.5:8080/openmrs",
+                )
+                self.assertTrue(dep["ok"])
+                self.assertEqual(dep["deployment_type"], "docker")
+                self.assertEqual(dep["target_kind"], "docker_mount")
+                self.assertTrue(dep["persistent"])
+                self.assertEqual(dep["persistence_warning"], "")
+                self.assertTrue(dep["used_sudo"])
+                self.assertTrue(dep["json_valid"])
+                self.assertEqual(dep["http_app_status"], "200")
+                self.assertEqual(dep["remote_clinical_dir"], target_host_dir)
+
+                # Confirm in-place cat > write (inode-safe for bind mounts) and custom port 8080 check
+                deploy_scripts = [c[2] for c in calls if c[0] == "exec_privileged" and "imnid_deploy_" in c[2]]
+                self.assertTrue(any(f"> {target_host_dir}/app.json" in s for s in deploy_scripts))
+                verify_scripts = [c[2] for c in calls if c[0] == "exec_privileged" and "HTTP_APP=" in c[2]]
+                self.assertTrue(any("localhost:8080/bahmni_config/openmrs/apps/clinical" in s for s in verify_scripts))
+
+    def test_docker_named_volume_autodiscovery(self):
+        """Ubuntu Docker server using a named Docker volume under /var/lib/docker/volumes/.../_data."""
+        vol_src = "/var/lib/docker/volumes/bahmni_config/_data"
+        vol_clinical = f"{vol_src}/openmrs/apps/clinical"
+        mounts = [{"Type": "volume", "Source": vol_src, "Destination": "/usr/local/apache2/htdocs/bahmni_config"}]
+
+        class FakeVolumeSSH:
+            def __init__(self, *a, **kw):
+                self._client = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def exec(self, cmd, **kw):
+                if "HAS_DOCKER=" in cmd:
+                    return 0, "HOST=hosp-docker\nUID_NUM=1000\nHAS_DOCKER=1\nDOCKER_OK=1\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo):
+                if script == "true":
+                    return 0, "", ""
+                if "docker inspect --format" in script:
+                    return 0, f"/emr-web\tnginx:alpine\t{json.dumps(mounts)}\n", ""
+                if "HIT\\t" in script:
+                    # Only visible when use_sudo=True (root-owned /var/lib/docker/volumes)
+                    if use_sudo and vol_clinical in script:
+                        return 0, f"HIT\t1\t{vol_clinical}\t4096\t1024\t0\n", ""
+                    return 0, "", ""
+                return 0, "", ""
+
+        with patch.object(Ssh, "_SSHClient", FakeVolumeSSH):
+            info = Ssh.test_ssh_connection("10.0.0.8", "ubuntu", "pw", deployment_type="docker")
+            self.assertTrue(info["dir_exists"])
+            self.assertEqual(info["target_kind"], "docker_volume")
+            self.assertTrue(info["persistent"])
+            self.assertEqual(info["remote_clinical_dir"], vol_clinical)
+
+    def test_docker_in_container_fallback_fetch_and_deploy(self):
+        """Ubuntu Docker image with bahmni_config baked inside container FS (no host volume)."""
+        calls = []
+        cdir = "/usr/local/apache2/htdocs/bahmni_config/openmrs/apps/clinical"
+
+        class FakeContainerOnlySSH:
+            def __init__(self, *a, **kw):
+                self._client = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def exec(self, cmd, **kw):
+                calls.append(("exec", cmd))
+                if "HAS_DOCKER=" in cmd:
+                    return 0, "HOST=ubuntu-baked\nUID_NUM=0\nHAS_DOCKER=1\nDOCKER_OK=1\n", ""
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "BACKUP_DIR=/root/bahmni_config_backup_ts\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo):
+                calls.append(("exec_privileged", use_sudo, script))
+                if "docker inspect --format" in script:
+                    return 0, "/bahmni-web\tbahmni/web:0.93\t[]\n", ""
+                if "CHIT\\t" in script:
+                    return 0, f"CHIT\t0\t{cdir}\t1111\t222\n", ""
+                if f"cat {cdir}/app.json" in script:
+                    return 0, '{"id": "bahmni.clinical"}', ""
+                if f"cat {cdir}/formConditions.js" in script:
+                    return 0, "// rules\n", ""
+                if "JSON_VALID=" in script:
+                    return 0, "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\n", ""
+                return 0, "", ""
+
+            def upload_file(self, local_path, remote_path):
+                calls.append(("upload", remote_path))
+
+        with patch.object(Ssh, "_SSHClient", FakeContainerOnlySSH):
+            info = Ssh.test_ssh_connection("10.0.0.9", "root", "pw", deployment_type="docker")
+            self.assertTrue(info["dir_exists"])
+            self.assertEqual(info["target_kind"], "docker_container")
+            self.assertFalse(info["persistent"])
+            self.assertEqual(info["docker_container"], "bahmni-web")
+            self.assertEqual(info["remote_clinical_dir"], f"docker:bahmni-web:{cdir}")
+
+            app_txt, fc_txt, warns = Ssh.fetch_configs_via_ssh("10.0.0.9", "root", "pw", deployment_type="docker")
+            self.assertEqual(warns, [])
+            self.assertIn("bahmni.clinical", app_txt or "")
+
+            with tempfile.TemporaryDirectory() as td:
+                app_p = os.path.join(td, "app.json")
+                Path(app_p).write_text('{"id": "bahmni.clinical"}', encoding="utf-8")
+                dep = Ssh.deploy_configs_via_ssh(
+                    "10.0.0.9",
+                    "root",
+                    "pw",
+                    merged_app_path=app_p,
+                    deployment_type="docker",
+                )
+                self.assertTrue(dep["ok"])
+                self.assertEqual(dep["target_kind"], "docker_container")
+                self.assertFalse(dep["persistent"])
+                self.assertIn("recreating this container", dep["persistence_warning"])
+                # Confirm docker cp was used for deployment
+                cp_cmds = [c[2] for c in calls if c[0] == "exec_privileged" and "docker cp" in c[2]]
+                self.assertTrue(any(f"bahmni-web:{cdir}/app.json" in s for s in cp_cmds))
+
+    def test_centos_path_never_invokes_docker_and_preserves_selinux(self):
+        """Regression guard: CentOS mode must remain 100% untouched and never call docker."""
+        cmds = []
+
+        class FakeCentosSSH:
+            def __init__(self, *a, **kw):
+                self._client = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def exec(self, cmd, **kw):
+                cmds.append(cmd)
+                if "DIR_OK=" in cmd:
+                    return 0, "HOST=centos-bahmni\nUID_NUM=0\nDIR_OK=1\nAPP_BYTES=500\nFC_BYTES=100\nCAN_WRITE=1\n", ""
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "UID_NUM=0\nCAN_WRITE=1\nBACKUP_DIR=/root/bahmni_config_backup_ts\n", ""
+                if "JSON_VALID=" in cmd:
+                    return 0, "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo):
+                cmds.append(script)
+                return 0, "", ""
+
+            def upload_file(self, local_path, remote_path):
+                pass
+
+        with patch.object(Ssh, "_SSHClient", FakeCentosSSH):
+            info = Ssh.test_ssh_connection("172.16.75.128", "root", "pw")
+            self.assertTrue(info["dir_exists"])
+            self.assertEqual(info["remote_clinical_dir"], Ssh.DEFAULT_CLINICAL_DIR)
+
+            with tempfile.TemporaryDirectory() as td:
+                app_p = os.path.join(td, "app.json")
+                Path(app_p).write_text("{}", encoding="utf-8")
+                dep = Ssh.deploy_configs_via_ssh("172.16.75.128", "root", "pw", merged_app_path=app_p)
+                self.assertTrue(dep["ok"])
+                self.assertFalse(dep["used_sudo"])
+
+        # CentOS commands must NEVER invoke docker and MUST keep restorecon
+        self.assertFalse(any("docker " in c for c in cmds))
+        self.assertTrue(any("restorecon" in c for c in cmds))
+
+    def test_cm11_exporter_docker_url_normalization_and_scheme_fallback(self):
+        """CM-11 Docker mode strips /bahmni suffix and falls back HTTPS->HTTP on connection error."""
+        requested_urls = []
+
+        def fake_get(url, **kw):
+            requested_urls.append(url)
+            if url.startswith("https://"):
+                raise Exp.requests.exceptions.ConnectionError("SSL port closed on HTTP-only docker")
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.url = url
+            resp.text = "{}"
+            if url.endswith("/session"):
+                resp.json.return_value = {"authenticated": True, "user": {"display": "superman"}}
+            elif url.endswith("/concept"):
+                resp.json.return_value = {"results": []}
+            elif url.endswith("/form"):
+                resp.json.return_value = {"results": []}
+            return resp
+
+        with tempfile.TemporaryDirectory() as td, patch.object(Exp.requests, "get", side_effect=fake_get):
+            res = Exp.export_legacy21_concepts(
+                base_url="https://10.0.0.15:8080/bahmni",
+                username="superman",
+                password="secret",
+                out_dir=td,
+                deployment_type="docker",
+            )
+            self.assertEqual(res["total_concepts"], 0)
+            self.assertTrue(requested_urls[0].startswith("https://10.0.0.15:8080/openmrs/ws/rest/v1/session"))
+            self.assertTrue(requested_urls[1].startswith("http://10.0.0.15:8080/openmrs/ws/rest/v1/session"))
+
+    def test_e2e_docker_export_bulk_import_and_skip_rules_execution(self):
+        """Full E2E test on Ubuntu Docker:
+        1. CM-11 Export (deployment_type='docker') -> concepts.csv
+        2. CM-13 Bulk Import (deployment_type='docker', apply=True, deploy_configs_ssh=True)
+           with real bundled conceptSetUI.json & formConditions.js (2,685 lines of skip rules!)
+           - Case A: Ubuntu Docker hospital with existing app.json + existing formConditions.js (chaining)
+           - Case B: Fresh Ubuntu Docker hospital with existing app.json and NO formConditions.js yet
+        3. Execute the ACTUAL deployed formConditions.js in Node.js to prove skip patterns & rules work!
+        """
+        import csv
+        import subprocess
+        from backend.core.jobs.engine import JobContext
+        from backend.modules.concepts import service as concepts_svc
+        from backend.modules.concepts import bahmni_concept_importer as bci
+
+        existing_concept_uuid = "11111111-1111-4111-8111-111111111111"
+        obs_tpl_uuid = "22222222-2222-4222-8222-222222222222"
+
+        # 1. Mock OpenMRS REST responses for CM-11 Export (HTTP-only Ubuntu Docker server!)
+        def fake_export_get(url, **kw):
+            if url.startswith("https://"):
+                raise Exp.requests.exceptions.ConnectionError("https closed")
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.url = url
+            resp.text = "{}"
+            if url.endswith("/session"):
+                resp.json.return_value = {"authenticated": True, "user": {"display": "superman"}}
+            elif url.endswith("/concept"):
+                resp.json.return_value = {
+                    "results": [
+                        {
+                            "uuid": existing_concept_uuid,
+                            "display": "Hospital Existing Vital",
+                            "datatype": {"name": "Text"},
+                            "conceptClass": {"name": "Misc"},
+                            "names": [{"display": "Hospital Existing Vital", "conceptNameType": "FULLY_SPECIFIED"}],
+                            "answers": [],
+                        },
+                        {
+                            "uuid": obs_tpl_uuid,
+                            "display": "All Observation Templates",
+                            "datatype": {"name": "N/A"},
+                            "conceptClass": {"name": "ConvSet"},
+                            "names": [{"display": "All Observation Templates", "conceptNameType": "FULLY_SPECIFIED"}],
+                            "answers": [],
+                        },
+                    ]
+                }
+            elif url.endswith("/form"):
+                resp.json.return_value = {"results": []}
+            return resp
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            # Run CM-11 Export worker in Docker mode
+            ctx_exp = JobContext("test-cm11-docker", "concepts", "legacy21_export")
+            with patch.object(Exp.requests, "get", side_effect=fake_export_get), \
+                 patch.object(concepts_svc, "get_server_connection", return_value=None):
+                concepts_svc.run_legacy21_export_worker(
+                    ctx_exp,
+                    output_dir=str(td_path / "exp"),
+                    filename="docker_server_concepts.csv",
+                    deployment_type="docker",
+                    base_url="https://10.0.0.50:8080/bahmni",
+                    username="superman",
+                    password="secret",
+                )
+            self.assertNotEqual(ctx_exp.status, "failed", msg=f"CM-11 failed: {ctx_exp.errors}")
+            exported_csv = td_path / "exp" / "docker_server_concepts.csv"
+            self.assertTrue(exported_csv.is_file())
+            with exported_csv.open("r", encoding="utf-8-sig") as fh:
+                exp_rows = list(csv.DictReader(fh))
+            self.assertEqual(len(exp_rows), 2)
+
+            # Build a realistic IMNID import folder using exact Bahmni CSV column format
+            # containing skip-rule trigger & target concepts + multi-select + repeatable form
+            pkg = td_path / "imnid_pkg" / "Maternal"
+            pkg.mkdir(parents=True)
+            with (pkg / "concepts.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow([
+                    "uuid", "name", "description", "class", "shortname", "datatype",
+                    "units", "High Normal", "Low Normal", "Allow Decimal", "locale", "synonym.1",
+                    "answer.1", "answer.2",
+                ])
+                c_rows = [
+                    ("00000000-0000-4000-8000-000000000001", "Yes", "", "Misc", "Yes", "N/A", "", "", "", "", "en", "", "", ""),
+                    ("00000000-0000-4000-8000-000000000002", "No", "", "Misc", "No", "N/A", "", "", "", "", "en", "", "", ""),
+                    ("00000000-0000-4000-8000-000000000003", "None", "", "Misc", "None", "N/A", "", "", "", "", "en", "", "", ""),
+                    ("00000000-0000-4000-8000-000000000004", "Hypertension", "", "Misc", "HTN", "N/A", "", "", "", "", "en", "", "", ""),
+                    ("00000000-0000-4000-8000-000000000005", "LNMP known", "", "Question", "LNMP known", "Coded", "", "", "", "", "en", "", "Yes", "No"),
+                    ("00000000-0000-4000-8000-000000000006", "LNMP Date", "", "Question", "LNMP Date", "Date", "", "", "", "", "en", "", "", ""),
+                    ("00000000-0000-4000-8000-000000000007", "Maternal Chronic Conditions:", "", "Question", "MCC", "Coded", "", "", "", "", "en", "", "None", "Hypertension"),
+                    ("00000000-0000-4000-8000-000000000008", "Type of Hypertension", "", "Question", "Type HTN", "Text", "", "", "", "", "en", "", "", ""),
+                ]
+                for r in c_rows:
+                    w.writerow(r)
+            with (pkg / "concept_sets.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["uuid", "name", "description", "class", "shortname", "child.1", "child.2", "child.3", "child.4"])
+                w.writerow([
+                    "00000000-0000-4000-8000-000000000010",
+                    "APH CHART",
+                    "",
+                    "ConvSet",
+                    "APH CHART",
+                    "LNMP known",
+                    "LNMP Date",
+                    "Maternal Chronic Conditions:",
+                    "Type of Hypertension",
+                ])
+
+            # Mock ApiClient inside bahmni_concept_importer so CM-13 runs REAL planning,
+            # REAL API execution loop, REAL All Observation Templates update, and REAL config rewriter!
+            created_concepts = {}
+
+            class FakeRestSession:
+                def __init__(self):
+                    self.auth = None
+                    self.headers = {}
+                    self.verify = False
+
+                def get(self, url, **kw):
+                    r = MagicMock()
+                    r.status_code = 200
+                    r.url = url
+                    r.headers = {}
+                    r.history = []
+                    r.text = "{}"
+                    r.json.return_value = {"authenticated": True}
+                    return r
+
+                def request(self, method, url, json=None, **kw):
+                    r = MagicMock()
+                    r.status_code = 200
+                    r.url = url
+                    r.headers = {}
+                    r.history = []
+                    r.text = "{}"
+                    if method == "GET" and "/session" in url:
+                        r.json.return_value = {"authenticated": True}
+                    elif method == "GET" and "/conceptdatatype" in url:
+                        r.json.return_value = {
+                            "results": [
+                                {"uuid": "dt-na", "name": "N/A"},
+                                {"uuid": "dt-coded", "name": "Coded"},
+                                {"uuid": "dt-date", "name": "Date"},
+                                {"uuid": "dt-text", "name": "Text"},
+                                {"uuid": "dt-num", "name": "Numeric"},
+                            ]
+                        }
+                    elif method == "GET" and "/conceptclass" in url:
+                        r.json.return_value = {
+                            "results": [
+                                {"uuid": "cl-misc", "name": "Misc"},
+                                {"uuid": "cl-q", "name": "Question"},
+                                {"uuid": "cl-set", "name": "ConvSet"},
+                            ]
+                        }
+                    elif method == "GET" and f"/concept/{obs_tpl_uuid}" in url:
+                        r.json.return_value = {
+                            "uuid": obs_tpl_uuid,
+                            "display": "All Observation Templates",
+                            "set": True,
+                            "setMembers": [],
+                        }
+                    elif method == "POST" and "/concept" in url:
+                        r.status_code = 201
+                        u = (json or {}).get("uuid") or obs_tpl_uuid
+                        created_concepts[u] = json
+                        r.json.return_value = {"uuid": u}
+                    else:
+                        r.json.return_value = {"results": []}
+                    return r
+
+            hospital_app_json = json.dumps({
+                "id": "bahmni.clinical",
+                "config": {
+                    "conceptSetUI": {
+                        "Hospital Existing Form": {"allowAddMore": True},
+                    }
+                }
+            }, indent=2)
+
+            hospital_fc_js = (
+                "Bahmni.ConceptSet.FormConditions.rules = {\n"
+                "  'LNMP known': function (formName, formFieldValues) {\n"
+                "    return { show: ['Hospital Custom Field'], hide: [] };\n"
+                "  }\n"
+                "};\n"
+            )
+
+            # Test BOTH Case A (existing formConditions.js -> chained) and Case B (NO formConditions.js on fresh Docker)
+            for case_name, existing_fc in (("with_existing_fc", hospital_fc_js), ("fresh_docker_no_fc", None)):
+                deployed_capture = {}
+
+                def fake_fetch_ssh(**kw):
+                    self.assertEqual(kw["deployment_type"], "docker")
+                    return hospital_app_json, existing_fc, ([] if existing_fc else ["formConditions.js not found"])
+
+                def fake_deploy_ssh(**kw):
+                    self.assertEqual(kw["deployment_type"], "docker")
+                    if kw.get("merged_app_path"):
+                        deployed_capture["app.json"] = Path(kw["merged_app_path"]).read_text(encoding="utf-8")
+                    if kw.get("merged_fc_path"):
+                        deployed_capture["formConditions.js"] = Path(kw["merged_fc_path"]).read_text(encoding="utf-8")
+                    return {
+                        "ok": True,
+                        "deployment_type": "docker",
+                        "target_kind": "docker_mount",
+                        "host": kw["host"],
+                        "remote_clinical_dir": "/opt/bahmni-docker/bahmni-config/openmrs/apps/clinical",
+                        "remote_backup_dir": "/home/ubuntu/bahmni_config_backup_ts",
+                        "deployed_files": list(deployed_capture.keys()),
+                        "json_valid": True,
+                        "http_app_status": "200",
+                        "http_fc_status": "200",
+                    }
+
+                def fake_get_conn(sys_name):
+                    if sys_name == "bahmni_ssh":
+                        return {
+                            "base_url": "ssh://10.0.0.50:22/auto?mode=docker",
+                            "username": "ubuntu",
+                            "secret": "ubuntu_pw",
+                        }
+                    return {
+                        "base_url": "http://10.0.0.50:8080/openmrs",
+                        "username": "superman",
+                        "secret": "secret",
+                    }
+
+                ctx_imp = JobContext(f"test-cm13-{case_name}", "concepts", "legacy21_bulk_import")
+                orig_api_init = bci.ApiClient.__init__
+
+                def patched_api_init(self_api, *a, **kw):
+                    kw["session"] = FakeRestSession()
+                    kw["sleep"] = lambda _s: None
+                    return orig_api_init(self_api, *a, **kw)
+
+                with patch.object(bci.ApiClient, "__init__", patched_api_init), \
+                     patch.object(concepts_svc, "get_server_connection", side_effect=fake_get_conn), \
+                     patch("backend.modules.concepts.bahmni_config_merger.fetch_live_bahmni_configs", return_value=(None, None, None, [])), \
+                     patch("backend.modules.concepts.bahmni_ssh_deployer.fetch_configs_via_ssh", side_effect=fake_fetch_ssh), \
+                     patch("backend.modules.concepts.bahmni_ssh_deployer.deploy_configs_via_ssh", side_effect=fake_deploy_ssh), \
+                     patch("requests.get", side_effect=fake_export_get):
+                    concepts_svc.run_legacy21_bulk_import_worker(
+                        ctx_imp,
+                        export_file=str(exported_csv),
+                        folder=str(td_path / "imnid_pkg"),
+                        mode="api",
+                        apply=True,
+                        deployment_type="docker",
+                        base_url="https://10.0.0.50:8080/bahmni",
+                        username="superman",
+                        password="secret",
+                        deploy_configs_ssh=True,
+                        delay_ms=0,
+                    )
+
+                self.assertEqual(ctx_imp.status, "completed", msg=f"{case_name} failed: {ctx_imp.message} {ctx_imp.errors}")
+                self.assertIn("app.json", deployed_capture, msg=f"{case_name}: app.json not deployed")
+                self.assertIn("formConditions.js", deployed_capture, msg=f"{case_name}: formConditions.js not deployed!")
+
+                # Verify concepts + repeatable inner wrapper + All Observation Templates were actually created via API
+                self.assertGreaterEqual(len(created_concepts), 9)
+
+                # Verify deployed app.json preserves hospital entries AND adds IMNID repeatable allowAddMore
+                merged_app = json.loads(deployed_capture["app.json"])
+                csui = merged_app["config"]["conceptSetUI"]
+                self.assertIn("Hospital Existing Form", csui)
+                self.assertTrue(csui.get("APH CHART Section", {}).get("allowAddMore"))
+
+                # Execute the ACTUAL deployed formConditions.js in Node.js to prove skip rules,
+                # multi-select None exclusivity, hospital rule guard, and rule chaining ALL work!
+                fc_path = td_path / f"deployed_{case_name}_formConditions.js"
+                fc_path.write_text(deployed_capture["formConditions.js"], encoding="utf-8")
+                expect_hospital_chain = "true" if existing_fc else "false"
+                node_verify = f"""
+const fs = require('fs');
+const vm = require('vm');
+const sandbox = {{
+  Bahmni: {{ ConceptSet: {{ FormConditions: {{ rules: {{}} }} }} }},
+  console,
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(fc_path))}, 'utf8'), sandbox);
+const rules = sandbox.Bahmni.ConceptSet.FormConditions.rules;
+
+// 1. Skip pattern on 'LNMP known': 'No' hides 'LNMP Date', 'Yes' shows 'LNMP Date'
+const rNo = rules['LNMP known']('APH CHART', {{ 'LNMP known': 'No', 'LNMP Date': null }});
+if (!rNo.hide.includes('LNMP Date')) throw new Error('Expected LNMP Date hidden when LNMP known=No, got: ' + JSON.stringify(rNo));
+const rYes = rules['LNMP known']('APH CHART', {{ 'LNMP known': 'Yes', 'LNMP Date': null }});
+if (!rYes.show.includes('LNMP Date')) throw new Error('Expected LNMP Date shown when LNMP known=Yes, got: ' + JSON.stringify(rYes));
+
+// 1b. Repeatable inner section wrapper ('APH CHART Section') resolves to 'APH CHART' so skip rules work inside [+ Add Section]
+const rSecNo = rules['LNMP known']('APH CHART Section', {{ 'LNMP known': 'No', 'LNMP Date': null }});
+if (!rSecNo.hide.includes('LNMP Date')) throw new Error('Expected skip rule to work inside repeatable APH CHART Section, got: ' + JSON.stringify(rSecNo));
+
+// 2. Bidirectional hospital rule guard & chaining:
+// 2a. Pre-existing hospital rule must NOT leak 'Hospital Custom Field' into IMNID form 'APH CHART'
+if ((rYes.show || []).includes('Hospital Custom Field')) {{
+  throw new Error('Hospital rule leaked into IMNID form: ' + JSON.stringify(rYes));
+}}
+// 2b. On a non-IMNID hospital form, IMNID's 'LNMP Date' must NOT fire, while existing hospital rule MUST still fire!
+const rOtherForm = rules['LNMP known']('Other Hospital Form', {{ 'LNMP known': 'No' }});
+if ((rOtherForm.hide || []).includes('LNMP Date') || (rOtherForm.show || []).includes('LNMP Date')) {{
+  throw new Error('IMNID rule leaked into hospital form: ' + JSON.stringify(rOtherForm));
+}}
+if ({expect_hospital_chain}) {{
+  if (!(rOtherForm.show || []).includes('Hospital Custom Field')) {{
+    throw new Error('Expected existing hospital rule to remain active on hospital form, got: ' + JSON.stringify(rOtherForm));
+  }}
+}}
+
+// 3. Multi-select skip rule + None exclusivity on 'Maternal Chronic Conditions:'
+const rNone = rules['Maternal Chronic Conditions:']('APH CHART', {{ 'Maternal Chronic Conditions:': ['None'], 'Type of Hypertension': null, 'Type of Diabetes': null }});
+if (!rNone.hide.includes('Type of Hypertension')) throw new Error('Expected Type of Hypertension hidden when None, got: ' + JSON.stringify(rNone));
+const rHtn = rules['Maternal Chronic Conditions:']('APH CHART', {{ 'Maternal Chronic Conditions:': ['Hypertension'], 'Type of Hypertension': null, 'Type of Diabetes': null }});
+if (!rHtn.show.includes('Type of Hypertension')) throw new Error('Expected Type of Hypertension shown when Hypertension, got: ' + JSON.stringify(rHtn));
+const rBoth = rules['Maternal Chronic Conditions:']('APH CHART', {{ 'Maternal Chronic Conditions:': ['None', 'Hypertension'], 'Type of Hypertension': null }});
+if (!rBoth.error || !rBoth.error.toLowerCase().includes('none')) {{
+  throw new Error('Expected None exclusivity error, got: ' + JSON.stringify(rBoth));
+}}
+console.log('NODE_SKIP_RULES_OK:{case_name}');
+"""
+                proc = subprocess.run(["node", "-e", node_verify], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, msg=f"Node verify failed ({case_name}): {proc.stderr}\n{proc.stdout}")
+                self.assertIn(f"NODE_SKIP_RULES_OK:{case_name}", proc.stdout)
+
+    def test_cm16_docker_live_http_fallback_and_fresh_form_conditions(self):
+        """CM-16 standalone on Ubuntu Docker: Live HTTPS->HTTP fallback + fresh Docker with no formConditions.js."""
+        import json
+        import requests
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from backend.core.jobs.engine import JobContext
+        from backend.modules.concepts import service as concepts_svc
+        from backend.modules.concepts import bahmni_config_merger as bcm
+
+        bundled_dir = Path(__file__).resolve().parent / "bahmni_config"
+        bundled_ui = bundled_dir / "conceptSetUI.json"
+        bundled_fc = bundled_dir / "formConditions.js"
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            adapted_fc = td_path / "adapted_formConditions.js"
+            adapted_fc.write_text(
+                '// IMNID_REPEATABLE_SECTIONS: {"APH CHART Section": "APH CHART"}\n'
+                + bundled_fc.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            hospital_app_json = json.dumps({
+                "id": "bahmni.clinical",
+                "config": {
+                    "conceptSetUI": {
+                        "Hospital Existing Form": {"allowAddMore": True},
+                    }
+                }
+            }, indent=2)
+
+            fetch_urls = []
+            deployed_capture = {}
+
+            def fake_fetch_live(base_url, timeout=15, insecure=True):
+                fetch_urls.append(base_url)
+                if base_url.startswith("https://"):
+                    return None, None, None, ["Connection refused on HTTPS"]
+                # Fresh Docker HTTP server serves app.json, but NO formConditions.js
+                return hospital_app_json, None, f"{base_url}/bahmni_config/openmrs/apps/clinical", ["404 formConditions.js"]
+
+            def fake_deploy_ssh(**kw):
+                self.assertEqual(kw["deployment_type"], "docker")
+                if kw.get("merged_app_path"):
+                    deployed_capture["app.json"] = Path(kw["merged_app_path"]).read_text(encoding="utf-8")
+                if kw.get("merged_fc_path"):
+                    deployed_capture["formConditions.js"] = Path(kw["merged_fc_path"]).read_text(encoding="utf-8")
+                return {
+                    "ok": True,
+                    "deployment_type": "docker",
+                    "target_kind": "docker_mount",
+                    "host": kw["host"],
+                    "remote_clinical_dir": "/opt/bahmni-docker/bahmni-config/openmrs/apps/clinical",
+                    "remote_backup_dir": "/home/ubuntu/bahmni_config_backup_cm16",
+                    "deployed_files": list(deployed_capture.keys()),
+                    "json_valid": True,
+                    "http_app_status": "200",
+                    "http_fc_status": "200",
+                }
+
+            def fake_get_conn(sys_name):
+                if sys_name == "bahmni_ssh":
+                    return {
+                        "base_url": "ssh://10.0.0.50:22/auto?mode=docker",
+                        "username": "ubuntu",
+                        "secret": "ubuntu_pw",
+                    }
+                return {
+                    "base_url": "https://10.0.0.50:8080/bahmni",
+                    "username": "superman",
+                    "secret": "secret",
+                }
+
+            wrap_calls = []
+
+            def fake_wrap(**kw):
+                wrap_calls.append(kw["base_url"])
+                return {"wrapped": ["APH CHART"], "already_wrapped": [], "not_found": [], "errors": []}
+
+            def fake_req_get(url, **kw):
+                if url.startswith("https://"):
+                    raise requests.exceptions.ConnectionError("https refused")
+                r = MagicMock()
+                r.status_code = 200
+                return r
+
+            ctx = JobContext("test-cm16-docker-live", "concepts", "legacy21_config_merge")
+            with patch.object(bcm, "fetch_live_bahmni_configs", side_effect=fake_fetch_live), \
+                 patch.object(concepts_svc, "get_server_connection", side_effect=fake_get_conn), \
+                 patch("backend.modules.concepts.bahmni_ssh_deployer.deploy_configs_via_ssh", side_effect=fake_deploy_ssh), \
+                 patch("backend.modules.concepts.bahmni_concept_importer.ensure_repeatable_section_wrappers_on_server", side_effect=fake_wrap), \
+                 patch("requests.get", side_effect=fake_req_get):
+                concepts_svc.run_legacy21_config_merge_worker(
+                    ctx,
+                    source_mode="live",
+                    deployment_type="docker",
+                    base_url="https://10.0.0.50:8080/bahmni",
+                    generated_ui_file=str(bundled_ui),
+                    generated_fc_file=str(adapted_fc),
+                    ssh_deploy=True,
+                )
+
+            self.assertNotEqual(ctx.status, "failed", msg=f"CM-16 failed: {ctx.message} {ctx.errors}")
+            self.assertEqual(ctx.progress, 100)
+            # Verified HTTPS -> HTTP Live fallback happened
+            self.assertEqual(len(fetch_urls), 2)
+            self.assertTrue(fetch_urls[0].startswith("https://"))
+            self.assertTrue(fetch_urls[1].startswith("http://"))
+            # Verified repeatable wrapper got normalized HTTP /openmrs URL (not /bahmni/openmrs)
+            self.assertEqual(wrap_calls, ["http://10.0.0.50:8080/openmrs"])
+            # Verified BOTH app.json and newly created formConditions.js were deployed and valid JS
+            self.assertIn("app.json", deployed_capture)
+            self.assertIn("formConditions.js", deployed_capture)
+            fc_file = td_path / "cm16_fc.js"
+            fc_file.write_text(deployed_capture["formConditions.js"], encoding="utf-8")
+            proc = subprocess.run(["node", "--check", str(fc_file)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, msg=f"Node syntax check failed: {proc.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main()

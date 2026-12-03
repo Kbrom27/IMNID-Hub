@@ -178,11 +178,16 @@ def test_bahmni(base_url: str, username: Optional[str], password: Optional[str])
 
 def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
     from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        DEFAULT_DOCKER_DIR,
+        normalize_deployment_type,
         parse_ssh_target,
         test_ssh_connection,
     )
 
-    host, port, remote_dir = parse_ssh_target(base_url)
+    deploy_mode = normalize_deployment_type(None, ssh_url=base_url)
+    default_dir = DEFAULT_DOCKER_DIR if deploy_mode == "docker" else DEFAULT_CLINICAL_DIR
+    host, port, remote_dir = parse_ssh_target(base_url, default_dir=default_dir)
     if not host:
         return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH host/IP not configured"}
     if not password:
@@ -196,7 +201,8 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
             password=password,
             port=port,
             remote_clinical_dir=remote_dir,
-            timeout=10,
+            timeout=15 if deploy_mode == "docker" else 10,
+            deployment_type=deploy_mode,
         )
         elapsed = round((time.time() - start) * 1000, 1)
         if not info.get("dir_exists"):
@@ -204,18 +210,27 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
                 "ok": False,
                 "status": "error",
                 "latency_ms": elapsed,
-                "error": f"SSH login succeeded on {info.get('remote_hostname')}, but directory not found: {remote_dir}",
+                "error": info.get("message")
+                or f"SSH login succeeded on {info.get('remote_hostname')}, but directory not found: {remote_dir}",
             }
+        details: Dict[str, Any] = {
+            "platform": "Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)",
+            "hostname": info.get("remote_hostname", host),
+            "clinical_dir": info.get("remote_clinical_dir") or remote_dir,
+            "app_json_bytes": info.get("app_json_bytes", 0),
+            "formConditions_js_bytes": info.get("form_conditions_bytes", 0),
+        }
+        if deploy_mode == "docker":
+            if info.get("docker_container"):
+                details["docker_container"] = info["docker_container"]
+            if info.get("target_kind"):
+                details["target_kind"] = info["target_kind"]
+            details["persistent"] = info.get("persistent", True)
         return {
             "ok": True,
             "status": "connected",
             "latency_ms": elapsed,
-            "details": {
-                "hostname": info.get("remote_hostname", host),
-                "clinical_dir": remote_dir,
-                "app_json_bytes": info.get("app_json_bytes", 0),
-                "formConditions_js_bytes": info.get("form_conditions_bytes", 0),
-            },
+            "details": details,
         }
     except Exception as e:
         return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": str(e)}
