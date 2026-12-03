@@ -861,7 +861,7 @@ class Legacy21ExportRequest(BaseModel):
     output_dir: Optional[str] = None
     filename: Optional[str] = "concepts.csv"
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker'
+    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker' | 'windows_docker'
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -927,7 +927,7 @@ class Legacy21BulkImportRequest(BaseModel):
     mode: str = "api"
     apply: bool = False
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker'
+    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker' | 'windows_docker'
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -1041,7 +1041,7 @@ class Legacy21SshTestRequest(BaseModel):
     ssh_password: Optional[str] = None
     ssh_remote_dir: Optional[str] = None
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = None  # 'centos' | 'docker'
+    deployment_type: Optional[str] = None  # 'centos' | 'docker' | 'windows_docker'
     docker_container: Optional[str] = None
 
 
@@ -1067,7 +1067,7 @@ async def legacy21_ssh_test(
         ssh_url=req.ssh_host or saved_ssh_url,
         remote_dir=req.ssh_remote_dir,
     )
-    eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode == "docker" else DEFAULT_CLINICAL_DIR
+    eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode in ("docker", "windows_docker") else DEFAULT_CLINICAL_DIR
 
     saved_host, saved_port, saved_rdir = parse_ssh_target(saved_ssh_url, default_dir=eff_default_dir)
 
@@ -1086,7 +1086,8 @@ async def legacy21_ssh_test(
         port = int(req.ssh_port or saved_port or 22)
         remote_dir = (req.ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
 
-    username = (req.ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+    default_user = "Administrator" if deploy_mode == "windows_docker" else "root"
+    username = (req.ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_user
     password = req.ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
 
     if not host:
@@ -1110,7 +1111,7 @@ async def legacy21_ssh_test(
 class Legacy21ConfigMergeRequest(BaseModel):
     source_mode: str = "live"  # 'live' (fetch via HTTPS) | 'upload' (manual files) | 'ssh' (fetch & deploy via SSH)
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = None  # 'centos' | 'docker'
+    deployment_type: Optional[str] = None  # 'centos' | 'docker' | 'windows_docker'
     base_url: Optional[str] = None
     existing_app_file: Optional[str] = None
     existing_fc_file: Optional[str] = None

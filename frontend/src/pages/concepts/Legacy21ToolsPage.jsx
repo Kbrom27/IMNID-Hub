@@ -57,10 +57,13 @@ const Legacy21ToolsPage = () => {
           const sshEntry = data.find((c) => c.system === 'bahmni_ssh');
           if (sshEntry) {
             setSavedSshConn(sshEntry);
-            const savedIsDocker =
-              String(sshEntry.base_url || '').toLowerCase().includes('mode=docker') ||
-              String(sshEntry.base_url || '').toLowerCase().startsWith('docker:');
-            const defaultPlatform = savedIsDocker ? 'docker' : 'centos';
+            const savedUrlLow = String(sshEntry.base_url || '').toLowerCase();
+            const defaultPlatform =
+              savedUrlLow.includes('mode=windows_docker') || savedUrlLow.includes('mode=windows') || savedUrlLow.includes('mode=win_docker')
+                ? 'windows_docker'
+                : savedUrlLow.includes('mode=docker') || savedUrlLow.startsWith('docker:')
+                ? 'docker'
+                : 'centos';
             setInputs((prev) => ({
               ...prev,
               cm11_deployment_type: defaultPlatform,
@@ -128,6 +131,10 @@ const Legacy21ToolsPage = () => {
     cm16_ssh_deploy: false,
     cm16_live_ssh_deploy: false,
   });
+
+  const isDockerMode = (mode) => mode === 'docker' || mode === 'windows_docker';
+  const platformLabel = (mode) =>
+    mode === 'windows_docker' ? 'Windows Docker' : mode === 'docker' ? 'Ubuntu Docker' : 'CentOS Bare-Metal';
 
   const handleInputChange = (field, value) => {
     setInputs((prev) => ({ ...prev, [field]: value }));
@@ -463,7 +470,7 @@ const Legacy21ToolsPage = () => {
           server_type: inputs.cm16_server_type || 'bahmni',
           deployment_type: inputs.cm16_deployment_type || 'centos',
           docker_container:
-            inputs.cm16_deployment_type === 'docker'
+            isDockerMode(inputs.cm16_deployment_type)
               ? inputs.cm16_docker_container?.trim() || null
               : null,
         }),
@@ -527,11 +534,11 @@ const Legacy21ToolsPage = () => {
         add_to_obs_templates: Boolean(inputs.cm13_add_to_obs_templates),
         deploy_configs_ssh: Boolean(inputs.cm13_deploy_configs_ssh),
         docker_container:
-          inputs.cm13_deployment_type === 'docker'
+          isDockerMode(inputs.cm13_deployment_type)
             ? inputs.cm13_docker_container?.trim() || null
             : null,
         ssh_remote_dir:
-          inputs.cm13_deployment_type === 'docker'
+          isDockerMode(inputs.cm13_deployment_type)
             ? inputs.cm13_ssh_remote_dir?.trim() || null
             : null,
         check_only: Boolean(inputs.cm13_check_only),
@@ -599,7 +606,7 @@ const Legacy21ToolsPage = () => {
         ssh_password: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_password || null : null,
         ssh_remote_dir: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_remote_dir?.trim() || null : null,
         docker_container:
-          inputs.cm16_deployment_type === 'docker'
+          isDockerMode(inputs.cm16_deployment_type)
             ? inputs.cm16_docker_container?.trim() || null
             : null,
         ssh_deploy:
@@ -672,8 +679,8 @@ const Legacy21ToolsPage = () => {
                         Target:{' '}
                         <strong>
                           {inputs.cm11_server_type === 'bahmni'
-                            ? inputs.cm11_deployment_type === 'docker'
-                              ? 'Bahmni / OpenMRS 2.x (Ubuntu Docker)'
+                            ? isDockerMode(inputs.cm11_deployment_type)
+                              ? `Bahmni / OpenMRS 2.x (${platformLabel(inputs.cm11_deployment_type)})`
                               : 'Bahmni 0.93 / OpenMRS 2.x (CentOS Bare-Metal)'
                             : 'OpenMRS 3.x (Localhost)'}
                         </strong>
@@ -681,7 +688,7 @@ const Legacy21ToolsPage = () => {
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold">Platform:</span>
-                      <div className="flex rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-300 dark:border-slate-700">
+                      <div className="flex flex-wrap rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-300 dark:border-slate-700">
                         <button
                           type="button"
                           onClick={() => handleInputChange('cm11_deployment_type', 'centos')}
@@ -704,6 +711,17 @@ const Legacy21ToolsPage = () => {
                         >
                           Ubuntu (Docker)
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => handleInputChange('cm11_deployment_type', 'windows_docker')}
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            inputs.cm11_deployment_type === 'windows_docker'
+                              ? 'bg-teal-600 text-white shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                          }`}
+                        >
+                          Windows (Docker)
+                        </button>
                       </div>
                       <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold ml-1">Connection:</span>
                       <select
@@ -712,18 +730,18 @@ const Legacy21ToolsPage = () => {
                         className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="bahmni">
-                          {inputs.cm11_deployment_type === 'docker'
-                            ? 'Bahmni (Saved Connection — Ubuntu Docker)'
+                          {isDockerMode(inputs.cm11_deployment_type)
+                            ? `Bahmni (Saved Connection — ${platformLabel(inputs.cm11_deployment_type)})`
                             : 'Bahmni 0.93 (CentOS: 172.16.75.128)'}
                         </option>
                         <option value="openmrs">OpenMRS 3.x (Localhost)</option>
                       </select>
                     </div>
                   </div>
-                  {inputs.cm11_deployment_type === 'docker' && (
+                  {isDockerMode(inputs.cm11_deployment_type) && (
                     <div className="pt-2 border-t border-teal-200/70 dark:border-teal-800/70">
                       <TextInput
-                        label="Optional Ubuntu Docker Bahmni URL Override"
+                        label={`Optional ${platformLabel(inputs.cm11_deployment_type)} Bahmni URL Override`}
                         value={inputs.cm11_base_url}
                         onChange={(e) => handleInputChange('cm11_base_url', e.target.value)}
                         placeholder="Leave blank to use saved Bahmni connection, or enter e.g. https://10.0.0.10/openmrs or http://10.0.0.10:8080/openmrs"
@@ -858,8 +876,8 @@ const Legacy21ToolsPage = () => {
                           Target Server:{' '}
                           <strong>
                             {inputs.cm13_server_type === 'bahmni'
-                              ? inputs.cm13_deployment_type === 'docker'
-                                ? 'Bahmni / OpenMRS 2.x (Ubuntu Docker)'
+                              ? isDockerMode(inputs.cm13_deployment_type)
+                                ? `Bahmni / OpenMRS 2.x (${platformLabel(inputs.cm13_deployment_type)})`
                                 : 'Bahmni 0.93 / OpenMRS 2.x (CentOS: 172.16.75.128)'
                               : 'OpenMRS 3.x (Localhost)'}
                           </strong>
@@ -867,7 +885,7 @@ const Legacy21ToolsPage = () => {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold">Platform:</span>
-                        <div className="flex rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-300 dark:border-slate-700">
+                        <div className="flex flex-wrap rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-300 dark:border-slate-700">
                           <button
                             type="button"
                             onClick={() => handleInputChange('cm13_deployment_type', 'centos')}
@@ -890,6 +908,17 @@ const Legacy21ToolsPage = () => {
                           >
                             Ubuntu (Docker)
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => handleInputChange('cm13_deployment_type', 'windows_docker')}
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                              inputs.cm13_deployment_type === 'windows_docker'
+                                ? 'bg-teal-600 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                            }`}
+                          >
+                            Windows (Docker)
+                          </button>
                         </div>
                         <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold ml-1">Connection:</span>
                         <select
@@ -898,8 +927,8 @@ const Legacy21ToolsPage = () => {
                           className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
                         >
                           <option value="bahmni">
-                            {inputs.cm13_deployment_type === 'docker'
-                              ? 'Bahmni (Saved Connection — Ubuntu Docker)'
+                            {isDockerMode(inputs.cm13_deployment_type)
+                              ? `Bahmni (Saved Connection — ${platformLabel(inputs.cm13_deployment_type)})`
                               : 'Bahmni 0.93 (CentOS: 172.16.75.128)'}
                           </option>
                           <option value="openmrs">OpenMRS 3.x (Localhost)</option>
@@ -907,10 +936,10 @@ const Legacy21ToolsPage = () => {
                       </div>
                     </div>
 
-                    {inputs.cm13_deployment_type === 'docker' && (
+                    {isDockerMode(inputs.cm13_deployment_type) && (
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70">
                         <TextInput
-                          label="Optional Docker Bahmni URL Override"
+                          label={`Optional ${platformLabel(inputs.cm13_deployment_type)} URL Override`}
                           value={inputs.cm13_base_url}
                           onChange={(e) => handleInputChange('cm13_base_url', e.target.value)}
                           placeholder="Blank = saved Bahmni URL"
@@ -925,7 +954,11 @@ const Legacy21ToolsPage = () => {
                           label="Config Path Override (Optional)"
                           value={inputs.cm13_ssh_remote_dir}
                           onChange={(e) => handleInputChange('cm13_ssh_remote_dir', e.target.value)}
-                          placeholder="Blank = Auto-Discover mount/volume"
+                          placeholder={
+                            inputs.cm13_deployment_type === 'windows_docker'
+                              ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                              : 'Blank = Auto-Discover mount/volume'
+                          }
                         />
                       </div>
                     )}
@@ -1180,19 +1213,21 @@ const Legacy21ToolsPage = () => {
                       <div className="text-xs text-slate-700 dark:text-slate-300">
                         <span className="font-bold">Target Server Platform:</span>{' '}
                         <span className="text-slate-500 dark:text-slate-400">
-                          {inputs.cm16_deployment_type === 'docker'
+                          {inputs.cm16_deployment_type === 'windows_docker'
+                            ? 'Windows Docker Desktop (OpenSSH/PowerShell auto-discovers Windows bind mounts, Docker volumes, or containers)'
+                            : inputs.cm16_deployment_type === 'docker'
                             ? 'Generic Ubuntu Docker (auto-discovers bind mounts, named volumes, or containers)'
                             : 'CentOS Bare-Metal (/var/www/bahmni_config/openmrs/apps/clinical, SELinux-safe)'}
                         </span>
                       </div>
-                      <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 shrink-0">
+                      <div className="flex flex-wrap rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
                             handleInputChange('cm16_deployment_type', 'centos');
                             setSshTestResult(null);
                           }}
-                          className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                             inputs.cm16_deployment_type === 'centos'
                               ? 'bg-teal-600 text-white shadow-2xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1206,13 +1241,27 @@ const Legacy21ToolsPage = () => {
                             handleInputChange('cm16_deployment_type', 'docker');
                             setSshTestResult(null);
                           }}
-                          className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                             inputs.cm16_deployment_type === 'docker'
                               ? 'bg-teal-600 text-white shadow-2xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                           }`}
                         >
                           Ubuntu (Docker)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleInputChange('cm16_deployment_type', 'windows_docker');
+                            setSshTestResult(null);
+                          }}
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            inputs.cm16_deployment_type === 'windows_docker'
+                              ? 'bg-teal-600 text-white shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                          }`}
+                        >
+                          Windows (Docker)
                         </button>
                       </div>
                     </div>
@@ -1270,15 +1319,15 @@ const Legacy21ToolsPage = () => {
                                 }`}
                               >
                                 {inputs.cm16_live_ssh_deploy
-                                  ? `⚠️ Deploy Merged Configs to Server via SSH (${inputs.cm16_deployment_type === 'docker' ? 'Ubuntu Docker' : 'CentOS Bare-Metal'}) After HTTPS Merge`
-                                  : inputs.cm16_deployment_type === 'docker'
-                                  ? '🛡️ Local Merge Only (HTTPS Cannot Write to Ubuntu Docker Without SSH)'
+                                  ? `⚠️ Deploy Merged Configs to Server via SSH (${platformLabel(inputs.cm16_deployment_type)}) After HTTPS Merge`
+                                  : isDockerMode(inputs.cm16_deployment_type)
+                                  ? `🛡️ Local Merge Only (HTTP(S) Cannot Write to ${platformLabel(inputs.cm16_deployment_type)} Without SSH)`
                                   : '🛡️ Local Merge Only (HTTPS Cannot Write to CentOS Without SSH)'}
                               </span>
                               <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                                 {inputs.cm16_live_ssh_deploy
-                                  ? inputs.cm16_deployment_type === 'docker'
-                                    ? `Uses saved SSH (${savedSshConn.username || 'ubuntu'} @ ${savedSshConn.base_url}) to auto-discover the Docker mount/volume/container, back up originals, deploy, and verify HTTP(S).`
+                                  ? isDockerMode(inputs.cm16_deployment_type)
+                                    ? `Uses saved SSH (${savedSshConn.username || (inputs.cm16_deployment_type === 'windows_docker' ? 'Administrator' : 'ubuntu')} @ ${savedSshConn.base_url}) to auto-discover the Docker mount/volume/container, back up originals, deploy, and verify HTTP(S).`
                                     : `Apache serves /bahmni_config/ read-only over HTTPS. Uses saved SSH (${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}) to back up originals, deploy, and verify HTTP 200.`
                                   : 'Saves merged files locally only. Enable this toggle to apply them directly to the Bahmni server via SSH.'}
                               </p>
@@ -1391,20 +1440,22 @@ const Legacy21ToolsPage = () => {
                             </div>
                             <TextInput
                               label={
-                                inputs.cm16_deployment_type === 'docker'
+                                isDockerMode(inputs.cm16_deployment_type)
                                   ? 'Remote Config Path / Mount Override (Optional)'
                                   : 'Remote Clinical Config Directory Override'
                               }
                               value={inputs.cm16_ssh_remote_dir}
                               onChange={(e) => handleInputChange('cm16_ssh_remote_dir', e.target.value)}
                               placeholder={
-                                inputs.cm16_deployment_type === 'docker'
+                                inputs.cm16_deployment_type === 'windows_docker'
+                                  ? 'Leave blank to auto-discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                                  : inputs.cm16_deployment_type === 'docker'
                                   ? 'Leave blank to auto-discover Docker mount/volume/container'
                                   : '/var/www/bahmni_config/openmrs/apps/clinical'
                               }
                             />
                           </div>
-                          {inputs.cm16_deployment_type === 'docker' && (
+                          {isDockerMode(inputs.cm16_deployment_type) && (
                             <TextInput
                               label="Docker Container Name Override (Optional)"
                               value={inputs.cm16_docker_container}
@@ -1463,11 +1514,11 @@ const Legacy21ToolsPage = () => {
                               </span>
                               <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                                 {inputs.cm16_ssh_deploy
-                                  ? inputs.cm16_deployment_type === 'docker'
-                                    ? 'Auto-discovers Docker mount/volume/container, backs up originals on Ubuntu host, deploys safely, and verifies JSON + HTTP(S).'
+                                  ? isDockerMode(inputs.cm16_deployment_type)
+                                    ? `Auto-discovers Docker mount/volume/container, backs up originals on ${inputs.cm16_deployment_type === 'windows_docker' ? 'Windows' : 'Ubuntu'} host, deploys safely, and verifies JSON + HTTP(S).`
                                     : 'Creates timestamped CentOS backup, writes in-place (SELinux-safe), and verifies JSON + HTTP 200.'
-                                  : inputs.cm16_deployment_type === 'docker'
-                                    ? 'Reads server configs via SSH from Ubuntu Docker and produces merged files locally without modifying the server.'
+                                  : isDockerMode(inputs.cm16_deployment_type)
+                                    ? `Reads server configs via SSH from ${platformLabel(inputs.cm16_deployment_type)} and produces merged files locally without modifying the server.`
                                     : 'Reads server configs via SSH and produces merged files locally without modifying CentOS.'}
                               </p>
                             </div>

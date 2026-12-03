@@ -336,11 +336,13 @@ def export_legacy21_concepts(
     is_canceled_fn: Optional[Callable[[], bool]] = None,
     deployment_type: str = "centos",
 ) -> dict:
-    """Exports concepts from OpenMRS 2.1/Bahmni (CentOS bare-metal or Ubuntu Docker) into standardized CSV."""
+    """Exports concepts from OpenMRS 2.1/Bahmni (CentOS bare-metal, Ubuntu Docker, or Windows Docker) into standardized CSV."""
     log = log_fn or (lambda msg: None)
     prog = progress_fn or (lambda cur, tot, msg: None)
     is_canceled = is_canceled_fn or (lambda: False)
-    is_docker = (deployment_type or "centos").strip().lower() in ("docker", "ubuntu", "ubuntu_docker")
+    raw_dep = (deployment_type or "centos").strip().lower()
+    is_win_docker = raw_dep in ("windows_docker", "windows-docker", "windows", "win_docker", "win-docker", "win")
+    is_docker = is_win_docker or raw_dep in ("docker", "ubuntu", "ubuntu_docker", "ubuntu-docker")
 
     base = base_url.rstrip("/")
     if is_docker:
@@ -358,7 +360,8 @@ def export_legacy21_concepts(
     auth = HTTPBasicAuth(username, password)
     headers = {"Accept": "application/json"}
 
-    log(f"Exporting from: {base}" + (" [Ubuntu Docker]" if is_docker else ""))
+    docker_tag = " [Windows Docker]" if is_win_docker else (" [Ubuntu Docker]" if is_docker else "")
+    log(f"Exporting from: {base}{docker_tag}")
     log(f"Username: {username}")
 
     # Step 0: Test connection

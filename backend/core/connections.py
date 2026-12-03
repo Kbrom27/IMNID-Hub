@@ -186,22 +186,24 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
     )
 
     deploy_mode = normalize_deployment_type(None, ssh_url=base_url)
-    default_dir = DEFAULT_DOCKER_DIR if deploy_mode == "docker" else DEFAULT_CLINICAL_DIR
+    is_docker_mode = deploy_mode in ("docker", "windows_docker")
+    default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
     host, port, remote_dir = parse_ssh_target(base_url, default_dir=default_dir)
     if not host:
         return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH host/IP not configured"}
     if not password:
         return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH password not configured"}
 
+    default_user = "Administrator" if deploy_mode == "windows_docker" else "root"
     start = time.time()
     try:
         info = test_ssh_connection(
             host=host,
-            username=(username or "root").strip() or "root",
+            username=(username or default_user).strip() or default_user,
             password=password,
             port=port,
             remote_clinical_dir=remote_dir,
-            timeout=15 if deploy_mode == "docker" else 10,
+            timeout=20 if deploy_mode == "windows_docker" else (15 if deploy_mode == "docker" else 10),
             deployment_type=deploy_mode,
         )
         elapsed = round((time.time() - start) * 1000, 1)
@@ -213,14 +215,19 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
                 "error": info.get("message")
                 or f"SSH login succeeded on {info.get('remote_hostname')}, but directory not found: {remote_dir}",
             }
+        platform_name = (
+            "Windows (Docker)"
+            if deploy_mode == "windows_docker"
+            else ("Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)")
+        )
         details: Dict[str, Any] = {
-            "platform": "Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)",
+            "platform": platform_name,
             "hostname": info.get("remote_hostname", host),
             "clinical_dir": info.get("remote_clinical_dir") or remote_dir,
             "app_json_bytes": info.get("app_json_bytes", 0),
             "formConditions_js_bytes": info.get("form_conditions_bytes", 0),
         }
-        if deploy_mode == "docker":
+        if is_docker_mode:
             if info.get("docker_container"):
                 details["docker_container"] = info["docker_container"]
             if info.get("target_kind"):

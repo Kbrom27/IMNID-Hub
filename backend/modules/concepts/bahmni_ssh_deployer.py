@@ -18,9 +18,11 @@ Passwords are never written to disk or logged.
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import os
+import re
 import shlex
 import tempfile
 import time
@@ -118,28 +120,35 @@ def normalize_deployment_type(
     ssh_url: Optional[str] = None,
     remote_dir: Optional[str] = None,
 ) -> str:
-    """Resolve deployment platform to `'centos'` (default, bare-metal) or `'docker'` (Ubuntu Docker)."""
+    """Resolve deployment platform to `'centos'` (default, bare-metal), `'docker'` (Ubuntu Docker),
+    or `'windows_docker'` (Windows Docker Desktop / Windows OpenSSH)."""
     raw_mode = (deployment_type or "").strip().lower()
+    if raw_mode in ("windows_docker", "windows-docker", "windows", "win_docker", "win-docker", "win"):
+        return "windows_docker"
     if raw_mode in ("docker", "ubuntu", "ubuntu_docker", "ubuntu-docker", "container"):
         return "docker"
     if raw_mode in ("centos", "bare_metal", "bare-metal", "baremetal", "host", "legacy"):
         return "centos"
 
-    # Auto-detect from saved SSH URL query (?mode=docker) or docker:<container> spec
+    # Auto-detect from saved SSH URL query (?mode=windows_docker / ?mode=docker) or docker:<container> spec
     for candidate in (ssh_url or "", remote_dir or ""):
         s = candidate.strip()
         if not s:
             continue
         low = s.lower()
+        if "mode=windows_docker" in low or "mode=windows" in low or "mode=win_docker" in low:
+            return "windows_docker"
+        if low.startswith("ssh://"):
+            parsed = urllib.parse.urlparse(s)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if any(v.lower() in ("windows_docker", "windows-docker", "windows", "win_docker") for v in qs.get("mode", [])):
+                return "windows_docker"
+            if any(v.lower() in ("docker", "ubuntu", "ubuntu_docker") for v in qs.get("mode", [])):
+                return "docker"
         if low.startswith("docker:") or low.startswith("/docker:"):
             return "docker"
         if "mode=docker" in low:
             return "docker"
-        if low.startswith("ssh://"):
-            parsed = urllib.parse.urlparse(s)
-            qs = urllib.parse.parse_qs(parsed.query)
-            if any(v.lower() in ("docker", "ubuntu", "ubuntu_docker") for v in qs.get("mode", [])):
-                return "docker"
     return "centos"
 
 
@@ -166,13 +175,15 @@ def format_ssh_url(
     default_dir: str = DEFAULT_CLINICAL_DIR,
     deployment_type: Optional[str] = None,
 ) -> str:
-    """Normalize an SSH connection string into `ssh://<host>:<port><remote_dir>[?mode=docker]`."""
+    """Normalize an SSH connection string into `ssh://<host>:<port><remote_dir>[?mode=docker|windows_docker]`."""
     mode = normalize_deployment_type(deployment_type, ssh_url=raw_url)
-    eff_default = DEFAULT_DOCKER_DIR if mode == "docker" else default_dir
+    eff_default = DEFAULT_DOCKER_DIR if mode in ("docker", "windows_docker") else default_dir
     host, port, rdir = parse_ssh_target(raw_url, default_dir=eff_default)
     if not host:
         return (raw_url or "").strip()
     rdir_clean = "/" + rdir.lstrip("/")
+    if mode == "windows_docker":
+        return f"ssh://{host}:{port}{rdir_clean}?mode=windows_docker"
     if mode == "docker":
         return f"ssh://{host}:{port}{rdir_clean}?mode=docker"
     return f"ssh://{host}:{port}{rdir_clean}"
@@ -1336,6 +1347,967 @@ def _deploy_configs_via_ssh_docker(
 
 
 # ---------------------------------------------------------------------------
+# Generic Windows Docker Desktop SSH auto-discovery, fetch, backup & deploy
+# (Used ONLY when deployment_type == 'windows_docker'; CentOS bare-metal and
+#  Ubuntu Docker code paths remain completely untouched.)
+# ---------------------------------------------------------------------------
+def _encode_powershell(script: str) -> str:
+    """Encode a PowerShell script as UTF-16LE Base64 for `powershell -EncodedCommand`.
+
+    Works identically whether the Windows OpenSSH default shell is cmd.exe,
+    Windows PowerShell, or PowerShell 7 (pwsh), with zero shell-escaping issues.
+    """
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _ps_quote(value: str) -> str:
+    """Single-quote a string safely for PowerShell."""
+    return "'" + str(value or "").replace("'", "''") + "'"
+
+
+def _exec_powershell(cli: _SSHClient, script: str) -> Tuple[int, str, str]:
+    """Run a PowerShell script on a Windows OpenSSH host via `-EncodedCommand`."""
+    encoded = _encode_powershell(script)
+    cmd = f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+    rc, out, err = cli.exec(cmd)
+    if rc != 0 and ("not recognized" in (err + out).lower() or "not found" in (err + out).lower()):
+        pwsh_cmd = f"pwsh -NoProfile -NonInteractive -EncodedCommand {encoded}"
+        rc2, out2, err2 = cli.exec(pwsh_cmd)
+        if rc2 == 0 or ("not found" not in (err2 + out2).lower() and "not recognized" not in (err2 + out2).lower()):
+            return rc2, out2, err2
+    return rc, out, err
+
+
+def _is_linux_shell_fallback(rc: int, out: str, err: str) -> bool:
+    """Detect if the SSH endpoint is actually a POSIX/WSL2 Linux shell (no powershell.exe)."""
+    if rc == 0:
+        return False
+    combined = (err + "\n" + out).lower()
+    return rc == 127 or ("powershell" in combined and ("not found" in combined or "no such file" in combined))
+
+
+def _normalize_windows_host_path(raw_path: Optional[str]) -> str:
+    """Normalize Windows paths passed via URL or Docker Desktop mount metadata.
+
+    Handles:
+      - `/C:/bahmni-config/openmrs/apps/clinical` -> `C:\\bahmni-config\\openmrs\\apps\\clinical`
+      - `/run/desktop/mnt/host/c/bahmni-config` -> `C:\\bahmni-config`
+      - `/host_mnt/c/bahmni-config` -> `C:\\bahmni-config`
+      - `/c/bahmni-config` -> `C:\\bahmni-config`
+      - `C:\\bahmni-config\\openmrs\\apps\\clinical` -> unchanged (trailing slashes trimmed)
+    """
+    s = (raw_path or "").strip()
+    if not s:
+        return ""
+    if re.match(r"^/[A-Za-z]:", s):
+        s = s[1:]
+    for pat in (
+        r"^/run/desktop/mnt/host/([A-Za-z])(/.*)?$",
+        r"^/host_mnt/([A-Za-z])(/.*)?$",
+        r"^/mnt/([A-Za-z])(/.*)?$",
+        r"^/([A-Za-z])(/.*)$",
+    ):
+        m = re.match(pat, s)
+        if m:
+            drive = m.group(1).upper()
+            rest = (m.group(2) or "").replace("/", "\\")
+            s = f"{drive}:{rest}" if rest else f"{drive}:\\"
+            break
+    if re.match(r"^[A-Za-z]:", s):
+        s = s[0].upper() + s[1:].replace("/", "\\")
+        s = re.sub(r"\\{2,}", r"\\", s)
+        if len(s) > 3:
+            s = s.rstrip("\\")
+    return s
+
+
+def _windows_find_docker_ps_snippet() -> str:
+    """PowerShell snippet that resolves Docker Desktop CLI (`docker.exe`) into `$dockerExe`."""
+    return (
+        "$dockerExe = $null; "
+        "$cmdObj = Get-Command docker -ErrorAction SilentlyContinue; "
+        "if ($cmdObj) { $dockerExe = $cmdObj.Source } "
+        "else { "
+        "  foreach ($cand in @("
+        "    (Join-Path $env:ProgramFiles 'Docker\\Docker\\resources\\bin\\docker.exe'), "
+        "    'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe'"
+        "  )) { if ($cand -and (Test-Path -LiteralPath $cand)) { $dockerExe = $cand; break } } "
+        "}"
+    )
+
+
+def _discover_windows_docker_target(
+    cli: _SSHClient,
+    remote_clinical_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Auto-discover Bahmni clinical configs on a Windows host running Docker Desktop over OpenSSH.
+
+    Discovery priority:
+      1. Explicit Windows host path (e.g. `C:\\bahmni-config\\openmrs\\apps\\clinical`) or
+         explicit `docker:<container>[:<path>]`.
+      2. Running Docker containers via `docker ps` + `docker inspect`:
+         a. Writable Windows host bind mount (translates `/run/desktop/mnt/host/c/...`, `/host_mnt/c/...`, `C:\\...`).
+         b. Named Docker volume mounted into container (persistent via `docker cp`).
+         c. In-container clinical dir fallback (works immediately via `docker cp`; emits persistence warning).
+      3. Common Windows host directories (`C:\\bahmni-config\\...`, `C:\\bahmni_config\\...`).
+    """
+    raw_spec = (remote_clinical_dir or "").strip()
+    spec_container, spec_cdir = parse_docker_remote_spec(raw_spec)
+    explicit_container = (docker_container or "").strip() or spec_container
+
+    is_auto = (
+        not raw_spec
+        or raw_spec.lower() in ("auto", "/auto", "docker", "/docker", "windows_docker", "/windows_docker")
+        or bool(spec_container)
+        or raw_spec == DEFAULT_CLINICAL_DIR
+    )
+    explicit_host_dir = "" if is_auto else _normalize_windows_host_path(raw_spec)
+
+    # Probe host info & Docker availability in one PowerShell round-trip
+    probe_ps = (
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        + _windows_find_docker_ps_snippet() + "\n"
+        "$res = [ordered]@{\n"
+        "  hostname = $env:COMPUTERNAME\n"
+        "  user = $env:USERNAME\n"
+        "  home = $env:USERPROFILE\n"
+        "  docker_ok = $false\n"
+        "  containers = @()\n"
+        "}\n"
+        "if ($dockerExe) {\n"
+        "  $lines = & $dockerExe ps --format '{{.Names}}|{{.Image}}|{{.Ports}}' 2>$null\n"
+        "  if ($LASTEXITCODE -eq 0) {\n"
+        "    $res.docker_ok = $true\n"
+        "    foreach ($ln in $lines) { if ($ln -and $ln.Trim()) { $res.containers += $ln.Trim() } }\n"
+        "  }\n"
+        "}\n"
+        "Write-Output ($res | ConvertTo-Json -Compress -Depth 4)\n"
+    )
+    rc, out, err = _exec_powershell(cli, probe_ps)
+    if _is_linux_shell_fallback(rc, out, err):
+        return {"linux_fallback": True}
+    if rc != 0:
+        raise RuntimeError(f"Windows SSH PowerShell probe failed (exit {rc}): {(err or out).strip()}")
+
+    probe_json_line = ""
+    for ln in reversed(out.splitlines()):
+        s = ln.strip()
+        if s.startswith("{") and s.endswith("}"):
+            probe_json_line = s
+            break
+    try:
+        probe = json.loads(probe_json_line) if probe_json_line else {}
+    except json.JSONDecodeError:
+        probe = {}
+
+    hostname = str(probe.get("hostname") or cli.host)
+    docker_ok = bool(probe.get("docker_ok"))
+    raw_containers = probe.get("containers") or []
+    if isinstance(raw_containers, str):
+        raw_containers = [raw_containers] if raw_containers.strip() else []
+
+    containers: List[Tuple[str, str, str]] = []
+    for ln in raw_containers:
+        parts = str(ln).split("|", 2)
+        if parts and parts[0].strip():
+            containers.append((
+                parts[0].strip(),
+                parts[1].strip() if len(parts) > 1 else "",
+                parts[2].strip() if len(parts) > 2 else "",
+            ))
+    containers.sort(key=lambda t: (_docker_priority_score(t[0], t[1]), t[0]))
+
+    def _probe_win_host_dir(base_dir: str) -> Optional[Dict[str, Any]]:
+        norm_base = _normalize_windows_host_path(base_dir)
+        if not norm_base:
+            return None
+        cands = [norm_base]
+        low_b = norm_base.lower()
+        if not low_b.endswith("\\openmrs\\apps\\clinical"):
+            cands.append(norm_base.rstrip("\\") + "\\openmrs\\apps\\clinical")
+            cands.append(norm_base.rstrip("\\") + "\\bahmni_config\\openmrs\\apps\\clinical")
+            cands.append(norm_base.rstrip("\\") + "\\bahmni-config\\openmrs\\apps\\clinical")
+        ps_cands = ", ".join(_ps_quote(c) for c in cands)
+        chk_ps = (
+            "$ErrorActionPreference = 'SilentlyContinue'\n"
+            f"$cands = @({ps_cands})\n"
+            "foreach ($d in $cands) {\n"
+            "  if (Test-Path -LiteralPath $d -PathType Container) {\n"
+            "    $appPath = Join-Path $d 'app.json'\n"
+            "    $fcPath = Join-Path $d 'formConditions.js'\n"
+            "    $appBytes = if (Test-Path -LiteralPath $appPath -PathType Leaf) { (Get-Item -LiteralPath $appPath).Length } else { -1 }\n"
+            "    $fcBytes = if (Test-Path -LiteralPath $fcPath -PathType Leaf) { (Get-Item -LiteralPath $fcPath).Length } else { -1 }\n"
+            "    $writable = $false\n"
+            "    try {\n"
+            "      $tf = Join-Path $d ('.imnid_wtest_' + [guid]::NewGuid().ToString('N'))\n"
+            "      [IO.File]::WriteAllText($tf, '')\n"
+            "      Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue\n"
+            "      $writable = $true\n"
+            "    } catch { $writable = $false }\n"
+            "    $obj = [ordered]@{ found = $true; dir = $d; app_bytes = $appBytes; fc_bytes = $fcBytes; writable = $writable }\n"
+            "    Write-Output ($obj | ConvertTo-Json -Compress)\n"
+            "    exit 0\n"
+            "  }\n"
+            "}\n"
+            "Write-Output '{\"found\":false}'\n"
+        )
+        rc_d, out_d, _ = _exec_powershell(cli, chk_ps)
+        if rc_d != 0:
+            return None
+        for ln in reversed(out_d.splitlines()):
+            s = ln.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    info = json.loads(s)
+                    if info.get("found"):
+                        return {
+                            "dir": str(info.get("dir") or norm_base),
+                            "app_bytes": int(info.get("app_bytes", -1)),
+                            "fc_bytes": int(info.get("fc_bytes", -1)),
+                            "writable": bool(info.get("writable", False)),
+                        }
+                except (ValueError, TypeError):
+                    pass
+                break
+        return None
+
+    def _probe_win_container_dir(cname: str, candidate_dirs: List[str]) -> Optional[Tuple[str, int, int]]:
+        dirs_ps = ", ".join(_ps_quote(d) for d in candidate_dirs)
+        chk_ps = (
+            "$ErrorActionPreference = 'SilentlyContinue'\n"
+            + _windows_find_docker_ps_snippet() + "\n"
+            f"$cname = {_ps_quote(cname)}\n"
+            f"$dirs = @({dirs_ps})\n"
+            "foreach ($d in $dirs) {\n"
+            "  $shCmd = \"if [ -d '$d' ] && ( [ -f '$d/app.json' ] || [ -f '$d/formConditions.js' ] ); then "
+            "echo HIT=$d; "
+            "[ -f '$d/app.json' ] && echo APP_BYTES=$(wc -c < '$d/app.json') || echo APP_BYTES=-1; "
+            "[ -f '$d/formConditions.js' ] && echo FC_BYTES=$(wc -c < '$d/formConditions.js') || echo FC_BYTES=-1; fi\"\n"
+            "  $out = & $dockerExe exec $cname sh -c $shCmd 2>$null\n"
+            "  if ($LASTEXITCODE -eq 0 -and ($out -join \"`n\") -match 'HIT=') {\n"
+            "    $hit = ''; $ab = -1; $fb = -1\n"
+            "    foreach ($l in $out) {\n"
+            "      if ($l -like 'HIT=*') { $hit = $l.Substring(4).Trim() }\n"
+            "      elseif ($l -like 'APP_BYTES=*') { [void][int]::TryParse($l.Substring(10).Trim(), [ref]$ab) }\n"
+            "      elseif ($l -like 'FC_BYTES=*') { [void][int]::TryParse($l.Substring(9).Trim(), [ref]$fb) }\n"
+            "    }\n"
+            "    if ($hit) {\n"
+            "      Write-Output (@{ hit = $hit; app_bytes = $ab; fc_bytes = $fb } | ConvertTo-Json -Compress)\n"
+            "      exit 0\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+            "Write-Output '{}'\n"
+        )
+        rc_c, out_c, _ = _exec_powershell(cli, chk_ps)
+        if rc_c != 0:
+            return None
+        for ln in reversed(out_c.splitlines()):
+            s = ln.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    info = json.loads(s)
+                    if info.get("hit"):
+                        return str(info["hit"]), int(info.get("app_bytes", -1)), int(info.get("fc_bytes", -1))
+                except (ValueError, TypeError):
+                    pass
+                break
+        return None
+
+    # 1. Explicit Windows host path override
+    if explicit_host_dir:
+        hinfo = _probe_win_host_dir(explicit_host_dir)
+        if hinfo:
+            return {
+                "found": True,
+                "kind": "windows_host",
+                "host_dir": hinfo["dir"],
+                "container": explicit_container,
+                "container_dir": None,
+                "persistent": True,
+                "can_write": hinfo["writable"],
+                "app_bytes": hinfo["app_bytes"],
+                "fc_bytes": hinfo["fc_bytes"],
+                "hostname": hostname,
+                "docker_ok": docker_ok,
+                "containers": [c[0] for c in containers],
+                "display_target": hinfo["dir"],
+                "notes": [],
+            }
+        return {
+            "found": False,
+            "kind": "windows_host",
+            "host_dir": explicit_host_dir,
+            "container": explicit_container,
+            "container_dir": None,
+            "persistent": True,
+            "can_write": False,
+            "app_bytes": -1,
+            "fc_bytes": -1,
+            "hostname": hostname,
+            "docker_ok": docker_ok,
+            "containers": [c[0] for c in containers],
+            "display_target": explicit_host_dir,
+            "notes": [f"Explicit Windows directory '{explicit_host_dir}' was not found on {hostname}."],
+        }
+
+    notes: List[str] = []
+
+    # 2. Docker Desktop container & mount auto-discovery
+    if docker_ok and containers:
+        scan_containers = containers
+        if explicit_container:
+            matched = [c for c in containers if c[0] == explicit_container or explicit_container.lower() in c[0].lower()]
+            if not matched:
+                return {
+                    "found": False,
+                    "kind": "windows_docker_container",
+                    "host_dir": None,
+                    "container": explicit_container,
+                    "container_dir": spec_cdir,
+                    "persistent": False,
+                    "can_write": False,
+                    "app_bytes": -1,
+                    "fc_bytes": -1,
+                    "hostname": hostname,
+                    "docker_ok": True,
+                    "containers": [c[0] for c in containers],
+                    "display_target": f"docker:{explicit_container}",
+                    "notes": [
+                        f"Docker container '{explicit_container}' is not running on {hostname}. "
+                        f"Running containers: {', '.join(c[0] for c in containers[:10])}"
+                    ],
+                }
+            scan_containers = matched
+
+        in_container_fallback: Optional[Dict[str, Any]] = None
+
+        for cname, cimg, _cports in scan_containers:
+            # Inspect mounts natively via PowerShell ConvertFrom-Json
+            insp_ps = (
+                "$ErrorActionPreference = 'SilentlyContinue'\n"
+                + _windows_find_docker_ps_snippet() + "\n"
+                f"$raw = & $dockerExe inspect {_ps_quote(cname)} 2>$null\n"
+                "if ($LASTEXITCODE -eq 0 -and $raw) {\n"
+                "  $obj = ($raw -join \"`n\") | ConvertFrom-Json\n"
+                "  $mounts = @()\n"
+                "  foreach ($m in $obj[0].Mounts) {\n"
+                "    $mounts += [ordered]@{ type = [string]$m.Type; source = [string]$m.Source; dest = [string]$m.Destination; rw = [bool]$m.RW; name = [string]$m.Name }\n"
+                "  }\n"
+                "  Write-Output (@{ mounts = $mounts } | ConvertTo-Json -Compress -Depth 4)\n"
+                "} else { Write-Output '{\"mounts\":[]}' }\n"
+            )
+            rc_i, out_i, _ = _exec_powershell(cli, insp_ps)
+            mounts: List[Dict[str, Any]] = []
+            if rc_i == 0:
+                for ln in reversed(out_i.splitlines()):
+                    s = ln.strip()
+                    if s.startswith("{") and s.endswith("}"):
+                        try:
+                            parsed_m = json.loads(s).get("mounts") or []
+                            if isinstance(parsed_m, dict):
+                                parsed_m = [parsed_m]
+                            mounts = parsed_m
+                        except ValueError:
+                            pass
+                        break
+
+            # 2a. Prefer writable Windows host bind mounts
+            named_volume_dests: List[Tuple[str, str, bool]] = []
+            for m in mounts:
+                mtype = str(m.get("type") or "").lower()
+                msrc = str(m.get("source") or "").strip()
+                mdst = str(m.get("dest") or "").strip().rstrip("/")
+                mrw = bool(m.get("rw", True))
+                mname = str(m.get("name") or "").strip()
+                if not mdst:
+                    continue
+                if mtype == "bind" and msrc:
+                    if not (
+                        "bahmni" in mdst.lower()
+                        or "clinical" in mdst.lower()
+                        or "config" in mdst.lower()
+                        or "openmrs" in mdst.lower()
+                        or "htdocs" in mdst.lower()
+                        or "www" in mdst.lower()
+                        or "bahmni" in msrc.lower()
+                        or "config" in msrc.lower()
+                    ):
+                        continue
+                    win_src = _normalize_windows_host_path(msrc)
+                    hinfo = _probe_win_host_dir(win_src)
+                    if hinfo and (hinfo["app_bytes"] >= 0 or hinfo["fc_bytes"] >= 0):
+                        if not mrw:
+                            notes.append(
+                                f"Container '{cname}' mounts '{hinfo['dir']}' as read-only (:ro) inside container, "
+                                "editing Windows host path directly so changes persist."
+                            )
+                        return {
+                            "found": True,
+                            "kind": "windows_bind_mount",
+                            "host_dir": hinfo["dir"],
+                            "container": cname,
+                            "container_dir": mdst,
+                            "persistent": True,
+                            "can_write": hinfo["writable"],
+                            "app_bytes": hinfo["app_bytes"],
+                            "fc_bytes": hinfo["fc_bytes"],
+                            "hostname": hostname,
+                            "docker_ok": True,
+                            "containers": [c[0] for c in containers],
+                            "display_target": f"{hinfo['dir']} (Windows bind mount of {cname})",
+                            "notes": notes,
+                        }
+                elif mtype == "volume":
+                    named_volume_dests.append((mdst, mname, mrw))
+
+            # 2b. Check inside container (persistent if inside a named Docker volume, else ephemeral fallback)
+            cand_dirs = [spec_cdir] if spec_cdir else list(DOCKER_IN_CONTAINER_CLINICAL_DIRS)
+            for mdst, _mname, _mrw in named_volume_dests:
+                if mdst.lower().endswith("/openmrs/apps/clinical"):
+                    cand_dirs.insert(0, mdst)
+                elif any(k in mdst.lower() for k in ("bahmni_config", "bahmni-config", "config", "htdocs")):
+                    cand_dirs.insert(0, mdst + "/openmrs/apps/clinical")
+                    cand_dirs.insert(1, mdst + "/bahmni_config/openmrs/apps/clinical")
+            # Deduplicate preserving priority
+            seen_d: set = set()
+            uniq_dirs = [d for d in cand_dirs if d and not (d in seen_d or seen_d.add(d))]
+
+            cprobe = _probe_win_container_dir(cname, uniq_dirs)
+            if cprobe:
+                hit_dir, ab, fb = cprobe
+                matched_vol = None
+                for mdst, mname, mrw in named_volume_dests:
+                    if hit_dir == mdst or hit_dir.startswith(mdst.rstrip("/") + "/"):
+                        matched_vol = (mdst, mname, mrw)
+                        break
+                if matched_vol is not None:
+                    vol_name = matched_vol[1] or matched_vol[0]
+                    return {
+                        "found": True,
+                        "kind": "windows_docker_volume",
+                        "host_dir": None,
+                        "container": cname,
+                        "container_dir": hit_dir,
+                        "persistent": True,
+                        "can_write": bool(matched_vol[2]),
+                        "app_bytes": ab,
+                        "fc_bytes": fb,
+                        "hostname": hostname,
+                        "docker_ok": True,
+                        "containers": [c[0] for c in containers],
+                        "display_target": f"docker:{cname}:{hit_dir} (Docker volume '{vol_name}')",
+                        "notes": notes,
+                    }
+                if in_container_fallback is None:
+                    in_container_fallback = {
+                        "found": True,
+                        "kind": "windows_docker_container",
+                        "host_dir": None,
+                        "container": cname,
+                        "container_dir": hit_dir,
+                        "persistent": False,
+                        "can_write": True,
+                        "app_bytes": ab,
+                        "fc_bytes": fb,
+                        "hostname": hostname,
+                        "docker_ok": True,
+                        "containers": [c[0] for c in containers],
+                        "display_target": f"docker:{cname}:{hit_dir} (in-container on Windows Docker)",
+                        "notes": notes + [
+                            f"No Windows host bind-mount or named volume detected for '{cname}:{hit_dir}'. "
+                            "Files will be copied into the running container via 'docker cp' "
+                            "(takes effect immediately, but recreating the container without a volume would reset it)."
+                        ],
+                    }
+
+        if in_container_fallback is not None:
+            return in_container_fallback
+
+    # 3. Fallback: common Windows host clinical config directories
+    for fallback_win in (
+        "C:\\bahmni-docker\\bahmni-config\\openmrs\\apps\\clinical",
+        "C:\\bahmni-config\\openmrs\\apps\\clinical",
+        "C:\\bahmni_config\\openmrs\\apps\\clinical",
+    ):
+        hinfo = _probe_win_host_dir(fallback_win)
+        if hinfo:
+            return {
+                "found": True,
+                "kind": "windows_host",
+                "host_dir": hinfo["dir"],
+                "container": None,
+                "container_dir": None,
+                "persistent": True,
+                "can_write": hinfo["writable"],
+                "app_bytes": hinfo["app_bytes"],
+                "fc_bytes": hinfo["fc_bytes"],
+                "hostname": hostname,
+                "docker_ok": docker_ok,
+                "containers": [c[0] for c in containers],
+                "display_target": hinfo["dir"],
+                "notes": notes,
+            }
+
+    if not docker_ok:
+        notes.append(
+            "Docker Desktop CLI ('docker.exe') was not reachable or Docker Desktop is not running for this Windows SSH user. "
+            "Ensure Docker Desktop is running, or enter the explicit Windows host path (e.g. C:\\bahmni-config\\openmrs\\apps\\clinical)."
+        )
+    elif not containers:
+        notes.append(f"Docker Desktop is reachable on {hostname}, but no running containers were found.")
+    else:
+        notes.append(
+            f"Scanned {len(containers)} running container(s) on {hostname} ({', '.join(c[0] for c in containers[:8])}) "
+            "but could not locate openmrs/apps/clinical/app.json. Specify the Windows host path or container name."
+        )
+
+    return {
+        "found": False,
+        "kind": "windows_docker",
+        "host_dir": None,
+        "container": explicit_container,
+        "container_dir": spec_cdir,
+        "persistent": False,
+        "can_write": False,
+        "app_bytes": -1,
+        "fc_bytes": -1,
+        "hostname": hostname,
+        "docker_ok": docker_ok,
+        "containers": [c[0] for c in containers],
+        "display_target": raw_spec or "auto",
+        "notes": notes,
+    }
+
+
+def _test_ssh_connection_windows_docker(
+    host: str,
+    username: str,
+    password: str,
+    port: int = 22,
+    remote_clinical_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+    timeout: int = 20,
+) -> Dict[str, Any]:
+    clean_host = parse_ssh_host(host)
+    if not clean_host:
+        raise ValueError("SSH host/IP is required.")
+    if not (username or "").strip():
+        raise ValueError("SSH username is required.")
+    if not password:
+        raise ValueError("SSH password is required.")
+
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        tgt = _discover_windows_docker_target(
+            cli,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+        )
+
+    if tgt.get("linux_fallback"):
+        res = _test_ssh_connection_docker(
+            host=host,
+            username=username,
+            password=password,
+            port=port,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+            timeout=timeout,
+        )
+        res["deployment_type"] = "windows_docker"
+        return res
+
+    app_b = tgt["app_bytes"]
+    fc_b = tgt["fc_bytes"]
+    found = bool(tgt["found"])
+    note_suffix = (" " + " ".join(tgt["notes"])) if tgt.get("notes") else ""
+
+    if found:
+        effective_dir = (
+            tgt["host_dir"]
+            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir")
+            else f"docker:{tgt['container']}:{tgt['container_dir']}"
+        )
+        msg = (
+            f"Connected to Windows Docker host {tgt['hostname']} ({clean_host}:{port}). "
+            f"Discovered {tgt['display_target']} with app.json ({app_b if app_b >= 0 else 'missing'} B) "
+            f"and formConditions.js ({fc_b if fc_b >= 0 else 'missing'} B).{note_suffix}"
+        )
+    else:
+        effective_dir = tgt.get("display_target") or (remote_clinical_dir or "auto")
+        msg = (
+            f"SSH login succeeded on Windows host {tgt['hostname']} ({clean_host}:{port}), "
+            f"but Bahmni clinical configs were not located.{note_suffix}"
+        )
+
+    return {
+        "ok": True,
+        "deployment_type": "windows_docker",
+        "target_kind": tgt["kind"],
+        "docker_container": tgt["container"],
+        "container_dir": tgt["container_dir"],
+        "persistent": tgt["persistent"],
+        "display_target": tgt["display_target"],
+        "containers": tgt.get("containers", []),
+        "host": clean_host,
+        "port": int(port or 22),
+        "username": username.strip(),
+        "remote_hostname": tgt["hostname"],
+        "remote_clinical_dir": effective_dir,
+        "dir_exists": found,
+        "can_write_direct": bool(tgt["can_write"]),
+        "can_sudo": False,
+        "app_json_exists": app_b >= 0,
+        "app_json_bytes": app_b if app_b >= 0 else 0,
+        "form_conditions_exists": fc_b >= 0,
+        "form_conditions_bytes": fc_b if fc_b >= 0 else 0,
+        "message": msg.strip(),
+    }
+
+
+def _win_read_b64_file(cli: _SSHClient, win_path: str) -> Optional[str]:
+    ps = (
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        f"$p = {_ps_quote(win_path)}\n"
+        "if (Test-Path -LiteralPath $p -PathType Leaf) {\n"
+        "  $b = [IO.File]::ReadAllBytes($p)\n"
+        "  Write-Output ('IMNID_B64:' + [Convert]::ToBase64String($b))\n"
+        "}\n"
+    )
+    rc, out, _ = _exec_powershell(cli, ps)
+    if rc != 0:
+        return None
+    for ln in out.splitlines():
+        if ln.startswith("IMNID_B64:"):
+            raw = base64.b64decode(ln[len("IMNID_B64:"):].strip())
+            return raw.decode("utf-8-sig", errors="replace")
+    return None
+
+
+def _win_read_docker_cp_file(cli: _SSHClient, cname: str, container_path: str) -> Optional[str]:
+    token = uuid.uuid4().hex[:8]
+    ps = (
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        + _windows_find_docker_ps_snippet() + "\n"
+        f"$tmp = Join-Path $env:TEMP ('imnid_read_{token}_' + [guid]::NewGuid().ToString('N'))\n"
+        f"& $dockerExe cp {_ps_quote(f'{cname}:{container_path}')} $tmp 2>$null | Out-Null\n"
+        "if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {\n"
+        "  $b = [IO.File]::ReadAllBytes($tmp)\n"
+        "  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue\n"
+        "  Write-Output ('IMNID_B64:' + [Convert]::ToBase64String($b))\n"
+        "} else {\n"
+        "  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue\n"
+        "}\n"
+    )
+    rc, out, _ = _exec_powershell(cli, ps)
+    if rc != 0:
+        return None
+    for ln in out.splitlines():
+        if ln.startswith("IMNID_B64:"):
+            raw = base64.b64decode(ln[len("IMNID_B64:"):].strip())
+            return raw.decode("utf-8-sig", errors="replace")
+    return None
+
+
+def _fetch_configs_via_ssh_windows_docker(
+    host: str,
+    username: str,
+    password: str,
+    port: int = 22,
+    remote_clinical_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+    timeout: int = 25,
+) -> Tuple[Optional[str], Optional[str], List[str]]:
+    clean_host = parse_ssh_host(host)
+    warnings: List[str] = []
+
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        tgt = _discover_windows_docker_target(
+            cli,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+        )
+        if tgt.get("linux_fallback"):
+            return _fetch_configs_via_ssh_docker(
+                host=host,
+                username=username,
+                password=password,
+                port=port,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+                timeout=timeout,
+            )
+        if not tgt["found"]:
+            warnings.extend(tgt.get("notes") or [f"Bahmni clinical configs not found on Windows Docker host {clean_host}."])
+            return None, None, warnings
+
+        warnings.extend(tgt.get("notes") or [])
+
+        if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+            hdir = tgt["host_dir"].rstrip("\\")
+            app_text = _win_read_b64_file(cli, f"{hdir}\\app.json")
+            fc_text = _win_read_b64_file(cli, f"{hdir}\\formConditions.js")
+            if app_text is None:
+                warnings.append(f"app.json not found at {hdir}\\app.json on {clean_host}")
+            if fc_text is None:
+                warnings.append(f"formConditions.js not found at {hdir}\\formConditions.js on {clean_host}")
+            return app_text, fc_text, warnings
+
+        cname = tgt["container"]
+        cdir = (tgt["container_dir"] or "").rstrip("/")
+        app_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/app.json")
+        fc_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/formConditions.js")
+        if app_text is None:
+            warnings.append(f"app.json not found in Windows Docker container {cname}:{cdir}/app.json")
+        if fc_text is None:
+            warnings.append(f"formConditions.js not found in Windows Docker container {cname}:{cdir}/formConditions.js")
+        return app_text, fc_text, warnings
+
+
+def _build_windows_http_verify_ps(verify_base_url: Optional[str]) -> str:
+    """Build a PowerShell snippet that checks HTTP(S) status for app.json and formConditions.js."""
+    candidates: List[str] = []
+    if verify_base_url:
+        raw = verify_base_url.strip()
+        if "://" not in raw:
+            raw = "https://" + raw
+        p = urllib.parse.urlparse(raw)
+        if p.netloc:
+            port_part = f":{p.port}" if p.port else ""
+            sc = p.scheme.lower() or "https"
+            candidates.append(f"{sc}://localhost{port_part}")
+            other = "http" if sc == "https" else "https"
+            candidates.append(f"{other}://localhost{port_part}")
+    for default_c in ("https://localhost", "http://localhost", "http://localhost:8080", "https://localhost:8443"):
+        if default_c not in candidates:
+            candidates.append(default_c)
+
+    cands_ps = ", ".join(_ps_quote(c) for c in candidates[:6])
+    return (
+        f"$verifyBases = @({cands_ps})\n"
+        "$httpApp = ''; $httpFc = ''\n"
+        "foreach ($vb in $verifyBases) {\n"
+        "  $codeA = ''\n"
+        "  if (Get-Command curl.exe -ErrorAction SilentlyContinue) {\n"
+        "    $codeA = (& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/app.json\" 2>$null)\n"
+        "    if ($codeA -eq '200') {\n"
+        "      $httpApp = $codeA\n"
+        "      $httpFc = (& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/formConditions.js\" 2>$null)\n"
+        "      break\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "Write-Output \"HTTP_APP=$httpApp\"\n"
+        "Write-Output \"HTTP_FC=$httpFc\"\n"
+    )
+
+
+def _deploy_configs_via_ssh_windows_docker(
+    host: str,
+    username: str,
+    password: str,
+    merged_app_path: Optional[str] = None,
+    merged_fc_path: Optional[str] = None,
+    port: int = 22,
+    remote_clinical_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+    verify_base_url: Optional[str] = None,
+    timeout: int = 30,
+) -> Dict[str, Any]:
+    """Back up existing configs on Windows host, deploy merged files into Windows bind mount
+    or Docker Desktop volume/container, and verify JSON + HTTP serving."""
+    clean_host = parse_ssh_host(host)
+    if not clean_host:
+        raise ValueError("SSH host/IP is required.")
+    if not merged_app_path and not merged_fc_path:
+        raise ValueError("No merged config files to deploy.")
+
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    token = uuid.uuid4().hex[:8]
+    deployed_files: List[str] = []
+    persistence_warning = ""
+
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        tgt = _discover_windows_docker_target(
+            cli,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+        )
+        if tgt.get("linux_fallback"):
+            res = _deploy_configs_via_ssh_docker(
+                host=host,
+                username=username,
+                password=password,
+                merged_app_path=merged_app_path,
+                merged_fc_path=merged_fc_path,
+                port=port,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+                verify_base_url=verify_base_url,
+                timeout=timeout,
+            )
+            res["deployment_type"] = "windows_docker"
+            return res
+
+        if not tgt["found"]:
+            detail = " ".join(tgt.get("notes") or []) or "Bahmni clinical config directory not found on Windows Docker host."
+            raise RuntimeError(detail)
+
+        # Stage uploaded files in user's SSH home directory (works reliably with Windows OpenSSH SFTP)
+        stage_app_name = f"imnid_deploy_{token}_app.json"
+        stage_fc_name = f"imnid_deploy_{token}_formConditions.js"
+
+        if merged_app_path and os.path.isfile(merged_app_path):
+            cli.upload_file(merged_app_path, stage_app_name)
+            deployed_files.append("app.json")
+        if merged_fc_path and os.path.isfile(merged_fc_path):
+            cli.upload_file(merged_fc_path, stage_fc_name)
+            deployed_files.append("formConditions.js")
+
+        if not deployed_files:
+            raise ValueError("No readable merged config files found to deploy.")
+
+        verify_http_ps = _build_windows_http_verify_ps(verify_base_url)
+
+        if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+            hdir = tgt["host_dir"].rstrip("\\")
+            deploy_ps = (
+                "$ErrorActionPreference = 'Stop'\n"
+                f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
+                "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                f"$hdir = {_ps_quote(hdir)}\n"
+                "foreach ($f in @('app.json', 'formConditions.js')) {\n"
+                "  $src = Join-Path $hdir $f\n"
+                "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force }\n"
+                "}\n"
+                f"$stApp = Join-Path $env:USERPROFILE {_ps_quote(stage_app_name)}\n"
+                f"$stFc = Join-Path $env:USERPROFILE {_ps_quote(stage_fc_name)}\n"
+                + (
+                    "if (Test-Path -LiteralPath $stApp -PathType Leaf) {\n"
+                    "  [IO.File]::WriteAllBytes((Join-Path $hdir 'app.json'), [IO.File]::ReadAllBytes($stApp))\n"
+                    "}\n"
+                    if "app.json" in deployed_files
+                    else ""
+                )
+                + (
+                    "if (Test-Path -LiteralPath $stFc -PathType Leaf) {\n"
+                    "  [IO.File]::WriteAllBytes((Join-Path $hdir 'formConditions.js'), [IO.File]::ReadAllBytes($stFc))\n"
+                    "}\n"
+                    if "formConditions.js" in deployed_files
+                    else ""
+                )
+                + "Remove-Item -LiteralPath $stApp, $stFc -Force -ErrorAction SilentlyContinue\n"
+                "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                "$jsonValid = '0'\n"
+                "$appDst = Join-Path $hdir 'app.json'\n"
+                "if (Test-Path -LiteralPath $appDst -PathType Leaf) {\n"
+                "  try { $null = [IO.File]::ReadAllText($appDst, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json; $jsonValid = '1' } catch { $jsonValid = '0' }\n"
+                "}\n"
+                "Write-Output \"JSON_VALID=$jsonValid\"\n"
+                + verify_http_ps
+            )
+            rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+            if rc != 0:
+                raise RuntimeError(
+                    f"Windows Docker host deployment to '{hdir}' failed (exit {rc}): {(err2 or out2).strip()}"
+                )
+            effective_dir = hdir
+        else:
+            cname = tgt["container"]
+            cdir = (tgt["container_dir"] or "").rstrip("/")
+            deploy_ps = (
+                "$ErrorActionPreference = 'Stop'\n"
+                + _windows_find_docker_ps_snippet() + "\n"
+                "if (-not $dockerExe) { throw 'docker.exe not found on Windows host' }\n"
+                f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
+                "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                f"$cname = {_ps_quote(cname)}\n"
+                f"$cdir = {_ps_quote(cdir)}\n"
+                "& $dockerExe cp \"${cname}:${cdir}/app.json\" (Join-Path $bdir 'app.json') 2>$null | Out-Null\n"
+                "& $dockerExe cp \"${cname}:${cdir}/formConditions.js\" (Join-Path $bdir 'formConditions.js') 2>$null | Out-Null\n"
+                f"$stApp = Join-Path $env:USERPROFILE {_ps_quote(stage_app_name)}\n"
+                f"$stFc = Join-Path $env:USERPROFILE {_ps_quote(stage_fc_name)}\n"
+                + (
+                    "if (Test-Path -LiteralPath $stApp -PathType Leaf) {\n"
+                    "  & $dockerExe cp $stApp \"${cname}:${cdir}/app.json\"\n"
+                    "  if ($LASTEXITCODE -ne 0) { throw \"docker cp app.json failed ($LASTEXITCODE)\" }\n"
+                    "  & $dockerExe exec $cname chmod 0644 \"${cdir}/app.json\" 2>$null | Out-Null\n"
+                    "}\n"
+                    if "app.json" in deployed_files
+                    else ""
+                )
+                + (
+                    "if (Test-Path -LiteralPath $stFc -PathType Leaf) {\n"
+                    "  & $dockerExe cp $stFc \"${cname}:${cdir}/formConditions.js\"\n"
+                    "  if ($LASTEXITCODE -ne 0) { throw \"docker cp formConditions.js failed ($LASTEXITCODE)\" }\n"
+                    "  & $dockerExe exec $cname chmod 0644 \"${cdir}/formConditions.js\" 2>$null | Out-Null\n"
+                    "}\n"
+                    if "formConditions.js" in deployed_files
+                    else ""
+                )
+                + "Remove-Item -LiteralPath $stApp, $stFc -Force -ErrorAction SilentlyContinue\n"
+                "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                "$jsonValid = '0'\n"
+                f"$vtmp = Join-Path $env:TEMP 'imnid_verify_{token}_app.json'\n"
+                "& $dockerExe cp \"${cname}:${cdir}/app.json\" $vtmp 2>$null | Out-Null\n"
+                "if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $vtmp -PathType Leaf)) {\n"
+                "  try { $null = [IO.File]::ReadAllText($vtmp, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json; $jsonValid = '1' } catch { $jsonValid = '0' }\n"
+                "  Remove-Item -LiteralPath $vtmp -Force -ErrorAction SilentlyContinue\n"
+                "}\n"
+                "Write-Output \"JSON_VALID=$jsonValid\"\n"
+                + verify_http_ps
+            )
+            rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+            if rc != 0:
+                raise RuntimeError(
+                    f"Windows Docker container deployment ('docker cp') failed (exit {rc}): {(err2 or out2).strip()}"
+                )
+            effective_dir = f"docker:{cname}:{cdir}"
+            if not tgt["persistent"]:
+                persistence_warning = (
+                    f"Deployed directly into Windows Docker container '{cname}' ({cdir}) because no Windows bind-mount "
+                    "or named Docker volume was detected. Changes take effect immediately, but recreating this container "
+                    "without a volume would reset them."
+                )
+
+    kv: Dict[str, str] = {}
+    for ln in out2.splitlines():
+        if ln.startswith(("BACKUP_DIR=", "JSON_VALID=", "HTTP_APP=", "HTTP_FC=")):
+            k, v = ln.split("=", 1)
+            kv[k.strip()] = v.strip()
+
+    remote_backup_dir = kv.get("BACKUP_DIR") or f"%USERPROFILE%\\bahmni_config_backup_{ts}"
+    json_valid = kv.get("JSON_VALID") == "1"
+    if "app.json" in deployed_files and not json_valid:
+        raise RuntimeError(
+            f"Deployed app.json failed JSON validation on Windows host {clean_host}. "
+            f"Original backup is preserved at {remote_backup_dir}."
+        )
+
+    return {
+        "ok": True,
+        "deployment_type": "windows_docker",
+        "target_kind": tgt["kind"],
+        "docker_container": tgt["container"],
+        "container_dir": tgt["container_dir"],
+        "persistent": tgt["persistent"],
+        "persistence_warning": persistence_warning,
+        "display_target": tgt["display_target"],
+        "host": clean_host,
+        "port": int(port or 22),
+        "remote_clinical_dir": effective_dir,
+        "remote_backup_dir": remote_backup_dir,
+        "deployed_files": deployed_files,
+        "used_sudo": False,
+        "json_valid": json_valid,
+        "http_app_status": kv.get("HTTP_APP", ""),
+        "http_fc_status": kv.get("HTTP_FC", ""),
+        "ls_output": "",
+    }
+
+
+# ---------------------------------------------------------------------------
 # High-level SSH operations for Bahmni clinical configs
 # ---------------------------------------------------------------------------
 def test_ssh_connection(
@@ -1350,6 +2322,16 @@ def test_ssh_connection(
 ) -> Dict[str, Any]:
     """Verify SSH login and inspect the remote Bahmni clinical config directory."""
     mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    if mode == "windows_docker":
+        return _test_ssh_connection_windows_docker(
+            host=host,
+            username=username,
+            password=password,
+            port=port,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+            timeout=max(timeout, 25),
+        )
     if mode == "docker":
         return _test_ssh_connection_docker(
             host=host,
@@ -1449,6 +2431,16 @@ def fetch_configs_via_ssh(
 ) -> Tuple[Optional[str], Optional[str], List[str]]:
     """Read existing `app.json` and `formConditions.js` from the Bahmni server over SSH/SFTP."""
     mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    if mode == "windows_docker":
+        return _fetch_configs_via_ssh_windows_docker(
+            host=host,
+            username=username,
+            password=password,
+            port=port,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+            timeout=max(timeout, 30),
+        )
     if mode == "docker":
         return _fetch_configs_via_ssh_docker(
             host=host,
@@ -1489,6 +2481,19 @@ def deploy_configs_via_ssh(
 ) -> Dict[str, Any]:
     """Back up existing Bahmni configs, deploy merged files safely, and verify."""
     mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    if mode == "windows_docker":
+        return _deploy_configs_via_ssh_windows_docker(
+            host=host,
+            username=username,
+            password=password,
+            merged_app_path=merged_app_path,
+            merged_fc_path=merged_fc_path,
+            port=port,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+            verify_base_url=verify_base_url,
+            timeout=max(timeout, 35),
+        )
     if mode == "docker":
         return _deploy_configs_via_ssh_docker(
             host=host,

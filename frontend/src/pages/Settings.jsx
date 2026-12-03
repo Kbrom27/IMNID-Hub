@@ -54,6 +54,9 @@ const Settings = () => {
 
   const getSshPlatformMode = (urlStr) => {
     const s = String(urlStr || '').trim().toLowerCase();
+    if (s.includes('mode=windows_docker') || s.includes('mode=windows') || s.includes('mode=win_docker')) {
+      return 'windows_docker';
+    }
     return s.includes('mode=docker') || s.startsWith('docker:') ? 'docker' : 'centos';
   };
 
@@ -74,12 +77,12 @@ const Settings = () => {
       }
     }
 
-    if (nextMode === 'docker') {
+    if (nextMode === 'windows_docker' || nextMode === 'docker') {
       const dockerPath =
         !pathPart || pathPart === '/' || pathPart === '/var/www/bahmni_config/openmrs/apps/clinical'
           ? '/auto'
           : pathPart;
-      handleChange(conn.system, 'base_url', `ssh://${hostPort}${dockerPath}?mode=docker`);
+      handleChange(conn.system, 'base_url', `ssh://${hostPort}${dockerPath}?mode=${nextMode}`);
     } else {
       const centosPath =
         !pathPart || pathPart === '/' || pathPart === '/auto' || pathPart.startsWith('/docker:')
@@ -214,12 +217,12 @@ const Settings = () => {
                       <span className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                         Bahmni Server Platform
                       </span>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         <button
                           type="button"
                           disabled={!isOperator}
                           onClick={() => handleSshPlatformSwitch(c, 'centos')}
-                          className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                          className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
                             getSshPlatformMode(c.base_url) === 'centos'
                               ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
                               : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -231,13 +234,25 @@ const Settings = () => {
                           type="button"
                           disabled={!isOperator}
                           onClick={() => handleSshPlatformSwitch(c, 'docker')}
-                          className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                          className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
                             getSshPlatformMode(c.base_url) === 'docker'
                               ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
                               : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                           }`}
                         >
                           Ubuntu (Docker)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isOperator}
+                          onClick={() => handleSshPlatformSwitch(c, 'windows_docker')}
+                          className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                            getSshPlatformMode(c.base_url) === 'windows_docker'
+                              ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                              : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          Windows (Docker)
                         </button>
                       </div>
                     </div>
@@ -246,7 +261,9 @@ const Settings = () => {
                   <div>
                     <label htmlFor={`settings-${c.system}-url`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                       {c.system === 'bahmni_ssh'
-                        ? getSshPlatformMode(c.base_url) === 'docker'
+                        ? getSshPlatformMode(c.base_url) === 'windows_docker'
+                          ? 'SSH Host, Port & Config Target (Windows Docker)'
+                          : getSshPlatformMode(c.base_url) === 'docker'
                           ? 'SSH Host, Port & Config Target (Ubuntu Docker)'
                           : 'SSH Host, Port & Remote Clinical Dir'
                         : 'Base Server URL'}
@@ -265,7 +282,9 @@ const Settings = () => {
                         c.system === 'openmrs' ? 'http://localhost/openmrs' :
                         c.system === 'bahmni' ? 'http://localhost:8080/openmrs' :
                         c.system === 'bahmni_ssh'
-                          ? (getSshPlatformMode(c.base_url) === 'docker'
+                          ? (getSshPlatformMode(c.base_url) === 'windows_docker'
+                              ? 'ssh://10.0.0.10:22/auto?mode=windows_docker'
+                              : getSshPlatformMode(c.base_url) === 'docker'
                               ? 'ssh://10.0.0.10:22/auto?mode=docker'
                               : 'ssh://172.16.75.128:22/var/www/bahmni_config/openmrs/apps/clinical')
                           : 'https://server.example.org'
@@ -273,7 +292,11 @@ const Settings = () => {
                     />
                     {c.system === 'bahmni_ssh' && (
                       <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        {getSshPlatformMode(c.base_url) === 'docker' ? (
+                        {getSshPlatformMode(c.base_url) === 'windows_docker' ? (
+                          <>
+                            Keep <code className="font-mono">/auto?mode=windows_docker</code> to auto-discover Windows Docker Desktop bind mounts, volumes, or containers over Windows OpenSSH (PowerShell/cmd or WSL2), or set a path like <code className="font-mono">/C:/bahmni-config/openmrs/apps/clinical?mode=windows_docker</code>.
+                          </>
+                        ) : getSshPlatformMode(c.base_url) === 'docker' ? (
                           <>
                             Keep <code className="font-mono">/auto?mode=docker</code> to auto-discover Bahmni Docker bind mounts, volumes, or containers over SSH (supports non-root Ubuntu users via sudo), or set a host path / <code className="font-mono">docker:&lt;container&gt;:&lt;path&gt;</code>.
                           </>
@@ -304,7 +327,15 @@ const Settings = () => {
                         value={c.username || ''}
                         onChange={(e) => handleChange(c.system, 'username', e.target.value)}
                         className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                        placeholder={c.system === 'bahmni_ssh' ? 'root' : 'admin'}
+                        placeholder={
+                          c.system === 'bahmni_ssh'
+                            ? getSshPlatformMode(c.base_url) === 'windows_docker'
+                              ? 'Administrator'
+                              : getSshPlatformMode(c.base_url) === 'docker'
+                              ? 'ubuntu'
+                              : 'root'
+                            : 'admin'
+                        }
                       />
                     </div>
                   )}

@@ -1006,7 +1006,11 @@ def run_legacy21_export_worker(
     from backend.modules.concepts.bahmni_ssh_deployer import normalize_deployment_type
 
     deploy_mode = normalize_deployment_type(deployment_type)
-    platform_label = "Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)"
+    platform_label = (
+        "Windows (Docker)"
+        if deploy_mode == "windows_docker"
+        else ("Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)")
+    )
 
     if not base_url or not username or not password:
         target_sys = server_type or "bahmni"
@@ -1247,7 +1251,12 @@ def run_legacy21_bulk_import_worker(
         ssh_url=(ssh_host or (saved_ssh_preview.get("base_url") if saved_ssh_preview else "")),
         remote_dir=ssh_remote_dir,
     )
-    platform_label = "Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal"
+    is_docker_mode = deploy_mode in ("docker", "windows_docker")
+    platform_label = (
+        "Windows Docker"
+        if deploy_mode == "windows_docker"
+        else ("Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal")
+    )
 
     action_label = "Apply Execution" if apply else "Dry-Run Plan"
     ctx.log(f"Starting Legacy 2.1 Bulk Concept Importer ({mode.upper()} mode, {action_label}, {platform_label})...")
@@ -1330,7 +1339,7 @@ def run_legacy21_bulk_import_worker(
         base_url = normalize_container_url(base_url or "https://172.16.75.128/openmrs")
         username = username or settings.BAHMNI_USERNAME or "superman"
         password = password or settings.BAHMNI_PASSWORD or "Admin123"
-        if deploy_mode == "docker":
+        if is_docker_mode:
             base_url = _resolve_docker_rest_url(base_url, username, password, log_fn=ctx.log)
 
     # Build command arguments for importer
@@ -1427,7 +1436,7 @@ def run_legacy21_bulk_import_worker(
                 )
 
                 saved_ssh = get_server_connection("bahmni_ssh")
-                eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode == "docker" else DEFAULT_CLINICAL_DIR
+                eff_default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
                 saved_ssh_host, saved_ssh_port, saved_ssh_rdir = parse_ssh_target(
                     saved_ssh.get("base_url") if saved_ssh else "",
                     fallback_url=base_url,
@@ -1444,7 +1453,8 @@ def run_legacy21_bulk_import_worker(
                     eff_ssh_port = int(ssh_port or saved_ssh_port or 22)
                     eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or saved_ssh_rdir or eff_default_dir
 
-                eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+                default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
+                eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
                 eff_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
 
                 if not eff_ssh_host or not eff_ssh_password:
@@ -1483,10 +1493,10 @@ def run_legacy21_bulk_import_worker(
 
                         if ex_app_text is not None or ex_fc_text is not None:
                             eff_existing_fc = ex_fc_text
-                            if deploy_mode == "docker" and eff_existing_fc is None and new_fc_text:
+                            if is_docker_mode and eff_existing_fc is None and new_fc_text:
                                 eff_existing_fc = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
                                 ctx.log(
-                                    "No existing formConditions.js on Ubuntu Docker server — "
+                                    f"No existing formConditions.js on {platform_label} server — "
                                     "creating an IMNID-managed formConditions.js with all skip rules."
                                 )
                             m_res = write_merged_configs(
@@ -1834,8 +1844,14 @@ def run_legacy21_config_merge_worker(
         ssh_url=(ssh_host or (saved_ssh_initial.get("base_url") if saved_ssh_initial else "")),
         remote_dir=ssh_remote_dir,
     )
-    platform_label = "Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal"
-    eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode == "docker" else DEFAULT_CLINICAL_DIR
+    is_docker_mode = deploy_mode in ("docker", "windows_docker")
+    platform_label = (
+        "Windows Docker"
+        if deploy_mode == "windows_docker"
+        else ("Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal")
+    )
+    eff_default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
+    default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
 
     mode_label = (
         f"SSH ({'DEPLOY' if ssh_deploy else 'DRY-RUN'}, {platform_label})"
@@ -1923,7 +1939,7 @@ def run_legacy21_config_merge_worker(
                 resolved_ssh_port = int(ssh_port or saved_port or 22)
                 resolved_remote_dir = (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
 
-            resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+            resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
             resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
 
             if not resolved_ssh_host:
@@ -1951,10 +1967,10 @@ def run_legacy21_config_merge_worker(
                 raise ValueError(
                     f"Could not read app.json or formConditions.js from {resolved_remote_dir} on {resolved_ssh_host} ({platform_label})."
                 )
-            if deploy_mode == "docker" and existing_fc_text is None and new_fc_text:
+            if is_docker_mode and existing_fc_text is None and new_fc_text:
                 existing_fc_text = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
                 ctx.log(
-                    "No existing formConditions.js on Ubuntu Docker server — "
+                    f"No existing formConditions.js on {platform_label} server — "
                     "creating an IMNID-managed formConditions.js with all skip rules."
                 )
         else:
@@ -1980,9 +1996,9 @@ def run_legacy21_config_merge_worker(
             base_url=resolved_base_url,
             insecure=True,
         )
-        # Ubuntu Docker Live mode fallback: if HTTPS fetch returned nothing, retry HTTP (and create formConditions.js if absent)
+        # Docker Live mode fallback: if HTTPS fetch returned nothing, retry HTTP (and create formConditions.js if absent)
         if (
-            deploy_mode == "docker"
+            is_docker_mode
             and source_mode == "live"
             and not m_res.merged_app_path
             and not m_res.merged_fc_path
@@ -2003,14 +2019,14 @@ def run_legacy21_config_merge_worker(
             if m_res.merged_app_path or m_res.merged_fc_path:
                 resolved_base_url = http_alt
         if (
-            deploy_mode == "docker"
+            is_docker_mode
             and source_mode == "live"
             and m_res.merged_app_path
             and not m_res.merged_fc_path
             and new_fc_text
         ):
             ctx.log(
-                "No existing formConditions.js served on Ubuntu Docker — "
+                f"No existing formConditions.js served on {platform_label} — "
                 "creating an IMNID-managed formConditions.js with all skip rules."
             )
             ex_app_from_backup = (
@@ -2055,7 +2071,7 @@ def run_legacy21_config_merge_worker(
                     resolved_ssh_host = saved_host
                 resolved_ssh_port = int(ssh_port or saved_port or 22)
                 resolved_remote_dir = (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
-                resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or "root"
+                resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
                 resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
 
             if not resolved_ssh_host or not resolved_ssh_password:
@@ -2086,7 +2102,7 @@ def run_legacy21_config_merge_worker(
                     rest_host = parse_ssh_target(rest_url)[0] if rest_url else ""
                     if rest_url and rest_user and rest_pass and (not rest_host or rest_host == resolved_ssh_host):
                         eff_rest_url = normalize_container_url(rest_url)
-                        if deploy_mode == "docker":
+                        if is_docker_mode:
                             eff_rest_url = _resolve_docker_rest_url(eff_rest_url, rest_user, rest_pass, log_fn=ctx.log)
                         ctx.update_progress(
                             progress=70,
