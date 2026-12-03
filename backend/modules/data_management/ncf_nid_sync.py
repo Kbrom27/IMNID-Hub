@@ -672,8 +672,9 @@ MAPPING = [
     ("OBS_NURSING_2", "uCXBBUvB2hE", "AGGREGATE_EXTREME", "NURSE_FOLLOWUP", "hbuxW3DQ64V", "max", "NUAg753t5yq"),
 
     # --- Feeding ---
-    ("OBS_NURSING_2", "K0YTHJ99oSo", "DIRECT", "KMC_FOLLOWUP", "RSlquOUbjiA"),     # Breast milk start date
-    ("OBS_NURSING_2", "X21J4DGwIYU", "DIRECT", "NURSE_FOLLOWUP", "X21J4DGwIYU"),   # Feeding (other than breast milk) start date
+    # Breast milk start date (K0YTHJ99oSo) and Feeding (other than breast milk) start date (X21J4DGwIYU)
+    # are populated chronologically in sync_breast_milk_start_fallback() (NURSE_FOLLOWUP primary;
+    # KMC_FOLLOWUP RSlquOUbjiA fallback for K0YTHJ99oSo).
     ("OBS_NURSING_2", "LzkuvexfeMX", "DIRECT", "DISCHARGE_CARE", "X8lscblixAQ"),   # Feeding at discharge
 
     # --- Seizures / anticonvulsants ---
@@ -1556,14 +1557,27 @@ def sync_kmc(ncf_events: dict, nid_evt: dict):
 
     if bm_bf_events:
         upsert_dv(nid_evt, NID_BM_BF_INITIATED, "1")  # Yes
-        ev, dv_map = bm_bf_events[0]  # earliest event
-        d_val = dv_map.get(NID_BM_BF_START_DATE) or (ev.get("eventDate", "")[:10] if ev.get("eventDate") else None)
-        t_val = dv_map.get(NID_BM_BF_START_TIME) or dv_map.get(NID_BM_BF_TIME_ALT)
+        ev0, _ = bm_bf_events[0]  # earliest Yes event
+        d_val = None
+        t_val = None
+        for _, y_map in bm_bf_events:
+            if not d_val and y_map.get(NID_BM_BF_START_DATE):
+                d_val = y_map.get(NID_BM_BF_START_DATE)
+            if not t_val and y_map.get(NID_BM_BF_START_TIME):
+                t_val = y_map.get(NID_BM_BF_START_TIME)
+            if d_val and t_val:
+                break
+        if not t_val:
+            for _, y_map in bm_bf_events:
+                if y_map.get(NID_BM_BF_TIME_ALT):
+                    t_val = y_map.get(NID_BM_BF_TIME_ALT)
+                    break
+        if not d_val and ev0.get("eventDate"):
+            d_val = ev0["eventDate"][:10]
         if d_val:
             upsert_dv(nid_evt, NID_BM_BF_START_DATE, d_val[:10])
         if t_val:
             upsert_dv(nid_evt, NID_BM_BF_START_TIME, t_val)
-            upsert_dv(nid_evt, NID_BM_BF_TIME_ALT, t_val)
     else:
         has_no = any(
             dv_map.get(NID_BM_BF_INITIATED) == "0"
@@ -1571,6 +1585,21 @@ def sync_kmc(ncf_events: dict, nid_evt: dict):
         )
         if has_no:
             upsert_dv(nid_evt, NID_BM_BF_INITIATED, "0")
+
+    # Breast milk feeding initiation time (eTfFcAx4rD3) — independent of vG3ynuhlFvr,
+    # preferring eTfFcAx4rD3 directly from the earliest KMC event that recorded it
+    # (without letting bMOuGjtvmMk overwrite it; falls back to bMOuGjtvmMk only if absent).
+    bm_init_time = None
+    bm_init_fallback = None
+    for ev in sorted_kmc_evs:
+        dv_map = {dv["dataElement"]: dv["value"] for dv in ev.get("dataValues", [])}
+        if dv_map.get(NID_BM_BF_TIME_ALT):
+            bm_init_time = dv_map.get(NID_BM_BF_TIME_ALT)
+            break
+        if not bm_init_fallback and dv_map.get(NID_BM_BF_START_TIME):
+            bm_init_fallback = dv_map.get(NID_BM_BF_START_TIME)
+    if bm_init_time or bm_init_fallback:
+        upsert_dv(nid_evt, NID_BM_BF_TIME_ALT, bm_init_time or bm_init_fallback)
 
     # Build lookup: eventDate → event data values dict (for quick access)
     kmc_by_date: dict[str, dict] = {}
@@ -1584,26 +1613,9 @@ def sync_kmc(ncf_events: dict, nid_evt: dict):
     # Both dates come from NCF only:
     #   Admission date: PadsjZCM10U ("Date of Admission") from NICU_ADMISSION
     #   Discharge date: VNV2QYQpebO ("Date and time of discharge", DATETIME)
-    #                   from DISCHARGE_CARE — take the date portion (first 10 chars)
-    nicu_adm_evs = ncf_events.get("NICU_ADMISSION", [])
-    adm_date_str = None
-    for ev in nicu_adm_evs:
-        for dv in ev.get("dataValues", []):
-            if dv["dataElement"] == NCF_ADMISSION_DATE_DE and dv.get("value"):
-                adm_date_str = dv["value"][:10]
-                break
-        if adm_date_str:
-            break
-
-    dis_evs = ncf_events.get("DISCHARGE_CARE", [])
-    dis_date_str = None
-    for ev in dis_evs:
-        for dv in ev.get("dataValues", []):
-            if dv["dataElement"] == NCF_DISCHARGE_DATETIME_DE and dv.get("value"):
-                dis_date_str = dv["value"][:10]
-                break
-        if dis_date_str:
-            break
+    #                   from DISCHARGE_CARE — converted to Ethiopia local date (UTC+3)
+    adm_date_str = _extract_ncf_stage_date(ncf_events, "NICU_ADMISSION", NCF_ADMISSION_DATE_DE, is_datetime=False)
+    dis_date_str = _extract_ncf_stage_date(ncf_events, "DISCHARGE_CARE", NCF_DISCHARGE_DATETIME_DE, is_datetime=True)
 
     nicu_days = None
     if adm_date_str and dis_date_str:
@@ -1611,7 +1623,10 @@ def sync_kmc(ncf_events: dict, nid_evt: dict):
             from datetime import date as _date
             adm = _date.fromisoformat(adm_date_str)
             dis = _date.fromisoformat(dis_date_str)
-            nicu_days = max(0, (dis - adm).days)
+            raw_days = (dis - adm).days
+            if raw_days >= 0:
+                # INTEGER_POSITIVE rejects 0; same-day stays count as 1 day
+                nicu_days = 1 if raw_days == 0 else raw_days
         except ValueError as e:
             log.warning(f"KMC: cannot parse admission/discharge dates "
                         f"({adm_date_str}, {dis_date_str}): {e}")
@@ -1628,8 +1643,6 @@ def sync_kmc(ncf_events: dict, nid_evt: dict):
     # ── Step 3: Populate per-day slots ──
     if nicu_days is not None:
         days_to_fill = min(nicu_days, max_slots)
-        # INTEGER_POSITIVE rejects 0 — only write when there is a
-        # positive number of NICU days
         if nicu_days > 0:
             upsert_dv(nid_evt, NID_KMC_NICU_DAYS, str(nicu_days))
         log.debug(f"KMC: NICU days={nicu_days}, filling {days_to_fill} slots")
@@ -1673,57 +1686,90 @@ def sync_kmc(ncf_events: dict, nid_evt: dict):
             upsert_dv(nid_evt, KMC_DUR_SLOTS[i], str(duration) if duration is not None else "0")
 
 
+def _extract_ncf_stage_date(
+    ncf_events: dict,
+    stage_key: str,
+    de_uid: str,
+    is_datetime: bool = False,
+) -> Optional[str]:
+    """Read a YYYY-MM-DD date from an NCF stage DE (converting UTC DATETIME to UTC+3),
+    falling back to the stage event's eventDate."""
+    evs = sorted(ncf_events.get(stage_key, []), key=lambda e: e.get("eventDate", ""))
+    for ev in evs:
+        for dv in ev.get("dataValues", []):
+            if dv["dataElement"] == de_uid and dv.get("value"):
+                raw = str(dv["value"]).strip()
+                if is_datetime and ("T" in raw or " " in raw):
+                    converted = split_datetime(raw, "date")
+                    if converted:
+                        return converted
+                return raw[:10]
+    for ev in evs:
+        if ev.get("eventDate"):
+            return str(ev["eventDate"])[:10]
+    return None
+
+
 def sync_nicu_days(ncf_events: dict, nid_evt: dict):
     """Write "How many days did the newborn stay in the NICU?" (PizoI3THBAU).
 
     Independent of KMC: sync_kmc() returns early when the baby has no KMC
     ward follow-up events, which used to leave this field empty for every
-    such baby. Days = discharge date − admission date (calendar days).
+    such baby. Days = discharge date − admission date (calendar days in
+    Ethiopia local time UTC+3).
     Admission date: NCF "Date of Admission" (PadsjZCM10U), falling back to the
     NICU Admission event date. Discharge date: NCF "Date and time of
-    discharge" (VNV2QYQpebO), falling back to the Discharge event date.
-    The NID field is INTEGER_POSITIVE, so same-day stays (0 days) are skipped.
+    discharge" (VNV2QYQpebO, UTC→UTC+3), falling back to the Discharge event date.
+    Because PizoI3THBAU is INTEGER_POSITIVE (rejects 0), same-day stays
+    (discharge_date == admission_date) are recorded as 1 day.
     """
     log = logging.getLogger(__name__)
 
-    def _first_date(stage_key, de_uid):
-        evs = ncf_events.get(stage_key, [])
-        for ev in evs:
-            for dv in ev.get("dataValues", []):
-                if dv["dataElement"] == de_uid and dv.get("value"):
-                    return dv["value"][:10]
-        for ev in evs:
-            if ev.get("eventDate"):
-                return ev["eventDate"][:10]
-        return None
-
-    adm_str = _first_date("NICU_ADMISSION", NCF_ADMISSION_DATE_DE)
-    dis_str = _first_date("DISCHARGE_CARE", NCF_DISCHARGE_DATETIME_DE)
+    adm_str = _extract_ncf_stage_date(ncf_events, "NICU_ADMISSION", NCF_ADMISSION_DATE_DE, is_datetime=False)
+    dis_str = _extract_ncf_stage_date(ncf_events, "DISCHARGE_CARE", NCF_DISCHARGE_DATETIME_DE, is_datetime=True)
     if not (adm_str and dis_str):
+        # Optional fallback if a live DHIS2 server stores PizoI3THBAU directly on KMC_FOLLOWUP
+        direct_days = first_value_across_events(
+            sorted(ncf_events.get("KMC_FOLLOWUP", []), key=lambda e: e.get("eventDate", "")),
+            NID_KMC_NICU_DAYS,
+        )
+        if direct_days and str(direct_days).strip().isdigit() and int(str(direct_days).strip()) > 0:
+            upsert_dv(nid_evt, NID_KMC_NICU_DAYS, str(int(str(direct_days).strip())))
+            return
         log.debug("NICU days: admission or discharge date missing — not written")
         return
     try:
-        days = (date.fromisoformat(dis_str) - date.fromisoformat(adm_str)).days
+        raw_days = (date.fromisoformat(dis_str) - date.fromisoformat(adm_str)).days
     except ValueError as e:
         log.warning(f"NICU days: cannot parse dates ({adm_str}, {dis_str}): {e}")
         return
-    if days > 0:
+    if raw_days >= 0:
+        days = 1 if raw_days == 0 else raw_days
         upsert_dv(nid_evt, NID_KMC_NICU_DAYS, str(days))
 
 
 def sync_breast_milk_start_fallback(ncf_events: dict, nid_evt: dict):
-    """Breast milk start date (NID K0YTHJ99oSo, OBS_NURSING_2).
+    """Populate OBS_NURSING_2 feeding start dates chronologically from NCF.
 
-    Primary source (MAPPING DIRECT rule): KMC ward follow-up "Date of
-    initiation of breast milk feeding" (RSlquOUbjiA). When the baby has no
-    KMC date, fall back to the Nurse followup Sheet "Breast milk start date"
-    (K0YTHJ99oSo; same UID as the NID field).
+    1. Breast milk start date (NID K0YTHJ99oSo):
+       Primary: earliest non-empty Nurse followup Sheet "Breast milk start date:" (K0YTHJ99oSo).
+       Fallback: earliest non-empty KMC ward follow-up "Date of initiation of breast milk feeding" (RSlquOUbjiA).
+    2. Feeding (other than breast milk) start date (NID X21J4DGwIYU):
+       Earliest non-empty Nurse followup Sheet "Feeding (other than breast milk) start date:" (X21J4DGwIYU).
     """
-    if first_value_across_events(ncf_events.get("KMC_FOLLOWUP", []), "RSlquOUbjiA"):
-        return
-    val = first_value_across_events(ncf_events.get("NURSE_FOLLOWUP", []), "K0YTHJ99oSo")
-    if val:
-        upsert_dv(nid_evt, "K0YTHJ99oSo", val)
+    sorted_nurse = sorted(ncf_events.get("NURSE_FOLLOWUP", []), key=lambda e: e.get("eventDate", ""))
+    sorted_kmc = sorted(ncf_events.get("KMC_FOLLOWUP", []), key=lambda e: e.get("eventDate", ""))
+
+    bm_start = (
+        first_value_across_events(sorted_nurse, "K0YTHJ99oSo")
+        or first_value_across_events(sorted_kmc, "RSlquOUbjiA")
+    )
+    if bm_start:
+        upsert_dv(nid_evt, "K0YTHJ99oSo", str(bm_start)[:10])
+
+    other_feed_start = first_value_across_events(sorted_nurse, "X21J4DGwIYU")
+    if other_feed_start:
+        upsert_dv(nid_evt, "X21J4DGwIYU", str(other_feed_start)[:10])
 
 
 def sync_apnea(ncf_events: dict, nid_evt: dict):
