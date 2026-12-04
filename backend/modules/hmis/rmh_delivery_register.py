@@ -804,16 +804,13 @@ def filter_df(df, start=None, end=None, region=None, facility=None):
     if facility and RAW["facility"] in df.columns:
         fac_series = df[RAW["facility"]].fillna("").astype(str).str.strip().str.lower()
         df = df[fac_series == facility.strip().lower()]
-    # Only keep rows that have a delivery record
+    # Only keep rows that have a filled Delivery Summary form
     if len(df) > 0:
-        has_del = RAW["del_mode"] in df.columns
-        has_out = RAW["outcome"] in df.columns
-        if has_del and has_out:
-            df = df[df[RAW["del_mode"]].notna() | df[RAW["outcome"]].notna()].copy()
-        elif has_del:
-            df = df[df[RAW["del_mode"]].notna()].copy()
-        elif has_out:
-            df = df[df[RAW["outcome"]].notna()].copy()
+        try:
+            from backend.modules.hmis.eligibility import filter_delivery_summary_df
+        except ImportError:
+            from eligibility import filter_delivery_summary_df
+        df, _ = filter_delivery_summary_df(df, drop_marker=True)
     return df.reset_index(drop=True)
 
 

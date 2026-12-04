@@ -60,7 +60,24 @@ const Settings = () => {
     return s.includes('mode=docker') || s.startsWith('docker:') ? 'docker' : 'centos';
   };
 
+  const isLocalWindowsDockerConn = (conn) => {
+    if (!conn || conn.system !== 'bahmni_ssh') return false;
+    if (conn.host_os !== 'windows') return false;
+    if (getSshPlatformMode(conn.base_url) !== 'windows_docker') return false;
+    const raw = String(conn.base_url || '').trim().split('?')[0];
+    if (!raw) return false;
+    try {
+      const normalized = raw.startsWith('ssh://') ? raw : `ssh://${raw.replace(/^https?:\/\//i, '')}`;
+      const host = (new URL(normalized).hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+      return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    } catch {
+      return false;
+    }
+  };
+
   const handleSshPlatformSwitch = (conn, nextMode) => {
+    setTestResults(prev => ({ ...prev, [conn.system]: null }));
+    setFeedback(prev => ({ ...prev, [conn.system]: null }));
     const raw = String(conn.base_url || '').trim();
     const withoutQuery = raw.split('?')[0].trim();
     let hostPort = '172.16.75.128:22';
@@ -141,6 +158,7 @@ const Settings = () => {
       });
       if (res.ok) {
         setFeedback(prev => ({ ...prev, [conn.system]: { success: true, message: 'Saved & Encrypted' } }));
+        setTestResults(prev => ({ ...prev, [conn.system]: null }));
         setChangingSecret(prev => ({ ...prev, [conn.system]: false }));
         await loadConnections();
       } else {
@@ -294,7 +312,8 @@ const Settings = () => {
                       <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                         {getSshPlatformMode(c.base_url) === 'windows_docker' ? (
                           <>
-                            Keep <code className="font-mono">/auto?mode=windows_docker</code> to auto-discover Windows Docker Desktop bind mounts, volumes, or containers over Windows OpenSSH (PowerShell/cmd or WSL2), or set a path like <code className="font-mono">/C:/bahmni-config/openmrs/apps/clinical?mode=windows_docker</code>.
+                            Keep <code className="font-mono">/auto?mode=windows_docker</code> to auto-discover Windows Docker Desktop bind mounts, volumes, or containers, or set a path like <code className="font-mono">/C:/bahmni-config/openmrs/apps/clinical?mode=windows_docker</code>.{' '}
+                            <strong>Same Windows PC (<code className="font-mono">localhost</code> / <code className="font-mono">127.0.0.1</code>):</strong> connects directly via local PowerShell &amp; Docker Desktop (no Windows OpenSSH Server or password required). Remote Windows PC: enter its IP and Windows OpenSSH credentials.
                           </>
                         ) : getSshPlatformMode(c.base_url) === 'docker' ? (
                           <>
@@ -346,7 +365,9 @@ const Settings = () => {
                         {c.system === 'redcap'
                           ? 'API Token (Encrypted)'
                           : c.system === 'bahmni_ssh'
-                          ? 'SSH Password (Encrypted)'
+                          ? isLocalWindowsDockerConn(c)
+                            ? 'SSH Password (Optional for Local Windows Docker)'
+                            : 'SSH Password (Encrypted)'
                           : 'Password (Encrypted)'}
                       </label>
 
@@ -375,7 +396,13 @@ const Settings = () => {
                             disabled={!isOperator}
                             value={secretValue}
                             onChange={(e) => handleChange(c.system, 'new_secret', e.target.value)}
-                            placeholder={c.has_secret ? 'Enter new password to overwrite...' : 'Enter password...'}
+                            placeholder={
+                              c.has_secret
+                                ? 'Enter new password to overwrite...'
+                                : isLocalWindowsDockerConn(c)
+                                ? 'Optional — leave blank for local Windows Docker'
+                                : 'Enter password...'
+                            }
                             className="w-full pl-3.5 pr-16 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
                           />
                           <div className="absolute inset-y-0 right-0 pr-2 flex items-center gap-1">
@@ -430,7 +457,7 @@ const Settings = () => {
                       <div className="font-semibold">
                         {result.ok ? `Connection Verified (${result.latency_ms} ms)` : 'Connection Test Failed'}
                       </div>
-                      <div className="mt-0.5 text-[11px] opacity-90 truncate">
+                      <div className="mt-0.5 text-[11px] opacity-90 break-words">
                         {result.ok
                           ? `Authenticated: ${JSON.stringify(result.details || {})}`
                           : result.error || 'Server unreachable'}

@@ -180,6 +180,7 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
     from backend.modules.concepts.bahmni_ssh_deployer import (
         DEFAULT_CLINICAL_DIR,
         DEFAULT_DOCKER_DIR,
+        is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
         test_ssh_connection,
@@ -191,8 +192,14 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
     host, port, remote_dir = parse_ssh_target(base_url, default_dir=default_dir)
     if not host:
         return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH host/IP not configured"}
-    if not password:
-        return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH password not configured"}
+    local_win = is_local_windows_docker(host, deploy_mode, ssh_url=base_url, remote_dir=remote_dir)
+    if not (password or "").strip() and not local_win:
+        return {
+            "ok": False,
+            "status": "not_configured",
+            "latency_ms": 0,
+            "error": "SSH password is required for Bahmni Server (SSH). Enter your SSH password, click Save Changes, then click Test Connection.",
+        }
 
     default_user = "Administrator" if deploy_mode == "windows_docker" else "root"
     start = time.time()
@@ -200,7 +207,7 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
         info = test_ssh_connection(
             host=host,
             username=(username or default_user).strip() or default_user,
-            password=password,
+            password=password or "",
             port=port,
             remote_clinical_dir=remote_dir,
             timeout=20 if deploy_mode == "windows_docker" else (15 if deploy_mode == "docker" else 10),
@@ -227,6 +234,8 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
             "app_json_bytes": info.get("app_json_bytes", 0),
             "formConditions_js_bytes": info.get("form_conditions_bytes", 0),
         }
+        if info.get("transport") == "local_windows":
+            details["transport"] = "Local Windows (no SSH)"
         if is_docker_mode:
             if info.get("docker_container"):
                 details["docker_container"] = info["docker_container"]

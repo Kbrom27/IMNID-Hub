@@ -50,6 +50,10 @@ from backend.modules.hmis.nh_aggregate_report import (
     write_preview_excel as write_nh_preview_excel,
     INDICATORS as NH_INDICATORS,
 )
+from backend.modules.hmis.eligibility import (
+    filter_delivery_summary_df,
+    filter_nicu_admission_df,
+)
 
 interop_dir = str(Path(__file__).resolve().parent.parent / "interop")
 if interop_dir not in sys.path:
@@ -142,7 +146,18 @@ def _safe_date_range(series: Any) -> Tuple[str, str]:
 # OpenMRS 3 Maternal / Delivery Data Normalizer
 # ==============================================================================
 def normalize_openmrs_maternal_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Ensure DataFrame columns conform to RMH_RAW and rmh_aggregate expectations."""
+    """Ensure DataFrame columns conform to RMH_RAW and rmh_aggregate expectations.
+
+    Enforces Delivery Summary form completion BEFORE demographic or cross-form
+    fallbacks so mistakenly started Delivery visits are excluded.
+    """
+    if df is None or df.empty:
+        return pd.DataFrame(columns=list(RMH_RAW.values()))
+
+    df, _excluded = filter_delivery_summary_df(df, mark_eligible=True)
+    if df.empty:
+        return pd.DataFrame(columns=list(RMH_RAW.values()))
+
     df = df.copy()
 
     mapping_rules = {
@@ -333,13 +348,6 @@ def normalize_openmrs_maternal_df(df: pd.DataFrame) -> pd.DataFrame:
     if RMH_RAW["enroll_date"] in df.columns:
         df[RMH_RAW["enroll_date"]] = pd.to_datetime(df[RMH_RAW["enroll_date"]], errors="coerce")
 
-    # If both del_mode and outcome are completely empty/NA on an OpenMRS Delivery visit record,
-    # fill del_mode with "Spontaneous" so filter_df does not drop valid delivery encounters
-    del_mode_col = RMH_RAW["del_mode"]
-    outcome_col = RMH_RAW["outcome"]
-    if df[del_mode_col].isna().all() and df[outcome_col].isna().all():
-        df[del_mode_col] = "Spontaneous"
-
     # Also align columns that rmh_aggregate_report specifically looks for
     if "Delivery summary_Mode of Delivery" not in df.columns or df["Delivery summary_Mode of Delivery"].isna().all():
         df["Delivery summary_Mode of Delivery"] = df[RMH_RAW["del_mode"]]
@@ -363,7 +371,18 @@ def normalize_openmrs_maternal_df(df: pd.DataFrame) -> pd.DataFrame:
 # OpenMRS 3 Neonatal / NICU Data Normalizer
 # ==============================================================================
 def normalize_openmrs_neonatal_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Ensure DataFrame columns conform to NH_RAW and nh_aggregate expectations."""
+    """Ensure DataFrame columns conform to NH_RAW and nh_aggregate expectations.
+
+    Enforces NICU Admission Care Form completion BEFORE demographic or visit_date
+    fallbacks so mistakenly started NICU visits are excluded.
+    """
+    if df is None or df.empty:
+        return pd.DataFrame(columns=list(NH_RAW.values()))
+
+    df, _excluded = filter_nicu_admission_df(df, mark_eligible=True)
+    if df.empty:
+        return pd.DataFrame(columns=list(NH_RAW.values()))
+
     df = df.copy()
 
     mapping_rules = {
@@ -610,9 +629,14 @@ def run_rmh_delivery_register_openmrs_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Raw OpenMRS records: {len(df):,}")
-    ctx.update_progress(60, 100, "Mapping OpenMRS 3 fields to MoH Delivery Register...")
+    raw_count = len(df)
+    ctx.log(f"Raw OpenMRS records: {raw_count:,}")
+    ctx.update_progress(60, 100, "Filtering eligible Delivery Summary visits & mapping OpenMRS 3 fields...")
     df = normalize_openmrs_maternal_df(df)
+    ctx.log(
+        f"Eligible visits with Delivery Summary filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without Delivery Summary)."
+    )
     ctx.update_progress(68, 100, "Filtering deliveries by date and facility...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and RMH_RAW["facility"] in df.columns:
@@ -742,9 +766,14 @@ def run_rmh_aggregate_report_openmrs_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Loaded {len(df):,} maternal records from OpenMRS 3.")
-    ctx.update_progress(62, 100, "Mapping OpenMRS 3 maternal fields...", log_update=False)
+    raw_count = len(df)
+    ctx.log(f"Loaded {raw_count:,} maternal records from OpenMRS 3.")
+    ctx.update_progress(62, 100, "Filtering eligible Delivery Summary visits & mapping OpenMRS 3 fields...", log_update=False)
     df = normalize_openmrs_maternal_df(df)
+    ctx.log(
+        f"Eligible visits with Delivery Summary filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without Delivery Summary)."
+    )
     ctx.update_progress(68, 100, "Filtering deliveries for reporting period...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and RMH_RAW["facility"] in df.columns:
@@ -848,9 +877,14 @@ def run_nh_neonatal_register_openmrs_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Raw OpenMRS neonatal records: {len(df):,}")
-    ctx.update_progress(60, 100, "Mapping OpenMRS 3 fields to MoH NICU Register...")
+    raw_count = len(df)
+    ctx.log(f"Raw OpenMRS neonatal records: {raw_count:,}")
+    ctx.update_progress(60, 100, "Filtering eligible NICU Admission Care Form visits & mapping OpenMRS 3 fields...")
     df = normalize_openmrs_neonatal_df(df)
+    ctx.log(
+        f"Eligible visits with NICU Admission Care Form filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without NICU Admission Care Form)."
+    )
     ctx.update_progress(68, 100, "Filtering admissions by date and facility...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and NH_RAW["facility"] in df.columns:
@@ -980,9 +1014,14 @@ def run_nh_aggregate_report_openmrs_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Loaded {len(df):,} neonatal records from OpenMRS 3.")
-    ctx.update_progress(62, 100, "Mapping OpenMRS 3 neonatal fields...", log_update=False)
+    raw_count = len(df)
+    ctx.log(f"Loaded {raw_count:,} neonatal records from OpenMRS 3.")
+    ctx.update_progress(62, 100, "Filtering eligible NICU Admission Care Form visits & mapping OpenMRS 3 fields...", log_update=False)
     df = normalize_openmrs_neonatal_df(df)
+    ctx.log(
+        f"Eligible visits with NICU Admission Care Form filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without NICU Admission Care Form)."
+    )
     ctx.update_progress(68, 100, "Filtering admissions for reporting period...", log_update=False)
     effective_facility = None
     if facility_name and not df.empty and NH_RAW["facility"] in df.columns:

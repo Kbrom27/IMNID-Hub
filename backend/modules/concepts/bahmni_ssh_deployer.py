@@ -24,6 +24,9 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -219,6 +222,33 @@ def _clean_remote_dir(remote_dir: Optional[str]) -> str:
     return d or DEFAULT_CLINICAL_DIR
 
 
+def _is_windows_host() -> bool:
+    """Return True when IMNID Hub backend is running natively on Windows."""
+    return os.name == "nt" or sys.platform == "win32"
+
+
+def is_local_windows_docker(
+    host: Optional[str],
+    deployment_type: Optional[str] = None,
+    ssh_url: Optional[str] = None,
+    remote_dir: Optional[str] = None,
+) -> bool:
+    """Return True when IMNID Hub runs natively on Windows and targets Windows Docker
+    on the same machine (`localhost` / `127.0.0.1` / `::1`).
+
+    In this mode PowerShell and Docker Desktop are accessed directly via local subprocess
+    without requiring Windows OpenSSH Server (port 22) or a Windows password.
+    Always returns False on Linux/macOS, for CentOS/Ubuntu Docker modes, or for remote hosts.
+    """
+    if not _is_windows_host():
+        return False
+    mode = normalize_deployment_type(deployment_type, ssh_url=ssh_url or host, remote_dir=remote_dir)
+    if mode != "windows_docker":
+        return False
+    clean_host = parse_ssh_host(host or ssh_url).lower().strip("[]")
+    return clean_host in ("localhost", "127.0.0.1", "::1")
+
+
 # ---------------------------------------------------------------------------
 # Low-level transport abstraction: Paramiko (primary) + POSIX PTY fallback
 # ---------------------------------------------------------------------------
@@ -378,9 +408,53 @@ class _SSHClient:
                         stdin.channel.shutdown_write()
                     except Exception:
                         pass
-            rc = stdout.channel.recv_exit_status()
-            out = stdout.read().decode("utf-8", errors="replace")
-            err = stderr.read().decode("utf-8", errors="replace")
+            # Drain stdout/stderr concurrently while waiting for exit status so
+            # large files (e.g. app.json / formConditions.js via sudo cat or docker exec)
+            # can never deadlock the Paramiko SSH channel window.
+            chan = stdout.channel
+            chan.settimeout(self.timeout)
+            out_chunks: List[bytes] = []
+            err_chunks: List[bytes] = []
+            deadline = time.time() + max(self.timeout, 30)
+            while True:
+                got_data = False
+                while chan.recv_ready():
+                    chunk = chan.recv(65536)
+                    if not chunk:
+                        break
+                    out_chunks.append(chunk)
+                    got_data = True
+                while chan.recv_stderr_ready():
+                    chunk = chan.recv_stderr(65536)
+                    if not chunk:
+                        break
+                    err_chunks.append(chunk)
+                    got_data = True
+                if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                    break
+                if time.time() > deadline:
+                    try:
+                        chan.close()
+                    except Exception:
+                        pass
+                    raise TimeoutError(
+                        f"SSH command timed out after {max(self.timeout, 30)}s on {self.host}:{self.port}"
+                    )
+                if not got_data:
+                    time.sleep(0.02)
+            rc = chan.recv_exit_status()
+            while chan.recv_ready():
+                chunk = chan.recv(65536)
+                if not chunk:
+                    break
+                out_chunks.append(chunk)
+            while chan.recv_stderr_ready():
+                chunk = chan.recv_stderr(65536)
+                if not chunk:
+                    break
+                err_chunks.append(chunk)
+            out = b"".join(out_chunks).decode("utf-8", errors="replace")
+            err = b"".join(err_chunks).decode("utf-8", errors="replace")
             return rc, out, err
 
         argv = [
@@ -469,6 +543,7 @@ def _expand_clinical_candidates(base_path: str) -> List[str]:
         p,
         f"{p}/openmrs/apps/clinical",
         f"{p}/bahmni_config/openmrs/apps/clinical",
+        f"{p}/bahmni-config/openmrs/apps/clinical",
         f"{p}/apps/clinical",
         f"{p}/clinical",
     ]
@@ -584,7 +659,9 @@ def _probe_host_clinical_dirs(
             "path": path,
             "app_bytes": app_b,
             "fc_bytes": fc_b,
-            "can_write_direct": can_w,
+            # When probed via sudo (as root), [ -w ] evaluates root's access rather than
+            # the SSH user's direct write access; force False so deploy uses sudo safely.
+            "can_write_direct": bool(can_w and not use_sudo),
         })
 
     if not hits:
@@ -787,7 +864,10 @@ def _discover_docker_target(
 
     # 1. Explicit custom host path override (not /auto and not docker:...)
     if raw_dir and not is_auto_dir and not spec_container and not explicit_container:
-        hit = _probe_host_clinical_dirs(cli, _expand_clinical_candidates(raw_dir), use_sudo=use_sudo_fs)
+        exp_cands = _expand_clinical_candidates(raw_dir)
+        hit = _probe_host_clinical_dirs(cli, exp_cands, use_sudo=False)
+        if not hit and use_sudo_fs:
+            hit = _probe_host_clinical_dirs(cli, exp_cands, use_sudo=True)
         if hit:
             return _result(
                 found=True,
@@ -891,7 +971,9 @@ def _discover_docker_target(
                 )
 
     # 4. Last-resort check for standard host /var/www/bahmni_config/openmrs/apps/clinical
-    fallback_hit = _probe_host_clinical_dirs(cli, [DEFAULT_CLINICAL_DIR], use_sudo=use_sudo_fs)
+    fallback_hit = _probe_host_clinical_dirs(cli, [DEFAULT_CLINICAL_DIR], use_sudo=False)
+    if not fallback_hit and use_sudo_fs:
+        fallback_hit = _probe_host_clinical_dirs(cli, [DEFAULT_CLINICAL_DIR], use_sudo=True)
     if fallback_hit:
         return _result(
             found=True,
@@ -1852,7 +1934,7 @@ def _discover_windows_docker_target(
 
     if not docker_ok:
         notes.append(
-            "Docker Desktop CLI ('docker.exe') was not reachable or Docker Desktop is not running for this Windows SSH user. "
+            "Docker Desktop CLI ('docker.exe') was not reachable or Docker Desktop is not running for this Windows user. "
             "Ensure Docker Desktop is running, or enter the explicit Windows host path (e.g. C:\\bahmni-config\\openmrs\\apps\\clinical)."
         )
     elif not containers:
@@ -1881,6 +1963,77 @@ def _discover_windows_docker_target(
     }
 
 
+class _LocalWindowsClient:
+    """Direct local Windows PowerShell/Docker transport when IMNID Hub runs on the same
+    Windows host as Docker Desktop (`localhost` / `127.0.0.1` / `::1`).
+
+    Implements the same minimal interface used by the Windows Docker helpers
+    (`host`, `username`, `exec`, `upload_file`), avoiding any need for Windows
+    OpenSSH Server or a Windows login password.
+    """
+
+    def __init__(self, host: str = "127.0.0.1", username: str = "", timeout: int = 25) -> None:
+        self.host = host or "127.0.0.1"
+        self.username = (username or "").strip() or os.environ.get("USERNAME", "") or "local"
+        self.timeout = int(timeout or 25)
+
+    def __enter__(self) -> "_LocalWindowsClient":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        return None
+
+    def exec(self, command: str, get_pty: bool = False) -> Tuple[int, str, str]:
+        args = command.split()
+        if not args:
+            return 1, "", "Empty command"
+        if args[0].lower() == "powershell" and not shutil.which("powershell") and not shutil.which("powershell.exe"):
+            sys_ps = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"),
+                "System32",
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe",
+            )
+            if os.path.isfile(sys_ps):
+                args[0] = sys_ps
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.timeout,
+                creationflags=creationflags,
+            )
+            return proc.returncode, proc.stdout or "", proc.stderr or ""
+        except FileNotFoundError as exc:
+            return 127, "", f"{args[0]}: not found ({exc})"
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"Local Windows PowerShell command timed out after {self.timeout}s.")
+
+    def upload_file(self, local_path: str, remote_path: str) -> None:
+        home_dir = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+        dest_path = remote_path if os.path.isabs(remote_path) else os.path.join(home_dir, remote_path)
+        if os.path.abspath(local_path) != os.path.abspath(dest_path):
+            shutil.copy2(local_path, dest_path)
+
+
+def _open_windows_docker_client(
+    clean_host: str,
+    username: str,
+    password: str,
+    port: int,
+    timeout: int,
+    local_mode: bool,
+):
+    if local_mode:
+        return _LocalWindowsClient(host=clean_host, username=username, timeout=timeout)
+    return _SSHClient(clean_host, username, password, port=port, timeout=timeout)
+
+
 def _test_ssh_connection_windows_docker(
     host: str,
     username: str,
@@ -1893,12 +2046,15 @@ def _test_ssh_connection_windows_docker(
     clean_host = parse_ssh_host(host)
     if not clean_host:
         raise ValueError("SSH host/IP is required.")
-    if not (username or "").strip():
-        raise ValueError("SSH username is required.")
-    if not password:
-        raise ValueError("SSH password is required.")
+    local_mode = is_local_windows_docker(clean_host, "windows_docker")
+    if not local_mode:
+        if not (username or "").strip():
+            raise ValueError("SSH username is required.")
+        if not password:
+            raise ValueError("SSH password is required.")
 
-    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+    eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+    with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=timeout, local_mode=local_mode) as cli:
         tgt = _discover_windows_docker_target(
             cli,
             remote_clinical_dir=remote_clinical_dir,
@@ -1906,6 +2062,8 @@ def _test_ssh_connection_windows_docker(
         )
 
     if tgt.get("linux_fallback"):
+        if local_mode:
+            raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
         res = _test_ssh_connection_docker(
             host=host,
             username=username,
@@ -1929,21 +2087,35 @@ def _test_ssh_connection_windows_docker(
             if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir")
             else f"docker:{tgt['container']}:{tgt['container_dir']}"
         )
-        msg = (
-            f"Connected to Windows Docker host {tgt['hostname']} ({clean_host}:{port}). "
-            f"Discovered {tgt['display_target']} with app.json ({app_b if app_b >= 0 else 'missing'} B) "
-            f"and formConditions.js ({fc_b if fc_b >= 0 else 'missing'} B).{note_suffix}"
-        )
+        if local_mode:
+            msg = (
+                f"Connected locally to Windows Docker host {tgt['hostname']} (direct local mode — no SSH required). "
+                f"Discovered {tgt['display_target']} with app.json ({app_b if app_b >= 0 else 'missing'} B) "
+                f"and formConditions.js ({fc_b if fc_b >= 0 else 'missing'} B).{note_suffix}"
+            )
+        else:
+            msg = (
+                f"Connected to Windows Docker host {tgt['hostname']} ({clean_host}:{port}). "
+                f"Discovered {tgt['display_target']} with app.json ({app_b if app_b >= 0 else 'missing'} B) "
+                f"and formConditions.js ({fc_b if fc_b >= 0 else 'missing'} B).{note_suffix}"
+            )
     else:
         effective_dir = tgt.get("display_target") or (remote_clinical_dir or "auto")
-        msg = (
-            f"SSH login succeeded on Windows host {tgt['hostname']} ({clean_host}:{port}), "
-            f"but Bahmni clinical configs were not located.{note_suffix}"
-        )
+        if local_mode:
+            msg = (
+                f"Connected locally to Windows host {tgt['hostname']} (direct local mode), "
+                f"but Bahmni clinical configs were not located.{note_suffix}"
+            )
+        else:
+            msg = (
+                f"SSH login succeeded on Windows host {tgt['hostname']} ({clean_host}:{port}), "
+                f"but Bahmni clinical configs were not located.{note_suffix}"
+            )
 
     return {
         "ok": True,
         "deployment_type": "windows_docker",
+        "transport": "local_windows" if local_mode else "ssh",
         "target_kind": tgt["kind"],
         "docker_container": tgt["container"],
         "container_dir": tgt["container_dir"],
@@ -1952,7 +2124,7 @@ def _test_ssh_connection_windows_docker(
         "containers": tgt.get("containers", []),
         "host": clean_host,
         "port": int(port or 22),
-        "username": username.strip(),
+        "username": eff_user,
         "remote_hostname": tgt["hostname"],
         "remote_clinical_dir": effective_dir,
         "dir_exists": found,
@@ -2020,15 +2192,19 @@ def _fetch_configs_via_ssh_windows_docker(
     timeout: int = 25,
 ) -> Tuple[Optional[str], Optional[str], List[str]]:
     clean_host = parse_ssh_host(host)
+    local_mode = is_local_windows_docker(clean_host, "windows_docker")
+    eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
     warnings: List[str] = []
 
-    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+    with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=timeout, local_mode=local_mode) as cli:
         tgt = _discover_windows_docker_target(
             cli,
             remote_clinical_dir=remote_clinical_dir,
             docker_container=docker_container,
         )
         if tgt.get("linux_fallback"):
+            if local_mode:
+                raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
             return _fetch_configs_via_ssh_docker(
                 host=host,
                 username=username,
@@ -2122,19 +2298,25 @@ def _deploy_configs_via_ssh_windows_docker(
         raise ValueError("SSH host/IP is required.")
     if not merged_app_path and not merged_fc_path:
         raise ValueError("No merged config files to deploy.")
+    local_mode = is_local_windows_docker(clean_host, "windows_docker")
+    if not local_mode and not password:
+        raise ValueError("SSH password is required.")
 
+    eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     token = uuid.uuid4().hex[:8]
     deployed_files: List[str] = []
     persistence_warning = ""
 
-    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+    with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=timeout, local_mode=local_mode) as cli:
         tgt = _discover_windows_docker_target(
             cli,
             remote_clinical_dir=remote_clinical_dir,
             docker_container=docker_container,
         )
         if tgt.get("linux_fallback"):
+            if local_mode:
+                raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
             res = _deploy_configs_via_ssh_docker(
                 host=host,
                 username=username,
@@ -2288,6 +2470,7 @@ def _deploy_configs_via_ssh_windows_docker(
     return {
         "ok": True,
         "deployment_type": "windows_docker",
+        "transport": "local_windows" if local_mode else "ssh",
         "target_kind": tgt["kind"],
         "docker_container": tgt["container"],
         "container_dir": tgt["container_dir"],

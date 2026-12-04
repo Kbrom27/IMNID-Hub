@@ -542,6 +542,193 @@ console.log('WIN_DOCKER_SKIP_RULES_OK');
             self.assertEqual(proc.returncode, 0, msg=f"Node verify failed: {proc.stderr}\n{proc.stdout}")
             self.assertIn("WIN_DOCKER_SKIP_RULES_OK", proc.stdout)
 
+    def test_is_local_windows_docker_detection(self):
+        """Local Windows Docker direct mode activates ONLY on Windows host + windows_docker + loopback."""
+        with patch.object(Ssh, "_is_windows_host", return_value=True):
+            self.assertTrue(Ssh.is_local_windows_docker("ssh://127.0.0.1:22/auto?mode=windows_docker"))
+            self.assertTrue(Ssh.is_local_windows_docker("ssh://localhost:22/auto?mode=windows_docker"))
+            self.assertTrue(Ssh.is_local_windows_docker("ssh://[::1]:22/auto?mode=windows_docker"))
+            self.assertTrue(Ssh.is_local_windows_docker("127.0.0.1", "windows_docker"))
+            # Remote Windows IP -> SSH required
+            self.assertFalse(Ssh.is_local_windows_docker("ssh://10.0.0.25:22/auto?mode=windows_docker"))
+            # CentOS / Ubuntu Docker -> never local Windows Docker
+            self.assertFalse(Ssh.is_local_windows_docker("ssh://127.0.0.1:22/var/www/bahmni_config/openmrs/apps/clinical"))
+            self.assertFalse(Ssh.is_local_windows_docker("ssh://127.0.0.1:22/auto?mode=docker"))
+
+        # On Linux/macOS host -> always False even for localhost windows_docker
+        with patch.object(Ssh, "_is_windows_host", return_value=False):
+            self.assertFalse(Ssh.is_local_windows_docker("ssh://127.0.0.1:22/auto?mode=windows_docker"))
+            self.assertFalse(Ssh.is_local_windows_docker("localhost", "windows_docker"))
+
+    def test_local_windows_docker_passwordless_test_fetch_and_deploy(self):
+        """On Windows host targeting 127.0.0.1/localhost, Windows Docker works via local PowerShell without SSH or password."""
+        app_sample = '{"id":"bahmni.clinical","config":{"conceptSetUI":{}}}'
+        fc_sample = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+        uploaded = {}
+
+        class FakeLocalWinClient:
+            def __init__(self, host="127.0.0.1", username="", timeout=25):
+                self.host = host
+                self.username = username or "Plan"
+                self.timeout = timeout
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def exec(self, command, get_pty=False):
+                ps = _decode_ps_cmd(command)
+                if "ps --format" in ps:
+                    return 0, json.dumps({
+                        "hostname": "WIN-LOCAL-PC",
+                        "user": "Plan",
+                        "home": "C:\\Users\\Plan",
+                        "docker_ok": True,
+                        "containers": ["bahmni-standard-proxy-1|bahmni/proxy:latest|0.0.0.0:8186->80/tcp"],
+                    }), ""
+                if "inspect --format '{{json .Mounts}}'" in ps:
+                    return 0, json.dumps([
+                        {
+                            "Type": "bind",
+                            "Source": "/run/desktop/mnt/host/c/bahmni-docker/bahmni-config",
+                            "Destination": "/usr/local/apache2/htdocs/bahmni_config",
+                        }
+                    ]), ""
+                if ".imnid_wtest_" in ps:
+                    return 0, json.dumps({
+                        "found": True,
+                        "dir": "C:\\bahmni-docker\\bahmni-config\\openmrs\\apps\\clinical",
+                        "app_bytes": len(app_sample),
+                        "fc_bytes": len(fc_sample),
+                        "writable": True,
+                    }), ""
+                if "IMNID_B64:" in ps and "app.json" in ps:
+                    return 0, "IMNID_B64:" + base64.b64encode(app_sample.encode("utf-8")).decode("ascii"), ""
+                if "IMNID_B64:" in ps and "formConditions.js" in ps:
+                    return 0, "IMNID_B64:" + base64.b64encode(fc_sample.encode("utf-8")).decode("ascii"), ""
+                if "bahmni_config_backup_" in ps:
+                    return 0, (
+                        "BACKUP_DIR=C:\\Users\\Plan\\bahmni_config_backup_20261204_060000\n"
+                        "JSON_VALID=1\n"
+                        "HTTP_APP=200\n"
+                        "HTTP_FC=200\n"
+                    ), ""
+                return 0, "", ""
+
+            def upload_file(self, local_path, remote_path):
+                uploaded[remote_path] = Path(local_path).read_text(encoding="utf-8")
+
+        def fail_if_ssh_called(*a, **kw):
+            raise AssertionError("_SSHClient must NOT be called in local Windows Docker mode")
+
+        with patch.object(Ssh, "_is_windows_host", return_value=True), \
+             patch.object(Ssh, "_LocalWindowsClient", FakeLocalWinClient), \
+             patch.object(Ssh, "_SSHClient", side_effect=fail_if_ssh_called):
+            info = Ssh.test_ssh_connection(
+                host="127.0.0.1",
+                username="",
+                password="",
+                port=22,
+                remote_clinical_dir="/auto",
+                deployment_type="windows_docker",
+            )
+            self.assertTrue(info["ok"])
+            self.assertTrue(info["dir_exists"])
+            self.assertEqual(info["transport"], "local_windows")
+            self.assertIn("direct local mode", info["message"].lower())
+            self.assertEqual(info["remote_clinical_dir"], "C:\\bahmni-docker\\bahmni-config\\openmrs\\apps\\clinical")
+
+            app_txt, fc_txt, warns = Ssh.fetch_configs_via_ssh(
+                host="localhost",
+                username="",
+                password="",
+                remote_clinical_dir="/auto",
+                deployment_type="windows_docker",
+            )
+            self.assertEqual(app_txt, app_sample)
+            self.assertEqual(fc_txt, fc_sample)
+            self.assertEqual(warns, [])
+
+            with tempfile.TemporaryDirectory() as td:
+                p_app = Path(td) / "app.json"
+                p_fc = Path(td) / "formConditions.js"
+                p_app.write_text('{"id":"bahmni.clinical","merged":true}', encoding="utf-8")
+                p_fc.write_text(fc_sample, encoding="utf-8")
+                dep = Ssh.deploy_configs_via_ssh(
+                    host="127.0.0.1",
+                    username="",
+                    password="",
+                    merged_app_path=str(p_app),
+                    merged_fc_path=str(p_fc),
+                    remote_clinical_dir="/auto",
+                    deployment_type="windows_docker",
+                    verify_base_url="http://localhost:8186/openmrs",
+                )
+                self.assertTrue(dep["ok"])
+                self.assertEqual(dep["transport"], "local_windows")
+                self.assertTrue(dep["json_valid"])
+                self.assertEqual(dep["http_app_status"], "200")
+                self.assertEqual(len(uploaded), 2)
+
+    def test_connections_router_error_messages_and_local_windows_passwordless(self):
+        """Missing SSH password gives a clear message (not 'placeholder URL'), while local Windows Docker allows blank password."""
+        from backend.routers import connections as conn_router
+        from backend.routers import settings as settings_router
+
+        saved_remote = {
+            "system": "bahmni_ssh",
+            "name": "Bahmni Server (SSH)",
+            "base_url": "ssh://10.0.0.50:22/auto?mode=windows_docker",
+            "username": "Administrator",
+            "secret": "   ",  # whitespace-only secret
+        }
+        with patch.object(conn_router, "get_server_connection", return_value=saved_remote), \
+             patch.object(Ssh, "_is_windows_host", return_value=True):
+            res = conn_router.test_single_connection(
+                conn_router.TestConnectionRequest(
+                    system="bahmni_ssh",
+                    base_url="ssh://10.0.0.50:22/auto?mode=windows_docker",
+                    username="Administrator",
+                    secret="",
+                )
+            )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "not_configured")
+            self.assertIn("SSH password is required", res["error"])
+            self.assertNotIn("placeholder URL", res["error"])
+            self.assertFalse(settings_router._is_configured(saved_remote["base_url"], "   ", "bahmni_ssh"))
+
+        saved_local = {
+            "system": "bahmni_ssh",
+            "name": "Bahmni Server (SSH)",
+            "base_url": "ssh://127.0.0.1:22/auto?mode=windows_docker",
+            "username": "Plan",
+            "secret": "",
+        }
+        fake_ok = {
+            "ok": True,
+            "status": "connected",
+            "latency_ms": 12.3,
+            "details": {"platform": "Windows (Docker)", "transport": "Local Windows (no SSH)"},
+        }
+        with patch.object(conn_router, "get_server_connection", return_value=saved_local), \
+             patch.object(conn_router, "test_system_connection", return_value=fake_ok) as mock_test, \
+             patch.object(Ssh, "_is_windows_host", return_value=True):
+            self.assertTrue(settings_router._is_configured(saved_local["base_url"], "", "bahmni_ssh"))
+            res_local = conn_router.test_single_connection(
+                conn_router.TestConnectionRequest(
+                    system="bahmni_ssh",
+                    base_url="ssh://127.0.0.1:22/auto?mode=windows_docker",
+                    username="Plan",
+                    secret="",
+                )
+            )
+            mock_test.assert_called_once()
+            self.assertTrue(res_local["ok"])
+            self.assertEqual(res_local["details"]["transport"], "Local Windows (no SSH)")
+
 
 if __name__ == "__main__":
     unittest.main()

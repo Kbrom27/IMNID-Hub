@@ -69,7 +69,7 @@ const Legacy21ToolsPage = () => {
               cm11_deployment_type: defaultPlatform,
               cm13_deployment_type: defaultPlatform,
               cm16_deployment_type: defaultPlatform,
-              ...(sshEntry.has_secret
+              ...(sshEntry.has_secret || sshEntry.local_windows_docker
                 ? {
                     cm16_source_mode: 'ssh',
                     cm16_ssh_deploy: true,
@@ -135,6 +135,23 @@ const Legacy21ToolsPage = () => {
   const isDockerMode = (mode) => mode === 'docker' || mode === 'windows_docker';
   const platformLabel = (mode) =>
     mode === 'windows_docker' ? 'Windows Docker' : mode === 'docker' ? 'Ubuntu Docker' : 'CentOS Bare-Metal';
+  const isLocalHostTarget = (hostStr) => {
+    const raw = String(hostStr || '').trim().split('?')[0];
+    if (!raw) return false;
+    try {
+      const normalized = raw.startsWith('ssh://') ? raw : `ssh://${raw.replace(/^https?:\/\//i, '')}`;
+      const host = (new URL(normalized).hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+      return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    } catch {
+      const bare = raw.replace(/^ssh:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
+      return bare === 'localhost' || bare === '127.0.0.1';
+    }
+  };
+  const sshReady = Boolean(savedSshConn?.has_secret || savedSshConn?.local_windows_docker);
+  const isCm16LocalWindowsDocker =
+    savedSshConn?.host_os === 'windows' &&
+    inputs.cm16_deployment_type === 'windows_docker' &&
+    isLocalHostTarget(inputs.cm16_ssh_host?.trim() || savedSshConn?.base_url || '');
 
   const handleInputChange = (field, value) => {
     setInputs((prev) => ({ ...prev, [field]: value }));
@@ -448,7 +465,7 @@ const Legacy21ToolsPage = () => {
   }, [activeJobId, jobState?.status, jobState?.artifacts?.output_files, selectedToolId, inputs.cm13_output_dir, inputs.cm16_output_dir]);
 
   const handleTestSsh = async () => {
-    if (!inputs.cm16_ssh_password && !savedSshConn?.has_secret) {
+    if (!inputs.cm16_ssh_password && !sshReady && !isCm16LocalWindowsDocker) {
       showToast('Please save Bahmni Server (SSH) in Settings & Connections, or enter an override password.', 'warning');
       return;
     }
@@ -585,7 +602,7 @@ const Legacy21ToolsPage = () => {
         );
         return;
       }
-      if (inputs.cm16_source_mode === 'ssh' && !inputs.cm16_ssh_password && !savedSshConn?.has_secret) {
+      if (inputs.cm16_source_mode === 'ssh' && !inputs.cm16_ssh_password && !sshReady && !isCm16LocalWindowsDocker) {
         showToast('Please configure "Bahmni Server (SSH)" in Settings & Connections, or expand Override SSH Settings to enter a password.', 'warning');
         return;
       }
@@ -613,7 +630,7 @@ const Legacy21ToolsPage = () => {
           inputs.cm16_source_mode === 'ssh'
             ? Boolean(inputs.cm16_ssh_deploy)
             : inputs.cm16_source_mode === 'live'
-            ? Boolean(inputs.cm16_live_ssh_deploy && savedSshConn?.has_secret)
+            ? Boolean(inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))
             : false,
       });
     }
@@ -1078,10 +1095,14 @@ const Legacy21ToolsPage = () => {
                       <span>
                         Merge &amp; deploy clinical configs (<strong>app.json</strong> &amp; <strong>formConditions.js</strong>) via SSH
                         <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                          {savedSshConn?.has_secret ? (
+                          {sshReady ? (
                             <>
                               On Live Apply, backs up originals and deploys to{' '}
-                              <code className="text-[11px]">{savedSshConn.username || 'root'} @ {savedSshConn.base_url}</code>.
+                              <code className="text-[11px]">
+                                {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
+                                  ? `Local Windows Docker (${savedSshConn.base_url})`
+                                  : `${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}`}
+                              </code>.
                             </>
                           ) : (
                             <>
@@ -1301,7 +1322,7 @@ const Legacy21ToolsPage = () => {
                         </div>
                       </div>
 
-                      {savedSshConn?.has_secret ? (
+                      {sshReady ? (
                         <div
                           className={`p-3 rounded-xl border transition-all ${
                             inputs.cm16_live_ssh_deploy
@@ -1357,7 +1378,7 @@ const Legacy21ToolsPage = () => {
                     <div className="space-y-4">
                       {/* Saved Vault SSH Connection Banner */}
                       <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
-                        savedSshConn?.has_secret
+                        sshReady || isCm16LocalWindowsDocker
                           ? 'bg-teal-50/60 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200'
                           : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                       }`}>
@@ -1365,12 +1386,16 @@ const Legacy21ToolsPage = () => {
                           <Terminal className="w-4 h-4 shrink-0 mt-0.5 text-teal-600 dark:text-teal-400" />
                           <div className="space-y-0.5">
                             <div className="font-semibold">
-                              {savedSshConn?.has_secret
+                              {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
+                                ? `Using Local Windows Docker (Direct): ${savedSshConn.base_url}`
+                                : savedSshConn?.has_secret
                                 ? `Using Saved SSH Connection: ${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}`
                                 : 'Bahmni Server (SSH) password is not saved in Settings & Connections yet'}
                             </div>
                             <div className="text-[11px] opacity-80">
-                              {savedSshConn?.has_secret
+                              {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
+                                ? 'Direct local PowerShell & Docker Desktop mode — no Windows OpenSSH Server or password required.'
+                                : savedSshConn?.has_secret
                                 ? 'Encrypted credentials loaded automatically from Settings & Connections.'
                                 : 'Configure it once in Settings & Connections, or expand the override fields below for a one-off hospital.'}
                             </div>
@@ -1394,7 +1419,7 @@ const Legacy21ToolsPage = () => {
                         </div>
                       </div>
 
-                      {(showSshOverride || !savedSshConn?.has_secret) && (
+                      {(showSshOverride || (!sshReady && !isCm16LocalWindowsDocker)) && (
                         <div className="space-y-3 p-3.5 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
                           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                             Optional Per-Run SSH Overrides (leave blank to use Settings &amp; Connections vault)
@@ -1654,7 +1679,7 @@ const Legacy21ToolsPage = () => {
                   (inputs.cm13_apply && selectedToolId === 'cm13_legacy_import') ||
                   (selectedToolId === 'cm16_legacy_config_merge' &&
                     ((inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_deploy) ||
-                      (inputs.cm16_source_mode === 'live' && inputs.cm16_live_ssh_deploy && savedSshConn?.has_secret)))
+                      (inputs.cm16_source_mode === 'live' && inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))))
                     ? 'warning'
                     : 'primary'
                 }
@@ -1667,19 +1692,19 @@ const Legacy21ToolsPage = () => {
                   ? 'Operation in Progress...'
                   : selectedToolId === 'cm13_legacy_import'
                   ? inputs.cm13_apply
-                    ? inputs.cm13_deploy_configs_ssh && savedSshConn?.has_secret
+                    ? inputs.cm13_deploy_configs_ssh && sshReady
                       ? 'Execute Live Import & Deploy Configs'
                       : 'Execute Live Bulk Import'
                     : 'Run Safe Dry-Run Plan'
                   : selectedToolId === 'cm16_legacy_config_merge' && inputs.cm16_source_mode === 'ssh'
                   ? inputs.cm16_ssh_deploy
-                    ? 'Merge & Deploy to CentOS via SSH'
+                    ? `Merge & Deploy (${platformLabel(inputs.cm16_deployment_type)})`
                     : 'Run Safe SSH Fetch & Merge (Dry-Run)'
                   : selectedToolId === 'cm16_legacy_config_merge' &&
                     inputs.cm16_source_mode === 'live' &&
                     inputs.cm16_live_ssh_deploy &&
-                    savedSshConn?.has_secret
-                  ? 'Fetch via HTTPS, Merge & Deploy via SSH'
+                    (sshReady || isCm16LocalWindowsDocker)
+                  ? 'Fetch via HTTPS, Merge & Deploy'
                   : `Execute ${currentTool.name}`}
               </Button>
             </div>

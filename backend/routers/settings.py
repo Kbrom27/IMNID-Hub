@@ -45,22 +45,34 @@ def _is_configured(url: Optional[str], secret: Optional[str] = None, system: str
         return False
     if secret and "yourdhis2passwordhere" in secret.lower():
         return False
-    if system.lower() == "bahmni_ssh" and not (secret or "").strip():
-        return False
+    if system.lower() == "bahmni_ssh":
+        from backend.modules.concepts.bahmni_ssh_deployer import is_local_windows_docker
+        if is_local_windows_docker(url, None, ssh_url=url):
+            return True
+        if not (secret or "").strip():
+            return False
     return True
 
 @router.get("/connections")
 def get_settings_connections():
+    from backend.modules.concepts.bahmni_ssh_deployer import _is_windows_host, is_local_windows_docker
+
     conns = list_server_connections()
+    host_os = "windows" if _is_windows_host() else "posix"
     output = []
     for c in conns:
         sys_key = c["system"]
         full = get_server_connection(sys_key)
-        has_secret = bool(full and full.get("secret"))
+        secret_val = full.get("secret") if full else ""
+        has_secret = bool(secret_val and secret_val.strip())
         raw_url = c.get("base_url", "")
         eff_url = full.get("base_url") if full else normalize_container_url(raw_url)
-        secret_val = full.get("secret") if full else ""
         is_conf = _is_configured(raw_url, secret_val, sys_key)
+        local_win_docker = (
+            is_local_windows_docker(raw_url, None, ssh_url=raw_url)
+            if sys_key.lower() == "bahmni_ssh"
+            else False
+        )
 
         env_val = _get_env_url(sys_key)
         env_url = env_val if (env_val and env_val.rstrip("/") != raw_url.rstrip("/")) else None
@@ -71,7 +83,7 @@ def get_settings_connections():
             "base_url": c["base_url"],
             "username": c.get("username", ""),
             "has_secret": has_secret,
-            "secret_masked": mask_secret(full.get("secret", "")) if has_secret else "",
+            "secret_masked": mask_secret(secret_val) if has_secret else "",
             "updated_at": c["updated_at"],
             # Additive fields per UI specification
             "configured_url": raw_url,
@@ -80,6 +92,8 @@ def get_settings_connections():
             "env_url": env_url,
             "configured": is_conf,
             "status": "not_configured" if not is_conf else "checking",
+            "host_os": host_os,
+            "local_windows_docker": local_win_docker,
         })
     return output
 

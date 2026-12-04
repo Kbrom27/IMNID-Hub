@@ -54,6 +54,10 @@ from backend.modules.hmis.nh_aggregate_report import (
     compute_indicators as compute_nh_indicators,
     write_preview_excel as write_nh_preview_excel,
 )
+from backend.modules.hmis.eligibility import (
+    filter_delivery_summary_df,
+    filter_nicu_admission_df,
+)
 
 interop_dir = str(Path(__file__).resolve().parent.parent / "interop")
 if interop_dir not in sys.path:
@@ -314,10 +318,17 @@ def _detect_stage_presence(df: pd.DataFrame, stage_keywords: List[str]) -> pd.Se
 # Bahmni Maternal / Delivery Data Normalizer
 # ==============================================================================
 def normalize_bahmni_maternal_df(df: pd.DataFrame, default_facility: str = "") -> pd.DataFrame:
-    """Normalize a raw or transformed Bahmni maternal DataFrame for RMH Register & Report."""
+    """Normalize a raw or transformed Bahmni maternal DataFrame for RMH Register & Report.
+
+    Enforces Delivery Summary form completion BEFORE demographic or cross-form
+    fallbacks so mistakenly started Delivery visits are excluded.
+    """
     if df is None or df.empty:
-        out = pd.DataFrame(columns=list(RMH_RAW.values()))
-        return out
+        return pd.DataFrame(columns=list(RMH_RAW.values()))
+
+    df, _excluded = filter_delivery_summary_df(df, mark_eligible=True)
+    if df.empty:
+        return pd.DataFrame(columns=list(RMH_RAW.values()))
 
     df = _apply_bahmni_system_mapping(df, MATERNAL_PROGRAM)
 
@@ -502,13 +513,6 @@ def normalize_bahmni_maternal_df(df: pd.DataFrame, default_facility: str = "") -
         hbsag_col = _find_col(df, ["Laboratory_HBsAg", "Laboratory_Hepatitis B", "HBsAg"])
         df["Laboratory_HBsAg"] = _blank_to_nan(df[hbsag_col]) if hbsag_col else np.nan
 
-    # If all records came from a Delivery visit with empty del_mode and outcome, keep them visible
-    del_mode_col = RMH_RAW["del_mode"]
-    outcome_col = RMH_RAW["outcome"]
-    if len(df) > 0 and _blank_to_nan(df[del_mode_col]).isna().all() and _blank_to_nan(df[outcome_col]).isna().all():
-        df[del_mode_col] = "Spontaneous"
-        df["Delivery summary_Mode of Delivery maternal"] = "Spontaneous"
-
     return df
 
 
@@ -516,8 +520,16 @@ def normalize_bahmni_maternal_df(df: pd.DataFrame, default_facility: str = "") -
 # Bahmni Neonatal / NICU Data Normalizer
 # ==============================================================================
 def normalize_bahmni_neonatal_df(df: pd.DataFrame, default_facility: str = "") -> pd.DataFrame:
-    """Normalize a raw or transformed Bahmni neonatal DataFrame for NICU Register & NCH Report."""
+    """Normalize a raw or transformed Bahmni neonatal DataFrame for NICU Register & NCH Report.
+
+    Enforces NICU Admission Care Form completion BEFORE demographic or visit_date
+    fallbacks so mistakenly started NICU visits are excluded.
+    """
     if df is None or df.empty:
+        return pd.DataFrame(columns=list(NH_RAW.values()))
+
+    df, _excluded = filter_nicu_admission_df(df, mark_eligible=True)
+    if df.empty:
         return pd.DataFrame(columns=list(NH_RAW.values()))
 
     df = _apply_bahmni_system_mapping(df, NEONATAL_PROGRAM)
@@ -832,9 +844,14 @@ def run_rmh_delivery_register_bahmni_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Raw Bahmni maternal records: {len(df):,}")
-    ctx.update_progress(60, 100, "Applying Bahmni System Mapping to MoH Delivery Register...")
+    raw_count = len(df)
+    ctx.log(f"Raw Bahmni maternal records: {raw_count:,}")
+    ctx.update_progress(60, 100, "Filtering eligible Delivery Summary visits & applying Bahmni System Mapping...")
     df = normalize_bahmni_maternal_df(df, default_facility=facility_name or "Bahmni Hospital")
+    ctx.log(
+        f"Eligible visits with Delivery Summary filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without Delivery Summary)."
+    )
 
     ctx.update_progress(68, 100, "Filtering deliveries by date and facility...", log_update=False)
     effective_facility = None
@@ -962,9 +979,14 @@ def run_rmh_aggregate_report_bahmni_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Loaded {len(df):,} maternal records from Bahmni.")
-    ctx.update_progress(60, 100, "Applying Bahmni System Mapping...")
+    raw_count = len(df)
+    ctx.log(f"Loaded {raw_count:,} maternal records from Bahmni.")
+    ctx.update_progress(60, 100, "Filtering eligible Delivery Summary visits & applying Bahmni System Mapping...")
     df = normalize_bahmni_maternal_df(df, default_facility=facility_name or "Bahmni Hospital")
+    ctx.log(
+        f"Eligible visits with Delivery Summary filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without Delivery Summary)."
+    )
 
     ctx.update_progress(68, 100, "Filtering deliveries for reporting period...", log_update=False)
     effective_facility = None
@@ -1063,9 +1085,14 @@ def run_nh_neonatal_register_bahmni_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Raw Bahmni neonatal records: {len(df):,}")
-    ctx.update_progress(60, 100, "Applying Bahmni System Mapping to MoH NICU Register...")
+    raw_count = len(df)
+    ctx.log(f"Raw Bahmni neonatal records: {raw_count:,}")
+    ctx.update_progress(60, 100, "Filtering eligible NICU Admission Care Form visits & applying Bahmni System Mapping...")
     df = normalize_bahmni_neonatal_df(df, default_facility=facility_name or "Bahmni Hospital")
+    ctx.log(
+        f"Eligible visits with NICU Admission Care Form filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without NICU Admission Care Form)."
+    )
 
     ctx.update_progress(68, 100, "Filtering admissions by date and facility...", log_update=False)
     effective_facility = None
@@ -1193,9 +1220,14 @@ def run_nh_aggregate_report_bahmni_worker(
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 8, 58, msg),
         )
 
-    ctx.log(f"Loaded {len(df):,} neonatal records from Bahmni.")
-    ctx.update_progress(60, 100, "Applying Bahmni System Mapping...")
+    raw_count = len(df)
+    ctx.log(f"Loaded {raw_count:,} neonatal records from Bahmni.")
+    ctx.update_progress(60, 100, "Filtering eligible NICU Admission Care Form visits & applying Bahmni System Mapping...")
     df = normalize_bahmni_neonatal_df(df, default_facility=facility_name or "Bahmni Hospital")
+    ctx.log(
+        f"Eligible visits with NICU Admission Care Form filled: {len(df):,} "
+        f"(excluded {max(raw_count - len(df), 0):,} visit(s) without NICU Admission Care Form)."
+    )
 
     ctx.update_progress(68, 100, "Filtering admissions for reporting period...", log_update=False)
     effective_facility = None

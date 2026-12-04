@@ -822,6 +822,161 @@ console.log('NODE_SKIP_RULES_OK:{case_name}');
             proc = subprocess.run(["node", "--check", str(fc_file)], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, msg=f"Node syntax check failed: {proc.stderr}")
 
+    def test_remote_ubuntu_docker_named_volume_deploys_with_sudo_for_non_root_user(self):
+        """Regression test for hospital scenario: Windows laptop -> remote Ubuntu Docker server
+        with non-root SSH user ('ubuntu') and Docker named volume (/var/lib/docker/volumes/...)
+        requiring sudo. Ensures sudo probe does NOT falsely mark can_write_direct=True."""
+        sudo_calls = []
+
+        class FakeRemoteUbuntuVolumeSSH:
+            def __init__(self, host, username, password, port=22, timeout=20):
+                self.host = host
+                self.username = username
+                self.password = password
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def exec(self, command, stdin_data=None, get_pty=False):
+                if "HAS_DOCKER=" in command:
+                    return 0, "HOST=hospital-ubuntu\nUID_NUM=1000\nHAS_DOCKER=1\nDOCKER_OK=0\n", ""
+                if "BACKUP_DIR=" in command:
+                    return 0, "BACKUP_DIR=/home/ubuntu/bahmni_config_backup_20261204\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, shell_script, use_sudo):
+                sudo_calls.append((use_sudo, shell_script))
+                if shell_script == "true":
+                    return 0, "", ""
+                if "docker ps -q >/dev/null" in shell_script:
+                    return (0, "", "") if use_sudo else (1, "", "permission denied")
+                if "docker inspect --format" in shell_script:
+                    mounts = json.dumps([
+                        {
+                            "Type": "volume",
+                            "Source": "/var/lib/docker/volumes/bahmni_config/_data",
+                            "Destination": "/usr/local/apache2/htdocs/bahmni_config",
+                        }
+                    ])
+                    return 0, f"/bahmni-standard-proxy-1\tbahmni/proxy:latest\t{mounts}\n", ""
+                if "printf 'HIT\\t" in shell_script:
+                    if not use_sudo:
+                        # Non-root cannot inspect /var/lib/docker/volumes without sudo
+                        return 0, "", ""
+                    # Inside sudo sh -c (as root), [ -w ] evaluates to 1!
+                    return (
+                        0,
+                        "HIT\t1\t/var/lib/docker/volumes/bahmni_config/_data/openmrs/apps/clinical\t2048\t512\t1\n",
+                        "",
+                    )
+                if "cat '/tmp/imnid_deploy_" in shell_script:
+                    # Must run WITH sudo; reject non-sudo write to /var/lib/docker/volumes
+                    if not use_sudo:
+                        return 1, "", "sh: permission denied"
+                    return 0, "", ""
+                if "JSON_VALID=" in shell_script:
+                    return 0, "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\n", ""
+                return 0, "", ""
+
+            def upload_file(self, local_path, remote_path):
+                pass
+
+        # Simulate IMNID Hub running on a Windows laptop connecting to a remote Ubuntu Docker hospital server
+        with patch.object(Ssh, "_is_windows_host", return_value=True), \
+             patch.object(Ssh, "_SSHClient", FakeRemoteUbuntuVolumeSSH), \
+             tempfile.TemporaryDirectory() as td:
+            self.assertFalse(Ssh.is_local_windows_docker("ssh://192.168.1.50:22/auto?mode=docker"))
+
+            info = Ssh.test_ssh_connection(
+                host="192.168.1.50",
+                username="ubuntu",
+                password="hospital_ssh_password",
+                remote_clinical_dir="/auto",
+                deployment_type="docker",
+            )
+            self.assertTrue(info["ok"])
+            self.assertTrue(info["dir_exists"])
+            self.assertEqual(info["target_kind"], "docker_volume")
+            self.assertFalse(info["can_write_direct"])
+            self.assertTrue(info["can_sudo"])
+            self.assertIn("will deploy using sudo", info["message"])
+
+            p_app = Path(td) / "app.json"
+            p_app.write_text('{"id":"bahmni.clinical"}', encoding="utf-8")
+            dep = Ssh.deploy_configs_via_ssh(
+                host="192.168.1.50",
+                username="ubuntu",
+                password="hospital_ssh_password",
+                merged_app_path=str(p_app),
+                remote_clinical_dir="/auto",
+                deployment_type="docker",
+                verify_base_url="http://192.168.1.50:8080/openmrs",
+            )
+            self.assertTrue(dep["ok"])
+            self.assertTrue(dep["used_sudo"])
+            self.assertTrue(dep["json_valid"])
+            self.assertEqual(dep["http_app_status"], "200")
+
+    def test_expand_clinical_candidates_supports_hyphenated_bahmni_config(self):
+        cands = Ssh._expand_clinical_candidates("/opt/bahmni-docker")
+        self.assertIn("/opt/bahmni-docker/bahmni-config/openmrs/apps/clinical", cands)
+        self.assertIn("/opt/bahmni-docker/bahmni_config/openmrs/apps/clinical", cands)
+
+    def test_paramiko_exec_drains_large_stdout_before_exit_status(self):
+        """Ensure _SSHClient.exec drains large outputs (e.g. 200KB formConditions.js)
+        before calling recv_exit_status(), preventing Paramiko channel buffer deadlocks."""
+        payload = ("Bahmni.ConceptSet.FormConditions.rules['Q'] = function(){};\n" * 4000).encode("utf-8")
+        chunks = [payload[i : i + 32768] for i in range(0, len(payload), 32768)]
+
+        class FakeChannel:
+            def __init__(self):
+                self._chunks = list(chunks)
+                self.exit_called_before_drained = False
+
+            def settimeout(self, t):
+                pass
+
+            def shutdown_write(self):
+                pass
+
+            def recv_ready(self):
+                return bool(self._chunks)
+
+            def recv(self, n):
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def recv_stderr_ready(self):
+                return False
+
+            def recv_stderr(self, n):
+                return b""
+
+            def exit_status_ready(self):
+                return not self._chunks
+
+            def recv_exit_status(self):
+                if self._chunks:
+                    self.exit_called_before_drained = True
+                return 0
+
+        fake_chan = FakeChannel()
+        fake_stdin = MagicMock(channel=fake_chan)
+        fake_stdout = MagicMock(channel=fake_chan)
+        fake_stderr = MagicMock(channel=fake_chan)
+        fake_paramiko_client = MagicMock()
+        fake_paramiko_client.exec_command.return_value = (fake_stdin, fake_stdout, fake_stderr)
+
+        cli = Ssh._SSHClient("192.168.1.50", "ubuntu", "pw", port=22, timeout=20)
+        cli._client = fake_paramiko_client
+        rc, out, err = cli.exec("cat /path/to/formConditions.js")
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(len(out.encode("utf-8")), len(payload))
+        self.assertFalse(fake_chan.exit_called_before_drained)
+
 
 if __name__ == "__main__":
     unittest.main()

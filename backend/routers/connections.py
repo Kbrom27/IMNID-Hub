@@ -35,17 +35,33 @@ def _get_env_url(system: str) -> str:
         return settings.MEDIATOR_URL
     return ""
 
-def _is_configured(url: Optional[str], secret: Optional[str] = None, system: str = "") -> bool:
+def _not_configured_reason(
+    url: Optional[str],
+    secret: Optional[str] = None,
+    system: str = "",
+    display_name: Optional[str] = None,
+) -> Optional[str]:
+    label = display_name or system or "Server"
     if not url or not url.strip():
-        return False
+        return f"{label} is not configured or uses a placeholder URL"
     u = url.lower()
     if "example.org" in u or "example.com" in u:
-        return False
+        return f"{label} is not configured or uses a placeholder URL"
     if secret and "yourdhis2passwordhere" in secret.lower():
-        return False
-    if system.lower() == "bahmni_ssh" and not (secret or "").strip():
-        return False
-    return True
+        return f"{label} is not configured or uses a placeholder URL"
+    if system.lower() == "bahmni_ssh":
+        from backend.modules.concepts.bahmni_ssh_deployer import is_local_windows_docker
+        if is_local_windows_docker(url, None, ssh_url=url):
+            return None
+        if not (secret or "").strip():
+            return (
+                f"SSH password is required for {label}. "
+                "Enter your SSH password, click Save Changes, then click Test Connection."
+            )
+    return None
+
+def _is_configured(url: Optional[str], secret: Optional[str] = None, system: str = "") -> bool:
+    return _not_configured_reason(url, secret, system) is None
 
 @router.get("/status")
 def get_all_connection_statuses():
@@ -58,7 +74,8 @@ def get_all_connection_statuses():
             raw_url = full.get("raw_base_url") or c.get("base_url") or ""
             eff_url = full.get("base_url") or normalize_container_url(raw_url)
             secret_val = full.get("secret")
-            is_conf = _is_configured(raw_url, secret_val, sys_key)
+            reason = _not_configured_reason(raw_url, secret_val, sys_key, full["name"])
+            is_conf = reason is None
 
             env_val = _get_env_url(sys_key)
             env_url = env_val if (env_val and env_val.rstrip("/") != raw_url.rstrip("/")) else None
@@ -68,7 +85,7 @@ def get_all_connection_statuses():
                     "ok": False,
                     "status": "not_configured",
                     "latency_ms": 0,
-                    "error": f"{full['name']} is not configured or uses a placeholder URL",
+                    "error": reason or f"{full['name']} is not configured or uses a placeholder URL",
                 }
                 status_state = "not_configured"
             else:
@@ -113,17 +130,19 @@ def test_single_connection(req: TestConnectionRequest):
 
     # 2. Secret resolution (Never return or log secret)
     secret_to_use = req.secret
-    if not secret_to_use or "•" in secret_to_use:
+    if not (secret_to_use or "").strip() or "•" in (secret_to_use or ""):
         if saved:
             secret_to_use = saved.get("secret", "")
 
-    # If still no URL or placeholder, return status "not_configured" (not an error)
-    if not base_url_to_use or not _is_configured(base_url_to_use, secret_to_use, req.system):
+    # If still no URL, placeholder, or missing required SSH secret, return status "not_configured"
+    display_name = (saved.get("name") if saved else None) or req.system
+    reason = _not_configured_reason(base_url_to_use, secret_to_use, req.system, display_name)
+    if not base_url_to_use or reason is not None:
         return {
             "ok": False,
             "status": "not_configured",
             "latency_ms": 0,
-            "error": f"{req.system} is not configured or uses a placeholder URL",
+            "error": reason or f"{display_name} is not configured or uses a placeholder URL",
         }
 
     # 3. Username resolution: if empty, use saved username

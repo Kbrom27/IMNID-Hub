@@ -1432,6 +1432,7 @@ def run_legacy21_bulk_import_worker(
                     DEFAULT_DOCKER_DIR,
                     deploy_configs_via_ssh,
                     fetch_configs_via_ssh,
+                    is_local_windows_docker,
                     parse_ssh_target,
                 )
 
@@ -1456,8 +1457,14 @@ def run_legacy21_bulk_import_worker(
                 default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
                 eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
                 eff_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+                local_win_ssh = is_local_windows_docker(
+                    eff_ssh_host,
+                    deploy_mode,
+                    ssh_url=ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+                    remote_dir=eff_ssh_remote_dir,
+                )
 
-                if not eff_ssh_host or not eff_ssh_password:
+                if not eff_ssh_host or (not eff_ssh_password.strip() and not local_win_ssh):
                     warn_msg = (
                         "WARNING: Bahmni Server (SSH) credentials are not configured in Settings & Connections — "
                         "merged clinical configs were saved locally in config/merged/ but NOT deployed to the server. "
@@ -1834,6 +1841,7 @@ def run_legacy21_config_merge_worker(
         DEFAULT_DOCKER_DIR,
         deploy_configs_via_ssh,
         fetch_configs_via_ssh,
+        is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
     )
@@ -1941,10 +1949,16 @@ def run_legacy21_config_merge_worker(
 
             resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
             resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+            local_win_ssh = is_local_windows_docker(
+                resolved_ssh_host,
+                deploy_mode,
+                ssh_url=ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+                remote_dir=resolved_remote_dir,
+            )
 
             if not resolved_ssh_host:
                 raise ValueError("SSH host/IP is required (configure 'Bahmni Server (SSH)' in Settings & Connections).")
-            if not resolved_ssh_password:
+            if not resolved_ssh_password.strip() and not local_win_ssh:
                 raise ValueError("SSH password is required (configure 'Bahmni Server (SSH)' in Settings & Connections or provide an override).")
 
             ctx.update_progress(progress=30, message=f"Fetching existing configs via SSH [{platform_label}] from {resolved_ssh_host}...")
@@ -2074,7 +2088,13 @@ def run_legacy21_config_merge_worker(
                 resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
                 resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
 
-            if not resolved_ssh_host or not resolved_ssh_password:
+            local_win_deploy = is_local_windows_docker(
+                resolved_ssh_host,
+                deploy_mode,
+                ssh_url=ssh_host or (saved_ssh_initial.get("base_url") if saved_ssh_initial else ""),
+                remote_dir=resolved_remote_dir,
+            )
+            if not resolved_ssh_host or (not resolved_ssh_password.strip() and not local_win_deploy):
                 ctx.log(
                     "WARNING: Apache serves /bahmni_config/ read-only over HTTPS and Bahmni Server (SSH) credentials "
                     "are not configured in Settings & Connections — merged files were saved locally only."
@@ -2087,20 +2107,29 @@ def run_legacy21_config_merge_worker(
                 from backend.modules.concepts.bahmni_config_merger import extract_repeatable_sections
 
                 rep_sections = extract_repeatable_sections(new_fc_text)
+                rest_conn_for_verify = (
+                    get_server_connection(server_type or "bahmni")
+                    or get_server_connection("bahmni")
+                )
+                saved_rest_url = (rest_conn_for_verify.get("base_url") if rest_conn_for_verify else "") or ""
+
                 if rep_sections:
                     from backend.modules.concepts.bahmni_concept_importer import (
                         ensure_repeatable_section_wrappers_on_server,
                     )
 
-                    rest_conn = (
-                        get_server_connection(server_type or "bahmni")
-                        or get_server_connection("bahmni")
-                    )
-                    rest_url = (base_url or "").strip() or (rest_conn.get("base_url") if rest_conn else "") or ""
+                    rest_conn = rest_conn_for_verify
+                    rest_url = (base_url or "").strip() or saved_rest_url
                     rest_user = (rest_conn.get("username") if rest_conn else "") or ""
                     rest_pass = (rest_conn.get("secret") if rest_conn else "") or ""
                     rest_host = parse_ssh_target(rest_url)[0] if rest_url else ""
-                    if rest_url and rest_user and rest_pass and (not rest_host or rest_host == resolved_ssh_host):
+                    loopbacks = {"localhost", "127.0.0.1", "::1"}
+                    hosts_match = (
+                        not rest_host
+                        or rest_host.lower() == resolved_ssh_host.lower()
+                        or (rest_host.lower() in loopbacks and resolved_ssh_host.lower() in loopbacks)
+                    )
+                    if rest_url and rest_user and rest_pass and hosts_match:
                         eff_rest_url = normalize_container_url(rest_url)
                         if is_docker_mode:
                             eff_rest_url = _resolve_docker_rest_url(eff_rest_url, rest_user, rest_pass, log_fn=ctx.log)
@@ -2155,7 +2184,7 @@ def run_legacy21_config_merge_worker(
                     remote_clinical_dir=resolved_remote_dir,
                     deployment_type=deploy_mode,
                     docker_container=docker_container,
-                    verify_base_url=resolved_base_url or base_url,
+                    verify_base_url=resolved_base_url or base_url or saved_rest_url or None,
                 )
                 ctx.artifacts["ssh_deployment"] = dep
                 ctx.log(

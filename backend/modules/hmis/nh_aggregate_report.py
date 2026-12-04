@@ -713,6 +713,16 @@ def fetch_tracker_df(client: DHIS2Client, program_uid: str, ou_uid: str,
 
     df = pd.DataFrame(rows)
 
+    # Keep only enrollments that have a filled NICU Admission Care Form stage
+    if not df.empty:
+        try:
+            from backend.modules.hmis.eligibility import filter_nicu_admission_df
+        except ImportError:
+            from eligibility import filter_nicu_admission_df
+        df, excluded_no_form = filter_nicu_admission_df(df)
+        if excluded_no_form:
+            print(f"  Excluded {excluded_no_form:,} enrollment(s) without NICU Admission Care Form filled")
+
     if start or end:
         if not df.empty:
             d_adm = _admission_dates(df)

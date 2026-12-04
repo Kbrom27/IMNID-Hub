@@ -108,7 +108,11 @@ jobs:
             --paths "backend/modules/interop" \
             --paths "backend/modules/interop/o3app" \
             --collect-all "backend" \
+            --collect-submodules "paramiko" \
+            --collect-all "nacl" \
+            --collect-all "bcrypt" \
             --hidden-import "paramiko" \
+            --hidden-import "_cffi_backend" \
             --add-data "frontend/dist:frontend/dist" \
             --add-data "backend/modules/interop/Resources:backend/modules/interop/Resources" \
             --add-data "backend/modules/hmis/templates:backend/modules/hmis/templates" \
@@ -198,7 +202,11 @@ jobs:
             --paths "backend/modules/interop" `
             --paths "backend/modules/interop/o3app" `
             --collect-all "backend" `
+            --collect-submodules "paramiko" `
+            --collect-all "nacl" `
+            --collect-all "bcrypt" `
             --hidden-import "paramiko" `
+            --hidden-import "_cffi_backend" `
             --exclude-module tkinter `
             --exclude-module matplotlib `
             --exclude-module scipy `

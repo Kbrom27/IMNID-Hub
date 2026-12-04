@@ -669,6 +669,16 @@ class TEIFetcher:
             df["Age"] = pd.to_numeric(df["Age"], errors="coerce")
             df.loc[df["Age"] < 10, "Age"] = np.nan
 
+        # Keep only TEIs with a filled Delivery Summary stage
+        if not df.empty:
+            try:
+                from backend.modules.hmis.eligibility import filter_delivery_summary_df
+            except ImportError:
+                from eligibility import filter_delivery_summary_df
+            df, excluded = filter_delivery_summary_df(df)
+            if excluded:
+                print(f"  Excluded {excluded:,} TEI(s) without Delivery Summary filled")
+
         print(f"DataFrame: {df.shape[0]:,} rows × {df.shape[1]} columns")
         return df
 
@@ -841,60 +851,25 @@ def generate_excel(df: pd.DataFrame, args, meta: MetadataResolver,
     if enroll_key not in df.columns and "enrollment_date" in df.columns:
         df[enroll_key] = df["enrollment_date"]
 
-    # Keep only rows with delivery data
-    del_mode_col = RAW.get("del_mode", "Delivery summary_Mode of Delivery")
-    outcome_col  = RAW.get("outcome",  "Delivery summary_Outcome")
-    mask = pd.Series(False, index=df.index)
-    if del_mode_col in df.columns:
-        mask |= df[del_mode_col].notna() & (df[del_mode_col] != "")
-    if outcome_col in df.columns:
-        mask |= df[outcome_col].notna() & (df[outcome_col] != "")
-    df_del = df[mask].reset_index(drop=True)
-    print(f"Rows with delivery data: {len(df_del):,} of {len(df):,} total")
+    # Keep only rows with a filled Delivery Summary stage
+    try:
+        from backend.modules.hmis.eligibility import filter_delivery_summary_df
+    except ImportError:
+        from eligibility import filter_delivery_summary_df
+    df_del, excluded_del = filter_delivery_summary_df(df)
+    print(f"Rows with Delivery Summary filled: {len(df_del):,} of {len(df):,} total (excluded {excluded_del:,})")
 
     if len(df_del) == 0:
-        print("No delivery records to write — falling back to raw TEI rows.\n")
-
-        # ── Diagnostics: show what columns/stages are actually present ────────
-        # List unique stage prefixes (everything before the first "_")
-        stage_prefixes = sorted({c.split("_")[0] for c in df.columns
-                                  if "_" in c and not c.startswith(("org_", "enroll", "incident", "tei"))})
-        print("Stage prefixes found in data:")
-        for p in stage_prefixes:
-            print(f"  {p!r}")
-
-        # Show columns that contain "delivery", "mode", or "outcome" (case-insensitive)
-        kw = ["delivery", "mode", "outcome", "labour", "labor", "intrapartum"]
-        matched = [c for c in df.columns if any(k in c.lower() for k in kw)]
-        if matched:
-            print("\nColumns matching delivery/mode/outcome/labour:")
-            for c in matched:
-                filled = df[c].notna().sum()
-                print(f"  {c!r}  ({filled} non-null values)")
-        else:
-            print("\nNo columns matched delivery/mode/outcome/labour keywords.")
-            print("Showing first 30 non-meta columns:")
-            meta_cols = {"tei_uid","org_unit","parent_org_unit","enrollment_date","incident_date"}
-            others = [c for c in df.columns if c not in meta_cols][:30]
-            for c in others:
-                print(f"  {c!r}")
-
-        print("\nFix: update RAW['del_mode'] and RAW['outcome'] in delivery_register.py "
-              "to match the stage/DE names above.")
-
-        if df.empty:
-            print("Also no raw TEI rows to export. Generating empty register workbook.")
-            wb = Workbook()
-            wb.remove(wb.active)
-            ws = wb.create_sheet(title="Delivery Register")
-            write_sheet(ws, pd.DataFrame(), str(ou_name), "", "—", "—")
-            ws_tally = wb.create_sheet(title="Tally Summary")
-            write_tally_sheet(ws_tally, [])
-            wb.save(args.output)
-            print(f"\nSaved empty register → {args.output}")
-            return
-        print("\nWriting workbook from the raw TEI rows found (delivery fields blank).")
-        df_del = df  # fall back: use everything we have so the file still exists
+        print("No eligible records with Delivery Summary filled. Generating empty Delivery Register workbook.")
+        wb = Workbook()
+        wb.remove(wb.active)
+        ws = wb.create_sheet(title="Delivery Register")
+        write_sheet(ws, pd.DataFrame(), str(ou_name), "", "—", "—")
+        ws_tally = wb.create_sheet(title="Tally Summary")
+        write_tally_sheet(ws_tally, [])
+        wb.save(args.output)
+        print(f"\nSaved empty register → {args.output}")
+        return
 
     def _date_range(grp):
         for dc in ("Delivery summary_Date of Delivery", "Delivery summary_event_date",

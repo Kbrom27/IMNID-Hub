@@ -901,14 +901,13 @@ def filter_df(df, start=None, end=None, region=None, facility=None):
         if fcol in df.columns:
             fac_series = df[fcol].fillna("").astype(str).str.strip().str.lower()
             df = df[fac_series == facility.strip().lower()]
-    # Only keep rows that look like NICU admissions
+    # Only keep rows that have a filled NICU Admission Care Form
     if len(df) > 0:
-        keys = [RAW["admit_date"], RAW["dob"], RAW["birth_weight"]]
-        mask = pd.Series(False, index=df.index)
-        for k in keys:
-            if k in df.columns:
-                mask |= df[k].notna()
-        df = df[mask].reset_index(drop=True)
+        try:
+            from backend.modules.hmis.eligibility import filter_nicu_admission_df
+        except ImportError:
+            from eligibility import filter_nicu_admission_df
+        df, _ = filter_nicu_admission_df(df, drop_marker=True)
     return df.reset_index(drop=True)
 
 

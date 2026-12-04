@@ -706,6 +706,16 @@ def fetch_tracker_df(client: DHIS2Client, program_uid: str, ou_uid: str,
 
     df = pd.DataFrame(rows)
 
+    # Keep only enrollments that have a filled Delivery Summary stage
+    if not df.empty:
+        try:
+            from backend.modules.hmis.eligibility import filter_delivery_summary_df
+        except ImportError:
+            from eligibility import filter_delivery_summary_df
+        df, excluded_no_form = filter_delivery_summary_df(df)
+        if excluded_no_form:
+            print(f"  Excluded {excluded_no_form:,} enrollment(s) without Delivery Summary filled")
+
     # Coerce types
     if "Age" in df.columns:
         df["Age"] = pd.to_numeric(df["Age"], errors="coerce")

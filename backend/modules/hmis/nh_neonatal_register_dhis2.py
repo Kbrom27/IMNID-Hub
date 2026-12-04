@@ -595,6 +595,16 @@ class TEIFetcher:
             if col in df.columns:
                 df[col] = pd.to_datetime(df[col], errors="coerce")
 
+        # Keep only TEIs with a filled NICU Admission Care Form stage
+        if not df.empty:
+            try:
+                from backend.modules.hmis.eligibility import filter_nicu_admission_df
+            except ImportError:
+                from eligibility import filter_nicu_admission_df
+            df, excluded = filter_nicu_admission_df(df)
+            if excluded:
+                print(f"  Excluded {excluded:,} TEI(s) without NICU Admission Care Form filled")
+
         return df
 
 
@@ -749,20 +759,25 @@ def generate_excel(df: pd.DataFrame, args, meta: MetadataResolver,
     if enroll_key not in df.columns and "enrollment_date" in df.columns:
         df[enroll_key] = df["enrollment_date"]
 
-    # Keep only rows with NICU admission data
-    admit_key = RAW.get("admit_date", "NICU Admission Careform_Date of Admission n")
-    dob_key   = RAW.get("dob", "NICU Admission Careform_Date of delivery")
-    mask = pd.Series(False, index=df.index)
-    if admit_key in df.columns:
-        mask |= df[admit_key].notna() & (df[admit_key] != "")
-    if dob_key in df.columns:
-        mask |= df[dob_key].notna() & (df[dob_key] != "")
-    df_nic = df[mask].reset_index(drop=True)
-    print(f"Rows with NICU admission data: {len(df_nic):,} of {len(df):,} total")
+    # Keep only rows with a filled NICU Admission Care Form stage
+    try:
+        from backend.modules.hmis.eligibility import filter_nicu_admission_df
+    except ImportError:
+        from eligibility import filter_nicu_admission_df
+    df_nic, excluded_nic = filter_nicu_admission_df(df)
+    print(f"Rows with NICU Admission Care Form filled: {len(df_nic):,} of {len(df):,} total (excluded {excluded_nic:,})")
 
     if len(df_nic) == 0:
-        print("No neonatal admission records — falling back to raw TEI rows.\n")
-        df_nic = df
+        print("No eligible records with NICU Admission Care Form filled. Generating empty NICU Register workbook.")
+        wb = Workbook()
+        wb.remove(wb.active)
+        ws = wb.create_sheet(title="NICU Register")
+        write_sheet(ws, pd.DataFrame(), str(ou_name), "", "—", "—")
+        ws_tally = wb.create_sheet(title="Tally Summary")
+        write_tally_sheet(ws_tally, [])
+        wb.save(args.output)
+        print(f"\nSaved empty register → {args.output}")
+        return
 
     def _date_range(grp):
         for dc in (RAW.get("admit_date", "NICU Admission Careform_Date of Admission n"),
