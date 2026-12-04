@@ -1,0 +1,1131 @@
+# -*- coding: utf-8 -*-
+"""
+bahmni_tabular_importer.py
+==========================
+
+Dedicated Bahmni 0.93 / OpenMRS 2.1 Tabular Form & Dashboard Importer (CM-17).
+
+Accepts a ZIP archive or folder tree (such as `LCG_bahmni_import.zip` containing
+the WHO Labour Care Guide / tabular partograph or any similar Bahmni tabular form
+package) and performs an isolated, non-destructive end-to-end import:
+
+  1. Scans `concepts.csv` and `concept_sets.csv` using `bahmni_concept_importer`
+     (non-destructive: never modifies existing hospital concepts).
+  2. Automatically enables `Allow Decimal` on Numeric concepts with decimal normal
+     ranges (e.g., `LCG Temperature` 35.0–37.4 °C) when omitted in CSV.
+  3. On Live Apply (`apply=True`), creates concepts/sets via REST API and adds
+     detected top-level forms to Bahmni's `All Observation Templates`.
+  4. Discovers package-bundled `config/` files (`app_conceptSetUI_snippet.json` /
+     `conceptSetUI.json`, `dashboard_snippet.json` / `dashboard.json`, and
+     optional `formConditions.js`) — or auto-synthesizes `allowAddMore` and
+     `obsToObsFlowSheet`/`flowSheet` table definitions from the imported forms
+     when no `config/` snippets are bundled.
+  5. Rewrites concept/form references inside the JSON snippets if any concept
+     was renamed due to a server clash, then safely and idempotently merges them
+     into the hospital's existing `clinical/app.json` and `clinical/dashboard.json`
+     (with timestamped backups and strict JSON validation) — without injecting
+     unrelated IMNID Maternal/Neonatal configs.
+
+Standard library only (reuses existing `bahmni_concept_importer` and
+`bahmni_config_merger` primitives).
+"""
+from __future__ import annotations
+
+import collections
+import copy
+import csv
+import datetime
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+
+from backend.modules.concepts import bahmni_concept_importer as bci
+from backend.modules.concepts.bahmni_config_merger import (
+    MERGE_REPORT_HEADER,
+    MergeEntry,
+    _atomic_write_text,
+    _http_get_text,
+    _looks_like_html,
+    derive_bahmni_config_urls,
+    merge_app_json,
+    merge_form_conditions_js,
+    validate_js_syntax,
+)
+
+
+# ---------------------------------------------------------------------------
+# Package config discovery
+# ---------------------------------------------------------------------------
+@dataclass
+class PackageConfigs:
+    """Discovered (or synthesized) clinical config payloads from a tabular form package."""
+
+    concept_set_ui: Dict[str, Any] = field(default_factory=dict)
+    concept_set_ui_source: str = ""
+    dashboard_raw: Optional[Dict[str, Any]] = None
+    dashboard_source: str = ""
+    form_conditions_text: Optional[str] = None
+    form_conditions_source: str = ""
+    synthesized_ui: bool = False
+    synthesized_dashboard: bool = False
+
+
+def _read_json_file(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def unwrap_concept_set_ui(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept flat `{Concept: {...}}`, `{"conceptSetUI": {...}}`, or `{"config": {"conceptSetUI": {...}}}`."""
+    if not isinstance(raw, dict):
+        return {}
+    if isinstance(raw.get("config"), dict) and isinstance(raw["config"].get("conceptSetUI"), dict):
+        return copy.deepcopy(raw["config"]["conceptSetUI"])
+    if isinstance(raw.get("conceptSetUI"), dict):
+        return copy.deepcopy(raw["conceptSetUI"])
+    # Strip top-level metadata keys like "_note"
+    return {k: copy.deepcopy(v) for k, v in raw.items() if not str(k).startswith("_") and isinstance(v, dict)}
+
+
+def _is_dashboard_section_dict(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    return bool(obj.get("type")) and (
+        isinstance(obj.get("dashboardConfig"), dict) or isinstance(obj.get("expandedViewConfig"), dict)
+    )
+
+
+def extract_dashboard_sections(
+    raw_dashboard: Dict[str, Any],
+    table_widget_mode: str = "primary",
+) -> Dict[str, Dict[str, Any]]:
+    """Extract Bahmni dashboard `sections` entries from a package `dashboard_snippet.json` or `dashboard.json`.
+
+    Supports:
+      1. Dual-variant snippet format (like `LCG/config/dashboard_snippet.json`):
+         `{"primary_obsToObsFlowSheet": {...}, "fallback_flowSheet_obstime": {...}}`
+      2. Direct sections mapping:
+         `{"labourCareGuideTable": {"type": "obsToObsFlowSheet", ...}}`
+      3. Full Bahmni `dashboard.json`:
+         `{"general": {"sections": {"labourCareGuideTable": {...}}}}`
+    """
+    if not isinstance(raw_dashboard, dict):
+        return {}
+
+    mode = (table_widget_mode or "primary").strip().lower()
+    if mode not in ("primary", "fallback", "both"):
+        mode = "primary"
+
+    # Pattern 1: primary_* / fallback_* variant snippet
+    primary_keys = [k for k in raw_dashboard if str(k).lower().startswith("primary") and isinstance(raw_dashboard[k], dict)]
+    fallback_keys = [k for k in raw_dashboard if str(k).lower().startswith("fallback") and isinstance(raw_dashboard[k], dict)]
+
+    if primary_keys or fallback_keys:
+        selected_blocks: List[Dict[str, Any]] = []
+        if mode in ("primary", "both"):
+            selected_blocks.extend(raw_dashboard[k] for k in primary_keys)
+        if mode in ("fallback", "both"):
+            selected_blocks.extend(raw_dashboard[k] for k in fallback_keys)
+        if not selected_blocks:
+            # Fallback to whichever variant exists
+            selected_blocks.extend(raw_dashboard[k] for k in (primary_keys or fallback_keys))
+
+        out: Dict[str, Dict[str, Any]] = {}
+        for block in selected_blocks:
+            if _is_dashboard_section_dict(block):
+                sec_key = _slugify_key(str(block.get("title") or "tabularForm"))
+                out[sec_key] = copy.deepcopy(block)
+            else:
+                for sk, sv in block.items():
+                    if not str(sk).startswith("_") and _is_dashboard_section_dict(sv):
+                        out[str(sk)] = copy.deepcopy(sv)
+        return out
+
+    # Pattern 2: Direct sections dict (or wrapped in {"sections": {...}})
+    if isinstance(raw_dashboard.get("sections"), dict):
+        direct_from_sections = {
+            str(sk): copy.deepcopy(sv)
+            for sk, sv in raw_dashboard["sections"].items()
+            if not str(sk).startswith("_") and _is_dashboard_section_dict(sv)
+        }
+        if direct_from_sections:
+            return direct_from_sections
+
+    direct: Dict[str, Dict[str, Any]] = {}
+    for k, v in raw_dashboard.items():
+        if str(k).startswith("_"):
+            continue
+        if _is_dashboard_section_dict(v):
+            direct[str(k)] = copy.deepcopy(v)
+    if direct:
+        return direct
+
+    # Pattern 3: Full dashboard.json containing tabs -> sections (extract tabular flowsheet widgets)
+    extracted: Dict[str, Dict[str, Any]] = {}
+    for tab_k, tab_v in raw_dashboard.items():
+        if str(tab_k).startswith("_") or not isinstance(tab_v, dict):
+            continue
+        secs = tab_v.get("sections")
+        if not isinstance(secs, dict):
+            continue
+        for sk, sv in secs.items():
+            if _is_dashboard_section_dict(sv):
+                stype = str(sv.get("type") or "").lower()
+                if stype in ("obstobsflowsheet", "obstoobsflowsheet", "flowsheet", "observationgraph"):
+                    extracted[str(sk)] = copy.deepcopy(sv)
+    return extracted
+
+
+def discover_package_configs(folder_root: Path) -> PackageConfigs:
+    """Recursively locate `conceptSetUI`, `dashboard`, and `formConditions.js` files inside a package folder."""
+    pkgs = PackageConfigs()
+    if not folder_root.is_dir():
+        return pkgs
+
+    json_files = sorted(folder_root.rglob("*.json"), key=lambda p: (len(p.parts), p.name.lower()))
+    js_files = sorted(folder_root.rglob("*.js"), key=lambda p: (len(p.parts), p.name.lower()))
+
+    ui_candidates: List[Path] = []
+    dash_candidates: List[Path] = []
+
+    for jf in json_files:
+        low = jf.name.lower()
+        if "conceptsetui" in low or low == "app.json":
+            ui_candidates.append(jf)
+        elif "dashboard" in low or "flowsheet" in low:
+            dash_candidates.append(jf)
+
+    # Prefer explicit snippet/conceptSetUI over full app.json
+    ui_candidates.sort(key=lambda p: (0 if "conceptsetui" in p.name.lower() else 1, len(p.parts)))
+    for cand in ui_candidates:
+        data = _read_json_file(cand)
+        if data:
+            unwrapped = unwrap_concept_set_ui(data)
+            if unwrapped:
+                pkgs.concept_set_ui = unwrapped
+                pkgs.concept_set_ui_source = str(cand.relative_to(folder_root)).replace(os.sep, "/")
+                break
+
+    dash_candidates.sort(key=lambda p: (0 if "snippet" in p.name.lower() else 1, len(p.parts)))
+    for cand in dash_candidates:
+        data = _read_json_file(cand)
+        if data:
+            # Verify it contains at least one dashboard section under primary/fallback/direct/tab
+            if extract_dashboard_sections(data, "both"):
+                pkgs.dashboard_raw = data
+                pkgs.dashboard_source = str(cand.relative_to(folder_root)).replace(os.sep, "/")
+                break
+
+    for jsf in js_files:
+        if jsf.name.lower() == "formconditions.js":
+            try:
+                pkgs.form_conditions_text = jsf.read_text(encoding="utf-8-sig")
+                pkgs.form_conditions_source = str(jsf.relative_to(folder_root)).replace(os.sep, "/")
+                break
+            except Exception:
+                pass
+
+    return pkgs
+
+
+# ---------------------------------------------------------------------------
+# Auto-inference for decimal numerics & fallback synthesis when config/ absent
+# ---------------------------------------------------------------------------
+_DECIMAL_NAME_HINTS = (
+    "temperature",
+    "temp",
+    "hours in active",
+    "oxytocin",
+    "weight",
+    "height",
+    "bmi",
+    "hemoglobin",
+    "bilirubin",
+    "creatinine",
+)
+
+
+def infer_decimal_numerics(rows: Sequence[bci.Row]) -> List[str]:
+    """Set `row.allow_decimal = 'true'` on Numeric concepts that clearly need decimal input when omitted."""
+    updated: List[str] = []
+    for row in rows:
+        if row.kind != "concept" or row.dtype != "Numeric" or row.error:
+            continue
+        if (row.allow_decimal or "").strip():
+            continue
+        has_decimal_bound = ("." in (row.high or "")) or ("." in (row.low or ""))
+        name_low = (row.name or "").lower()
+        has_name_hint = any(h in name_low for h in _DECIMAL_NAME_HINTS)
+        if has_decimal_bound or has_name_hint:
+            row.allow_decimal = "true"
+            updated.append(row.name)
+    return updated
+
+
+def _slugify_key(title: str) -> str:
+    tokens = re.findall(r"[A-Za-z0-9]+", title or "")
+    if not tokens:
+        return "tabularFormTable"
+    first = tokens[0].lower()
+    rest = "".join(t.capitalize() for t in tokens[1:])
+    return (first + rest)[:48]
+
+
+def _collect_leaf_concepts_in_order(rec: bci.Rec, plan: bci.Plan, visited: Optional[Set[int]] = None) -> List[bci.Rec]:
+    if visited is None:
+        visited = set()
+    c = plan.canon(rec)
+    if c.rid in visited:
+        return []
+    visited.add(c.rid)
+    leaves: List[bci.Rec] = []
+    for f in c.final_refs:
+        if f.rec is None:
+            continue
+        child = plan.canon(f.rec)
+        if child.kind == "set":
+            leaves.extend(_collect_leaf_concepts_in_order(child, plan, visited))
+        else:
+            leaves.append(child)
+    return leaves
+
+
+def _find_repeating_obs_set(form_rec: bci.Rec, plan: bci.Plan) -> Optional[bci.Rec]:
+    """Identify the repeating observation child set inside a top-level form (if any)."""
+    child_sets: List[bci.Rec] = []
+    for f in form_rec.final_refs:
+        if f.rec is not None:
+            ch = plan.canon(f.rec)
+            if ch.kind == "set":
+                child_sets.append(ch)
+    if not child_sets:
+        return None
+    # Prefer a child set whose name hints observation/entry/record OR which contains a Datetime concept
+    for ch in child_sets:
+        if any(k in ch.final_name.lower() for k in ("observation", "monitoring", "record", "entry", "followup", "follow up")):
+            return ch
+    for ch in child_sets:
+        leaves = _collect_leaf_concepts_in_order(ch, plan)
+        if any(lf.dtype in ("Datetime", "Date") for lf in leaves):
+            return ch
+    return child_sets[-1]
+
+
+def synthesize_tabular_configs_from_plan(
+    plan: bci.Plan,
+    need_ui: bool,
+    need_dashboard: bool,
+    table_widget_mode: str = "primary",
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Auto-generate Bahmni `conceptSetUI` (`allowAddMore`) and `obsToObsFlowSheet`/`flowSheet` table widgets
+    from imported top-level forms whenever the uploaded package does not include `config/` snippets."""
+    synth_ui: Dict[str, Any] = {}
+    synth_dash: Dict[str, Dict[str, Any]] = {}
+
+    form_recs: List[bci.Rec] = []
+    seen_rids: Set[int] = set()
+    for r in plan.recs:
+        if not r.is_form:
+            continue
+        c = plan.canon(r)
+        if c.rid in seen_rids or c.kind != "set" or c.action not in ("CREATE", "CREATE_RENAMED", "REUSE"):
+            continue
+        seen_rids.add(c.rid)
+        form_recs.append(c)
+
+    mode = (table_widget_mode or "primary").strip().lower()
+    if mode not in ("primary", "fallback", "both"):
+        mode = "primary"
+
+    for idx, form_rec in enumerate(form_recs):
+        rep_set = _find_repeating_obs_set(form_rec, plan)
+        target_set = rep_set or form_rec
+        leaves = _collect_leaf_concepts_in_order(target_set, plan)
+        if not leaves:
+            leaves = _collect_leaf_concepts_in_order(form_rec, plan)
+
+        # Deduplicate leaf final names in order
+        leaf_names: List[str] = []
+        seen_names: Set[str] = set()
+        group_by_concept: Optional[str] = None
+        for lf in leaves:
+            if not lf.final_name:
+                continue
+            nk = bci.norm(lf.final_name)
+            if group_by_concept is None and lf.dtype in ("Datetime", "Date"):
+                group_by_concept = lf.final_name
+                continue
+            if nk not in seen_names:
+                seen_names.add(nk)
+                leaf_names.append(lf.final_name)
+
+        if need_ui:
+            synth_ui[target_set.final_name] = {"allowAddMore": True}
+            if group_by_concept:
+                synth_ui[group_by_concept] = {"required": True}
+
+        if need_dashboard and leaf_names:
+            title = form_rec.row.short or form_rec.final_name
+            base_key = _slugify_key(title)
+            if mode in ("primary", "both") and group_by_concept:
+                synth_dash[f"{base_key}Table"] = {
+                    "title": title,
+                    "type": "obsToObsFlowSheet",
+                    "displayType": "Full-Page",
+                    "displayOrder": 3 + idx,
+                    "dashboardConfig": {
+                        "numberOfVisits": 1,
+                        "initialCount": 12,
+                        "latestCount": 12,
+                        "pivotOn": "column",
+                        "templateName": form_rec.final_name,
+                        "groupByConcept": group_by_concept,
+                        "conceptNames": leaf_names,
+                    },
+                    "expandedViewConfig": {
+                        "templateName": form_rec.final_name,
+                        "groupByConcept": group_by_concept,
+                    },
+                }
+            if mode in ("fallback", "both") or not group_by_concept:
+                synth_dash[f"{base_key}FlowSheet"] = {
+                    "title": f"{title} (flowsheet)" if mode == "both" and group_by_concept else title,
+                    "type": "flowSheet",
+                    "displayOrder": 4 + idx,
+                    "dashboardConfig": {
+                        "numberOfVisits": "1",
+                        "latestCount": "12",
+                        "groupBy": "obstime",
+                        "rowHeading": "Observation time",
+                        "obsConcepts": leaf_names,
+                    },
+                    "expandedViewConfig": {
+                        "numberOfVisits": "1",
+                        "latestCount": "12",
+                        "groupBy": "obstime",
+                        "rowHeading": "Observation time",
+                        "obsConcepts": leaf_names,
+                    },
+                }
+
+    return synth_ui, synth_dash
+
+
+# ---------------------------------------------------------------------------
+# Rename-aware config adaptation
+# ---------------------------------------------------------------------------
+def build_plan_rename_map(plan: Optional[bci.Plan]) -> Dict[str, str]:
+    """Map normalized original concept/set name -> final imported/reused name."""
+    if plan is None:
+        return {}
+    mapping: Dict[str, str] = {}
+    for r in plan.recs:
+        c = plan.canon(r)
+        if c.action not in ("CREATE", "CREATE_RENAMED", "REUSE") or not c.final_name:
+            continue
+        for row in r.rows:
+            if row.name:
+                mapping.setdefault(bci.norm(row.name), c.final_name)
+        mapping[bci.norm(c.name)] = c.final_name
+        mapping[bci.norm(c.final_name)] = c.final_name
+    return mapping
+
+
+def _remap_name(name: str, rename_map: Dict[str, str], report: List[List[str]], context: str) -> str:
+    if not name or not rename_map:
+        return name
+    mapped = rename_map.get(bci.norm(name))
+    if mapped and mapped != name:
+        report.append([context, name, mapped, "RENAMED"])
+        return mapped
+    if mapped:
+        report.append([context, name, mapped, "UNCHANGED"])
+    return name
+
+
+def adapt_concept_set_ui(
+    ui_map: Dict[str, Any],
+    rename_map: Dict[str, str],
+    report: List[List[str]],
+) -> Dict[str, Any]:
+    adapted: Dict[str, Any] = {}
+    for k, v in ui_map.items():
+        new_k = _remap_name(str(k), rename_map, report, "conceptSetUI")
+        adapted[new_k] = copy.deepcopy(v)
+    return adapted
+
+
+def adapt_dashboard_sections(
+    sections: Dict[str, Dict[str, Any]],
+    rename_map: Dict[str, str],
+    report: List[List[str]],
+) -> Dict[str, Dict[str, Any]]:
+    adapted: Dict[str, Dict[str, Any]] = {}
+    for sec_key, sec_val in sections.items():
+        sec = copy.deepcopy(sec_val)
+        for cfg_key in ("dashboardConfig", "expandedViewConfig"):
+            cfg = sec.get(cfg_key)
+            if not isinstance(cfg, dict):
+                continue
+            for single_field in ("templateName", "groupByConcept"):
+                if isinstance(cfg.get(single_field), str) and cfg[single_field].strip():
+                    cfg[single_field] = _remap_name(
+                        cfg[single_field], rename_map, report, f"dashboard.{sec_key}.{cfg_key}.{single_field}"
+                    )
+            for list_field in ("conceptNames", "obsConcepts"):
+                if isinstance(cfg.get(list_field), list):
+                    cfg[list_field] = [
+                        _remap_name(str(item), rename_map, report, f"dashboard.{sec_key}.{cfg_key}.{list_field}")
+                        if isinstance(item, str)
+                        else item
+                        for item in cfg[list_field]
+                    ]
+        adapted[sec_key] = sec
+    return adapted
+
+
+# ---------------------------------------------------------------------------
+# Fetching & merging Bahmni `clinical/dashboard.json`
+# ---------------------------------------------------------------------------
+def fetch_live_bahmni_dashboard(
+    base_url: str,
+    timeout: int = 15,
+    insecure: bool = True,
+) -> Tuple[Optional[str], Optional[str], List[str]]:
+    """Fetch existing `clinical/dashboard.json` over HTTP(S) from a Bahmni server."""
+    candidates = derive_bahmni_config_urls(base_url)
+    if not candidates:
+        return None, None, ["No valid Bahmni server URL provided for dashboard.json fetch."]
+
+    warnings: List[str] = []
+    last_errors: List[str] = []
+    for cfg_base in candidates:
+        dash_url = f"{cfg_base}/dashboard.json"
+        dash_text, err = _http_get_text(dash_url, timeout=timeout, insecure=insecure)
+        if dash_text is not None:
+            if _looks_like_html(dash_text):
+                err = f"Received HTML instead of JSON from {dash_url}"
+                dash_text = None
+            else:
+                try:
+                    parsed = json.loads(dash_text)
+                    if not isinstance(parsed, dict):
+                        err = f"Unexpected non-object JSON in {dash_url}"
+                        dash_text = None
+                except json.JSONDecodeError as exc:
+                    err = f"Invalid JSON in {dash_url}: {exc}"
+                    dash_text = None
+        if dash_text is not None:
+            return dash_text, cfg_base, warnings
+        if err:
+            last_errors.append(err)
+
+    warnings.extend(last_errors or [f"Unable to fetch dashboard.json from {base_url}"])
+    return None, None, warnings
+
+
+def _find_default_dashboard_tab_key(dash_data: Dict[str, Any]) -> str:
+    """Locate Bahmni's default Patient Dashboard tab (usually 'general')."""
+    if isinstance(dash_data.get("general"), dict):
+        return "general"
+    for k, v in dash_data.items():
+        if isinstance(v, dict) and v.get("displayByDefault") is True:
+            return str(k)
+    for k, v in dash_data.items():
+        if isinstance(v, dict) and isinstance(v.get("sections"), dict):
+            return str(k)
+    return "general"
+
+
+def merge_dashboard_json(
+    existing_dashboard_text: str,
+    new_sections: Dict[str, Dict[str, Any]],
+    tab_placement: str = "general",
+    dedicated_tab_key: Optional[str] = None,
+    dedicated_tab_title: Optional[str] = None,
+) -> Tuple[str, List[MergeEntry], Dict[str, int]]:
+    """Safely and idempotently merge tabular dashboard sections into Bahmni `clinical/dashboard.json`.
+
+    `tab_placement`:
+      - `"general"` (default): adds/updates sections inside the default Patient Dashboard tab (`general.sections`).
+      - `"dedicated"`: creates/updates a dedicated Patient Dashboard tab containing the tabular section(s).
+      - `"both"`: adds/updates in BOTH the default General tab and a dedicated tab.
+    """
+    dash_data = json.loads((existing_dashboard_text or "{}").lstrip("\ufeff"))
+    if not isinstance(dash_data, dict):
+        raise ValueError("Existing dashboard.json must be a JSON object.")
+    if not isinstance(new_sections, dict) or not new_sections:
+        raise ValueError("No dashboard sections to merge.")
+
+    placement = (tab_placement or "general").strip().lower()
+    if placement not in ("general", "dedicated", "both"):
+        placement = "general"
+
+    entries: List[MergeEntry] = []
+    added = 0
+    updated = 0
+    unchanged = 0
+    tabs_touched: List[str] = []
+
+    def _apply_to_tab(tab_key: str, ensure_title: Optional[str] = None) -> None:
+        nonlocal added, updated, unchanged
+        if tab_key not in dash_data or not isinstance(dash_data.get(tab_key), dict):
+            max_order = max(
+                (
+                    int(v["displayOrder"])
+                    for v in dash_data.values()
+                    if isinstance(v, dict) and isinstance(v.get("displayOrder"), (int, float))
+                ),
+                default=0,
+            )
+            title = ensure_title or tab_key
+            dash_data[tab_key] = {
+                "translationKey": title,
+                "title": title,
+                "displayOrder": max_order + 1,
+                "maxRecentlyViewedPatients": 10,
+                "sections": {},
+            }
+        tab_obj = dash_data[tab_key]
+        sections = tab_obj.setdefault("sections", {})
+        if not isinstance(sections, dict):
+            raise ValueError(f"dashboard.json tab '{tab_key}.sections' is not a JSON object.")
+        tabs_touched.append(tab_key)
+
+        for sec_key, sec_val in new_sections.items():
+            if sec_key not in sections:
+                sections[sec_key] = copy.deepcopy(sec_val)
+                added += 1
+                entries.append(
+                    MergeEntry(
+                        file="dashboard.json",
+                        key=f"{tab_key}.sections.{sec_key}",
+                        action="ADDED",
+                        detail=f"type={sec_val.get('type', '')}, title={sec_val.get('title', '')}",
+                    )
+                )
+            elif sections[sec_key] == sec_val:
+                unchanged += 1
+                entries.append(
+                    MergeEntry(
+                        file="dashboard.json",
+                        key=f"{tab_key}.sections.{sec_key}",
+                        action="UNCHANGED",
+                        detail="Already identical in existing dashboard.json",
+                    )
+                )
+            else:
+                sections[sec_key] = copy.deepcopy(sec_val)
+                updated += 1
+                entries.append(
+                    MergeEntry(
+                        file="dashboard.json",
+                        key=f"{tab_key}.sections.{sec_key}",
+                        action="MERGED_EXISTING",
+                        detail=f"Updated section definition (type={sec_val.get('type', '')})",
+                    )
+                )
+
+    if placement in ("general", "both"):
+        default_tab = _find_default_dashboard_tab_key(dash_data)
+        _apply_to_tab(default_tab)
+
+    if placement in ("dedicated", "both"):
+        first_sec = next(iter(new_sections.values()))
+        eff_title = (dedicated_tab_title or "").strip() or str(first_sec.get("title") or "Tabular Form")
+        eff_key = (dedicated_tab_key or "").strip() or _slugify_key(eff_title)
+        # Avoid colliding with default tab when placement == "both"
+        if placement == "both" and eff_key == _find_default_dashboard_tab_key(dash_data):
+            eff_key = f"{eff_key}Tab"
+        _apply_to_tab(eff_key, ensure_title=eff_title)
+
+    out_text = json.dumps(dash_data, indent=4, ensure_ascii=False) + "\n"
+    json.loads(out_text)  # strict re-validation
+
+    stats = {
+        "added": added,
+        "updated": updated,
+        "unchanged": unchanged,
+        "tabs_count": len(set(tabs_touched)),
+        "sections_applied": len(new_sections),
+    }
+    return out_text, entries, stats
+
+
+# ---------------------------------------------------------------------------
+# End-to-end Tabular Importer Execution (CM-17)
+# ---------------------------------------------------------------------------
+@dataclass
+class TabularImportResult:
+    exit_code: int = 0
+    stop_msg: str = ""
+    counts: Dict[str, int] = field(default_factory=dict)
+    created: int = 0
+    already: int = 0
+    failed: int = 0
+    skipped: int = 0
+    obs_tpl_summary: Optional[str] = None
+    decimal_inferred: List[str] = field(default_factory=list)
+    adapted_ui_path: Optional[str] = None
+    adapted_dashboard_path: Optional[str] = None
+    adapted_fc_path: Optional[str] = None
+    merged_app_path: Optional[str] = None
+    merged_dashboard_path: Optional[str] = None
+    merged_fc_path: Optional[str] = None
+    backup_app_path: Optional[str] = None
+    backup_dashboard_path: Optional[str] = None
+    backup_fc_path: Optional[str] = None
+    merge_report_path: Optional[str] = None
+    summary_path: Optional[str] = None
+    warnings: List[str] = field(default_factory=list)
+
+
+def run_tabular_import(
+    folder: str,
+    out_dir: str,
+    export_csv: Optional[str] = None,
+    url: Optional[str] = None,
+    user: Optional[str] = None,
+    password: Optional[str] = None,
+    apply: bool = False,
+    config_only: bool = False,
+    add_to_obs_templates: bool = True,
+    auto_allow_decimal: bool = True,
+    strict_set_check: bool = False,
+    table_widget_mode: str = "primary",
+    dashboard_tab_placement: str = "general",
+    dedicated_tab_title: Optional[str] = None,
+    delay_ms: int = 200,
+    batch_size: int = 100,
+    batch_pause_s: float = 5.0,
+    insecure: bool = True,
+    existing_app_text: Optional[str] = None,
+    existing_dashboard_text: Optional[str] = None,
+    existing_fc_text: Optional[str] = None,
+    config_source_description: str = "",
+    log_fn: Optional[Callable[[str], None]] = None,
+    cancel_fn: Optional[Callable[[], bool]] = None,
+) -> TabularImportResult:
+    """Execute the isolated CM-17 Tabular Form & Dashboard Import pipeline."""
+
+    def _log(msg: str) -> None:
+        if log_fn:
+            log_fn(msg)
+
+    res = TabularImportResult()
+    os.makedirs(out_dir, exist_ok=True)
+    config_dir = os.path.join(out_dir, "config")
+    merged_dir = os.path.join(config_dir, "merged")
+    backup_dir = os.path.join(config_dir, "backup")
+    os.makedirs(config_dir, exist_ok=True)
+
+    folder_path = Path(folder)
+    if not folder_path.is_dir():
+        raise ValueError(f"Tabular import folder not found: {folder}")
+
+    # 1. Discover package-bundled config snippets (if any)
+    _log(f"Scanning tabular package: {folder_path} ...")
+    pkg_cfgs = discover_package_configs(folder_path)
+    if pkg_cfgs.concept_set_ui:
+        _log(
+            f"  Found package conceptSetUI config: {pkg_cfgs.concept_set_ui_source} "
+            f"({len(pkg_cfgs.concept_set_ui)} entry/entries)"
+        )
+    if pkg_cfgs.dashboard_raw:
+        _log(f"  Found package dashboard table config: {pkg_cfgs.dashboard_source}")
+    if pkg_cfgs.form_conditions_text:
+        _log(f"  Found package formConditions.js: {pkg_cfgs.form_conditions_source}")
+
+    # 2. Concept Planning & REST Creation (skipped when config_only=True)
+    plan: Optional[bci.Plan] = None
+    exec_res: Optional[bci.ExecResult] = None
+    exec_logs: List[Dict[str, str]] = []
+    api: Optional[bci.ApiClient] = None
+    export: Optional[bci.ServerExport] = None
+    state_path = os.path.join(out_dir, "import_state.jsonl")
+    state = bci.State(state_path)
+
+    prev_say = bci.SAY_HOOK
+    prev_cancel = bci.CANCEL_HOOK
+    bci.SAY_HOOK = _log
+    bci.CANCEL_HOOK = cancel_fn
+    try:
+        if not config_only:
+            if export_csv and os.path.isfile(export_csv):
+                _log(f"Reading server concept snapshot: {export_csv} ...")
+                export = bci.ServerExport.load(export_csv)
+                _log(
+                    f"  Loaded {len(export.entries)} server concepts "
+                    f"({export.duplicate_uuid_rows} duplicate-UUID rows ignored)"
+                )
+            else:
+                export = bci.ServerExport()
+                warn = (
+                    "No Server Concepts Snapshot CSV was supplied — planning against an empty snapshot "
+                    "(any existing server name collisions will auto-replan on Live Apply)."
+                )
+                _log(f"  WARNING: {warn}")
+                res.warnings.append(warn)
+
+            notes: List[Dict[str, str]] = []
+            rows = bci.scan_folder(str(folder_path), notes)
+            _log(f"  Scanned {len(rows)} concept/set row(s) across {len({r.file for r in rows})} CSV file(s)")
+            for n in notes:
+                if n.get("kind") != "blank_row":
+                    _log(f"  WARNING: {n.get('kind')}: {n.get('file')} {n.get('detail', '')}")
+
+            if not rows:
+                raise ValueError(
+                    "No concepts.csv or concept_sets.csv files were found inside the uploaded ZIP/folder."
+                )
+
+            if auto_allow_decimal:
+                inferred = infer_decimal_numerics(rows)
+                if inferred:
+                    res.decimal_inferred = inferred
+                    _log(
+                        f"  Auto-enabled Allow Decimal on {len(inferred)} numeric concept(s): "
+                        + ", ".join(inferred[:10])
+                        + (f" (+{len(inferred) - 10} more)" if len(inferred) > 10 else "")
+                    )
+
+            maps: Dict[str, Dict[str, str]] = {}
+            if url:
+                api = bci.ApiClient(
+                    url,
+                    user or "",
+                    password or "",
+                    delay_ms=delay_ms,
+                    insecure=insecure,
+                )
+                try:
+                    _log("Running OpenMRS pre-flight check ...")
+                    maps = api.preflight()
+                    _log(
+                        f"  Server reachable ({api.base}); "
+                        f"{len(maps['datatypes'])} datatypes, {len(maps['classes'])} classes cached"
+                    )
+                except (bci.StopRun, bci.RequestFailed) as exc:
+                    res.stop_msg = str(exc)
+                    res.exit_code = 2
+                    _log(f"ERROR: {res.stop_msg}")
+                    return res
+
+            live = bci.LiveReads(api.fetch_concept if api else None, 1000)
+            extra_taken: Set[str] = set()
+
+            for _attempt in range(bci.MAX_REPLANS):
+                if cancel_fn and cancel_fn():
+                    res.stop_msg = "Job canceled by user."
+                    res.exit_code = 2
+                    break
+                _log("Planning tabular concepts & sets ...")
+                plan = bci.Plan(rows, export, live, strict_set_check, extra_taken)
+                bci.write_reports(plan, out_dir, exec_logs)
+                if not apply:
+                    break
+                if api is None:
+                    res.stop_msg = "Live Apply requires a valid Bahmni/OpenMRS server URL and credentials."
+                    res.exit_code = 2
+                    break
+                _log(f"Creating {len(plan.execution_order())} concept(s)/set(s) via REST API ...")
+                try:
+                    exec_res = bci.execute_api(plan, api, state, maps, batch_size, batch_pause_s)
+                except bci.StopRun as exc:
+                    res.stop_msg = str(exc)
+                    res.exit_code = 2
+                    _log(f"STOPPED: {res.stop_msg}")
+                    break
+                exec_logs.extend(exec_res.logs)
+                if exec_res.replan_name:
+                    extra_taken.add(exec_res.replan_name)
+                    continue
+                break
+
+            if plan is not None:
+                res.counts = plan.counts()
+                if exec_res is not None:
+                    res.created = exec_res.created
+                    res.already = exec_res.already
+                    res.failed = len(exec_res.failed)
+                    res.skipped = len(exec_res.skipped)
+
+                if add_to_obs_templates and not res.stop_msg:
+                    try:
+                        res.obs_tpl_summary = bci.register_forms_in_obs_templates(
+                            plan=plan,
+                            export=export,
+                            api=api,
+                            apply=apply,
+                            mode="api",
+                            exec_logs=exec_logs,
+                        )
+                        if res.obs_tpl_summary:
+                            _log(res.obs_tpl_summary)
+                    except Exception as obs_exc:  # noqa: BLE001
+                        res.obs_tpl_summary = f"WARNING: could not update 'All Observation Templates': {obs_exc}"
+                        _log(res.obs_tpl_summary)
+
+                bci.write_reports(plan, out_dir, exec_logs)
+        else:
+            _log("Config / Table View Only mode: skipping concept creation and All Observation Templates.")
+    finally:
+        bci.SAY_HOOK = prev_say
+        bci.CANCEL_HOOK = prev_cancel
+
+    # 3. Extract / synthesize & rename-adapt tabular config snippets
+    dashboard_sections: Dict[str, Dict[str, Any]] = (
+        extract_dashboard_sections(pkg_cfgs.dashboard_raw, table_widget_mode)
+        if pkg_cfgs.dashboard_raw
+        else {}
+    )
+    concept_set_ui: Dict[str, Any] = dict(pkg_cfgs.concept_set_ui)
+
+    if plan is not None and (not concept_set_ui or not dashboard_sections):
+        synth_ui, synth_dash = synthesize_tabular_configs_from_plan(
+            plan,
+            need_ui=not concept_set_ui,
+            need_dashboard=not dashboard_sections,
+            table_widget_mode=table_widget_mode,
+        )
+        if not concept_set_ui and synth_ui:
+            concept_set_ui = synth_ui
+            pkg_cfgs.synthesized_ui = True
+            _log(f"Auto-synthesized conceptSetUI ({len(concept_set_ui)} entries) from imported form structure.")
+        if not dashboard_sections and synth_dash:
+            dashboard_sections = synth_dash
+            pkg_cfgs.synthesized_dashboard = True
+            _log(
+                f"Auto-synthesized {len(dashboard_sections)} dashboard table section(s) "
+                f"({', '.join(dashboard_sections.keys())}) from imported form structure."
+            )
+
+    rename_map = build_plan_rename_map(plan)
+    rewrite_report_rows: List[List[str]] = []
+
+    adapted_ui = adapt_concept_set_ui(concept_set_ui, rename_map, rewrite_report_rows) if concept_set_ui else {}
+    adapted_dashboard = (
+        adapt_dashboard_sections(dashboard_sections, rename_map, rewrite_report_rows)
+        if dashboard_sections
+        else {}
+    )
+
+    if adapted_ui:
+        ui_out = os.path.join(config_dir, "conceptSetUI.json")
+        _atomic_write_text(ui_out, json.dumps(adapted_ui, indent=2, ensure_ascii=False) + "\n")
+        res.adapted_ui_path = ui_out
+
+    if adapted_dashboard:
+        dash_out = os.path.join(config_dir, "dashboard_sections.json")
+        _atomic_write_text(dash_out, json.dumps(adapted_dashboard, indent=2, ensure_ascii=False) + "\n")
+        res.adapted_dashboard_path = dash_out
+
+    if pkg_cfgs.form_conditions_text:
+        fc_out = os.path.join(config_dir, "formConditions.js")
+        _atomic_write_text(fc_out, pkg_cfgs.form_conditions_text)
+        res.adapted_fc_path = fc_out
+
+    if rewrite_report_rows:
+        rw_path = os.path.join(config_dir, "tabular_config_rewrite_report.csv")
+        bci.write_csv(rw_path, ["context", "original_name", "final_name", "status"], rewrite_report_rows)
+
+    # 4. Fetch missing existing hospital configs over HTTP(S) if not provided by caller (e.g. SSH)
+    need_app = bool(adapted_ui) and existing_app_text is None
+    need_dash = bool(adapted_dashboard) and existing_dashboard_text is None
+    need_fc = bool(pkg_cfgs.form_conditions_text) and existing_fc_text is None
+
+    if url and (need_app or need_fc):
+        from backend.modules.concepts.bahmni_config_merger import fetch_live_bahmni_configs
+
+        f_app, f_fc, resolved_u, f_warns = fetch_live_bahmni_configs(url, insecure=insecure)
+        if resolved_u and not config_source_description:
+            config_source_description = f"Fetched live over HTTP(S) from {resolved_u}"
+        if need_app and f_app is not None:
+            existing_app_text = f_app
+        if need_fc and f_fc is not None:
+            existing_fc_text = f_fc
+        for w in f_warns:
+            if (need_app and f_app is None) or (need_fc and f_fc is None):
+                res.warnings.append(w)
+
+    if url and need_dash:
+        f_dash, resolved_d, d_warns = fetch_live_bahmni_dashboard(url, insecure=insecure)
+        if resolved_d and not config_source_description:
+            config_source_description = f"Fetched live over HTTP(S) from {resolved_d}"
+        if f_dash is not None:
+            existing_dashboard_text = f_dash
+        else:
+            res.warnings.extend(d_warns)
+
+    # 5. Merge into hospital app.json, dashboard.json, and optional formConditions.js
+    merge_entries: List[MergeEntry] = []
+    ui_stats: Optional[Dict[str, int]] = None
+    dash_stats: Optional[Dict[str, int]] = None
+    fc_stats: Optional[Dict[str, Any]] = None
+
+    if adapted_ui:
+        if existing_app_text is not None:
+            b_app = os.path.join(backup_dir, "app.json")
+            _atomic_write_text(b_app, existing_app_text)
+            res.backup_app_path = b_app
+
+            merged_app_text, ui_e, ui_stats = merge_app_json(
+                existing_app_text, json.dumps(adapted_ui, ensure_ascii=False)
+            )
+            m_app = os.path.join(merged_dir, "app.json")
+            _atomic_write_text(m_app, merged_app_text)
+            res.merged_app_path = m_app
+            merge_entries.extend(ui_e)
+            _log(
+                f"Merged conceptSetUI into app.json "
+                f"({ui_stats['existing_total']} -> {ui_stats['final_total']} entries; "
+                f"added={ui_stats['added']}, merged={ui_stats['merged']}, unchanged={ui_stats['unchanged']})"
+            )
+        else:
+            w = "Existing hospital app.json was not reachable; standalone config/conceptSetUI.json saved for manual merge."
+            res.warnings.append(w)
+            _log(f"WARNING: {w}")
+
+    if adapted_dashboard:
+        if existing_dashboard_text is not None:
+            b_dash = os.path.join(backup_dir, "dashboard.json")
+            _atomic_write_text(b_dash, existing_dashboard_text)
+            res.backup_dashboard_path = b_dash
+
+            merged_dash_text, dash_e, dash_stats = merge_dashboard_json(
+                existing_dashboard_text,
+                adapted_dashboard,
+                tab_placement=dashboard_tab_placement,
+                dedicated_tab_title=dedicated_tab_title,
+            )
+            m_dash = os.path.join(merged_dir, "dashboard.json")
+            _atomic_write_text(m_dash, merged_dash_text)
+            res.merged_dashboard_path = m_dash
+            merge_entries.extend(dash_e)
+            _log(
+                f"Merged tabular widget(s) into dashboard.json "
+                f"(placement={dashboard_tab_placement}, added={dash_stats['added']}, "
+                f"updated={dash_stats['updated']}, unchanged={dash_stats['unchanged']})"
+            )
+        else:
+            w = (
+                "Existing hospital dashboard.json was not reachable; standalone "
+                "config/dashboard_sections.json saved for manual merge."
+            )
+            res.warnings.append(w)
+            _log(f"WARNING: {w}")
+
+    if pkg_cfgs.form_conditions_text and existing_fc_text is not None:
+        b_fc = os.path.join(backup_dir, "formConditions.js")
+        _atomic_write_text(b_fc, existing_fc_text)
+        res.backup_fc_path = b_fc
+
+        merged_fc_text, fc_e, fc_stats = merge_form_conditions_js(
+            existing_fc_text, pkg_cfgs.form_conditions_text
+        )
+        m_fc = os.path.join(merged_dir, "formConditions.js")
+        _atomic_write_text(m_fc, merged_fc_text)
+        js_err = validate_js_syntax(m_fc)
+        if js_err:
+            raise ValueError(f"Merged formConditions.js failed syntax validation: {js_err}")
+        res.merged_fc_path = m_fc
+        merge_entries.extend(fc_e)
+
+    if merge_entries:
+        mr_path = os.path.join(config_dir, "merge_report.csv")
+        bci.write_csv(
+            mr_path,
+            MERGE_REPORT_HEADER,
+            [[e.file, e.key, e.action, e.detail] for e in merge_entries],
+        )
+        res.merge_report_path = mr_path
+
+    # 6. Write comprehensive summary.txt
+    summary_lines = [
+        "Bahmni 0.93 Tabular Form & Dashboard Importer (CM-17) - Summary",
+        "===============================================================",
+        f"Generated: {datetime.datetime.now().isoformat(timespec='seconds')}",
+        f"Mode: {'APPLY (writes enabled)' if apply else 'DRY RUN (no server writes)'} | "
+        f"Scope: {'Config / Table View Only' if config_only else 'Full Import (Concepts + Table Configs)'}",
+        f"Package Folder: {folder_path}",
+        f"Server: {bci.normalize_base_url(url) if url else '(none - offline)'}",
+        f"Dashboard Widget Mode: {table_widget_mode} | Tab Placement: {dashboard_tab_placement}",
+        f"Existing Config Source: {config_source_description or '(none)'}",
+        "",
+    ]
+
+    if plan is not None:
+        c = res.counts
+        summary_lines.extend([
+            "Concept Plan Counts:",
+            f"  CREATE={c.get('CREATE', 0)}  CREATE_RENAMED={c.get('CREATE_RENAMED', 0)}  "
+            f"REUSE={c.get('REUSE', 0)}  ERROR={c.get('ERROR', 0)}",
+        ])
+        if exec_res is not None:
+            summary_lines.append(
+                f"Execution: created={res.created}, already_in_state={res.already}, "
+                f"failed={res.failed}, skipped={res.skipped}"
+            )
+        if res.decimal_inferred:
+            summary_lines.append(
+                f"Auto-Enabled Allow Decimal ({len(res.decimal_inferred)}): {', '.join(res.decimal_inferred)}"
+            )
+        if res.obs_tpl_summary:
+            summary_lines.append(res.obs_tpl_summary)
+        summary_lines.append("")
+
+    summary_lines.append("Tabular Clinical Configs:")
+    if adapted_ui:
+        src_note = "synthesized" if pkg_cfgs.synthesized_ui else pkg_cfgs.concept_set_ui_source
+        summary_lines.append(f"  conceptSetUI ({src_note}): {len(adapted_ui)} entry/entries")
+    if ui_stats:
+        summary_lines.append(
+            f"  merged app.json: {ui_stats['existing_total']} -> {ui_stats['final_total']} conceptSetUI entries "
+            f"(added={ui_stats['added']}, merged={ui_stats['merged']}, unchanged={ui_stats['unchanged']})"
+        )
+    if adapted_dashboard:
+        src_note = "synthesized" if pkg_cfgs.synthesized_dashboard else pkg_cfgs.dashboard_source
+        summary_lines.append(
+            f"  dashboard sections ({src_note}): {', '.join(adapted_dashboard.keys())}"
+        )
+    if dash_stats:
+        summary_lines.append(
+            f"  merged dashboard.json: added={dash_stats['added']}, updated={dash_stats['updated']}, "
+            f"unchanged={dash_stats['unchanged']} across {dash_stats['tabs_count']} tab(s)"
+        )
+    if fc_stats:
+        summary_lines.append(
+            f"  merged formConditions.js: {fc_stats['existing_count']} existing + {fc_stats['imnid_count']} package rules"
+        )
+
+    if res.warnings:
+        summary_lines.append("")
+        summary_lines.append("Warnings:")
+        for w in res.warnings:
+            summary_lines.append(f"  - {w}")
+
+    if not apply:
+        summary_lines.extend([
+            "",
+            "DRY RUN: no concepts were created and no files were deployed to the server.",
+            "Enable Live Apply to create concepts and deploy app.json + dashboard.json.",
+        ])
+    if res.stop_msg:
+        summary_lines.append("")
+        summary_lines.append(f"STOPPED EARLY: {res.stop_msg}")
+
+    summary_path = os.path.join(out_dir, "summary.txt")
+    _atomic_write_text(summary_path, "\n".join(summary_lines) + "\n")
+    res.summary_path = summary_path
+
+    if res.exit_code == 0:
+        bad = res.counts.get("ERROR", 0) or res.failed or res.skipped
+        res.exit_code = 1 if bad else 0
+
+    return res

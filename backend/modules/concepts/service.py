@@ -2283,4 +2283,401 @@ def run_legacy21_config_merge_worker(
         ctx.status = "failed"
 
 
+# ==============================================================================
+# Worker: Bahmni 0.93 Tabular Form & Dashboard Importer (CM-17)
+# ==============================================================================
+def run_legacy21_tabular_import_worker(
+    ctx: JobContext,
+    folder: str,
+    export_file: Optional[str] = None,
+    apply: bool = False,
+    config_only: bool = False,
+    server_type: Optional[str] = "bahmni",
+    deployment_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    output_dir: Optional[str] = None,
+    strict_set_check: bool = False,
+    add_to_obs_templates: bool = True,
+    auto_allow_decimal: bool = True,
+    table_widget_mode: str = "primary",
+    dashboard_tab_placement: str = "general",
+    dedicated_tab_title: Optional[str] = None,
+    deploy_configs_ssh: bool = True,
+    delay_ms: int = 200,
+    batch_size: int = 100,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
+    ssh_remote_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+):
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        DEFAULT_DOCKER_DIR,
+        deploy_clinical_files_via_ssh,
+        fetch_clinical_files_via_ssh,
+        is_local_windows_docker,
+        normalize_deployment_type,
+        parse_ssh_target,
+    )
+    from backend.modules.concepts.bahmni_tabular_importer import run_tabular_import
+
+    saved_ssh_preview = get_server_connection("bahmni_ssh")
+    deploy_mode = normalize_deployment_type(
+        deployment_type,
+        ssh_url=(ssh_host or (saved_ssh_preview.get("base_url") if saved_ssh_preview else "")),
+        remote_dir=ssh_remote_dir,
+    )
+    is_docker_mode = deploy_mode in ("docker", "windows_docker")
+    platform_label = (
+        "Windows Docker"
+        if deploy_mode == "windows_docker"
+        else ("Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal")
+    )
+
+    action_label = "Live Apply" if apply else "Dry-Run Plan"
+    scope_label = "Table Configs Only" if config_only else "Full Import (Concepts + Table View)"
+    ctx.log(
+        f"Starting CM-17 Tabular Form & Dashboard Importer "
+        f"({action_label}, {scope_label}, {platform_label}, widget={table_widget_mode}, tab={dashboard_tab_placement})..."
+    )
+
+    job_dest_dir = settings.exports_dir / f"legacy21_tabular_{ctx.job_id}"
+    job_dest_dir.mkdir(parents=True, exist_ok=True)
+    user_out_path = _resolve_user_output_dir(output_dir, ctx)
+
+    try:
+        # 1. Resolve package ZIP or folder
+        raw_folder = str(folder or "").strip()
+        if raw_folder.startswith("[Local Folder]"):
+            clean_name = raw_folder[len("[Local Folder]"):].strip()
+        else:
+            clean_name = raw_folder
+
+        folder_candidate = Path(clean_name)
+        if not folder_candidate.exists():
+            for cand in [
+                settings.uploads_dir / clean_name,
+                settings.exports_dir / clean_name,
+                Path(clean_name).resolve(),
+            ]:
+                if cand.exists():
+                    folder_candidate = cand
+                    break
+
+        if not folder_candidate.exists():
+            raise ValueError(f"Tabular form package folder or ZIP archive not found: {folder}")
+
+        if folder_candidate.is_file() and folder_candidate.suffix.lower() == ".zip":
+            extract_dir = job_dest_dir / "unpacked_package"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            ctx.log(f"Unpacking tabular form ZIP archive: {folder_candidate.name}...")
+            with zipfile.ZipFile(folder_candidate, "r") as zf:
+                zf.extractall(extract_dir)
+            folder_candidate = extract_dir
+
+        # 2. Resolve optional server concept snapshot CSV (only when supplied, never silently reusing stale exports)
+        export_csv_path: Optional[str] = None
+        if not config_only and (export_file or "").strip():
+            raw_exp = str(export_file).strip()
+            exp_cand = Path(raw_exp)
+            if not exp_cand.exists():
+                for cand in [
+                    settings.uploads_dir / raw_exp,
+                    settings.exports_dir / raw_exp,
+                    Path(raw_exp).resolve(),
+                ]:
+                    if cand.exists() and cand.is_file():
+                        exp_cand = cand
+                        break
+            if exp_cand.exists() and exp_cand.is_file():
+                export_csv_path = str(exp_cand)
+            else:
+                raise ValueError(f"Server concepts snapshot CSV not found: {export_file}")
+
+        # 3. Resolve OpenMRS / Bahmni REST URL & credentials
+        target_sys = server_type or "bahmni"
+        conn = (
+            get_server_connection(target_sys)
+            or get_server_connection("bahmni")
+            or get_server_connection("openmrs")
+        )
+        if conn:
+            base_url = base_url or conn.get("base_url")
+            username = username or conn.get("username")
+            password = password or conn.get("secret")
+
+        base_url = normalize_container_url(base_url or "https://172.16.75.128/openmrs")
+        username = username or settings.BAHMNI_USERNAME or "superman"
+        password = password or settings.BAHMNI_PASSWORD or "Admin123"
+        if is_docker_mode:
+            base_url = _resolve_docker_rest_url(base_url, username, password, log_fn=ctx.log)
+
+        # 4. Pre-fetch existing hospital app.json & dashboard.json via SSH/Docker if configured
+        saved_ssh = get_server_connection("bahmni_ssh")
+        eff_default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
+        saved_ssh_host, saved_ssh_port, saved_ssh_rdir = parse_ssh_target(
+            saved_ssh.get("base_url") if saved_ssh else "",
+            fallback_url=base_url,
+            default_dir=eff_default_dir,
+        )
+        if (ssh_host or "").strip():
+            eff_ssh_host, parsed_port, parsed_rdir = parse_ssh_target(
+                ssh_host, default_dir=saved_ssh_rdir or eff_default_dir
+            )
+            eff_ssh_port = int(ssh_port or parsed_port or saved_ssh_port or 22)
+            eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or parsed_rdir or saved_ssh_rdir or eff_default_dir
+        else:
+            eff_ssh_host = saved_ssh_host
+            eff_ssh_port = int(ssh_port or saved_ssh_port or 22)
+            eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or saved_ssh_rdir or eff_default_dir
+
+        default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
+        eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
+        eff_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+        local_win_ssh = is_local_windows_docker(
+            eff_ssh_host,
+            deploy_mode,
+            ssh_url=ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+            remote_dir=eff_ssh_remote_dir,
+        )
+        ssh_available = bool(eff_ssh_host and (eff_ssh_password.strip() or local_win_ssh))
+
+        existing_app_text: Optional[str] = None
+        existing_dash_text: Optional[str] = None
+        existing_fc_text: Optional[str] = None
+        config_source_desc = ""
+
+        if ssh_available and deploy_configs_ssh:
+            try:
+                ctx.update_progress(12, 100, f"Fetching existing app.json & dashboard.json via SSH [{platform_label}]...", log_update=False)
+                fetched, ssh_warns = fetch_clinical_files_via_ssh(
+                    host=eff_ssh_host,
+                    username=eff_ssh_user,
+                    password=eff_ssh_password,
+                    filenames=("app.json", "dashboard.json", "formConditions.js"),
+                    port=eff_ssh_port,
+                    remote_clinical_dir=eff_ssh_remote_dir,
+                    deployment_type=deploy_mode,
+                    docker_container=docker_container,
+                )
+                for w_msg in ssh_warns:
+                    ctx.log(f"WARNING (SSH fetch): {w_msg}")
+                existing_app_text = fetched.get("app.json")
+                existing_dash_text = fetched.get("dashboard.json")
+                existing_fc_text = fetched.get("formConditions.js")
+                if existing_app_text is not None or existing_dash_text is not None:
+                    config_source_desc = f"Fetched via SSH [{platform_label}] from {eff_ssh_user}@{eff_ssh_host}:{eff_ssh_remote_dir}"
+                    ctx.log(
+                        f"Fetched clinical configs via SSH: app.json={'yes' if existing_app_text else 'no'}, "
+                        f"dashboard.json={'yes' if existing_dash_text else 'no'}"
+                    )
+            except Exception as f_exc:
+                ctx.log(f"WARNING: SSH config pre-fetch failed ({f_exc}); will fall back to HTTP(S) config fetch.")
+
+        # 5. Execute CM-17 Tabular Importer pipeline
+        prog_state = {"pct": 18}
+        _created_re = re.compile(r"created\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+
+        def _tab_log(msg: str) -> None:
+            ctx.log(msg)
+            text = str(msg or "").strip()
+            m = _created_re.search(text)
+            if m:
+                done_c, total_c = int(m.group(1)), int(m.group(2))
+                pct = 32 + int(round((done_c / max(total_c, 1)) * 42))
+                prog_state["pct"] = max(prog_state["pct"], min(74, pct))
+                ctx.update_progress(
+                    progress=prog_state["pct"],
+                    total=total_c,
+                    success_count=done_c,
+                    message=f"Creating tabular concepts on server ({done_c}/{total_c})...",
+                    log_update=False,
+                )
+            elif text.startswith("Planning tabular"):
+                prog_state["pct"] = max(prog_state["pct"], 26)
+                ctx.update_progress(prog_state["pct"], 100, text, log_update=False)
+            elif text.startswith("Updating '"):
+                prog_state["pct"] = max(prog_state["pct"], 76)
+                ctx.update_progress(prog_state["pct"], 100, text, log_update=False)
+            elif text.startswith("Merged "):
+                prog_state["pct"] = max(prog_state["pct"], 82)
+                ctx.update_progress(prog_state["pct"], 100, text, log_update=False)
+
+        ctx.update_progress(18, 100, "Running tabular concept & dashboard config pipeline...")
+        t_res = run_tabular_import(
+            folder=str(folder_candidate),
+            out_dir=str(job_dest_dir),
+            export_csv=export_csv_path,
+            url=base_url,
+            user=username,
+            password=password,
+            apply=apply,
+            config_only=config_only,
+            add_to_obs_templates=add_to_obs_templates,
+            auto_allow_decimal=auto_allow_decimal,
+            strict_set_check=strict_set_check,
+            table_widget_mode=table_widget_mode or "primary",
+            dashboard_tab_placement=dashboard_tab_placement or "general",
+            dedicated_tab_title=dedicated_tab_title,
+            delay_ms=delay_ms,
+            batch_size=batch_size,
+            insecure=True,
+            existing_app_text=existing_app_text,
+            existing_dashboard_text=existing_dash_text,
+            existing_fc_text=existing_fc_text,
+            config_source_description=config_source_desc,
+            log_fn=_tab_log,
+            cancel_fn=lambda: ctx.is_canceled(),
+        )
+
+        # 6. Deploy merged app.json + dashboard.json (+ optional formConditions.js) via SSH/Docker on Live Apply
+        if apply and deploy_configs_ssh and t_res.exit_code != 2 and not ctx.is_canceled():
+            files_to_deploy: Dict[str, str] = {}
+            if t_res.merged_app_path and os.path.isfile(t_res.merged_app_path):
+                files_to_deploy["app.json"] = t_res.merged_app_path
+            if t_res.merged_dashboard_path and os.path.isfile(t_res.merged_dashboard_path):
+                files_to_deploy["dashboard.json"] = t_res.merged_dashboard_path
+            if t_res.merged_fc_path and os.path.isfile(t_res.merged_fc_path):
+                files_to_deploy["formConditions.js"] = t_res.merged_fc_path
+
+            if not files_to_deploy:
+                warn_msg = (
+                    "WARNING: No merged app.json or dashboard.json was produced to deploy "
+                    "(standalone snippets are saved in config/ inside the output ZIP)."
+                )
+                ctx.log(warn_msg)
+                _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+            elif not ssh_available:
+                warn_msg = (
+                    "WARNING: Bahmni Server (SSH) credentials are not configured in Settings & Connections — "
+                    "merged app.json & dashboard.json were saved locally in config/merged/ but NOT deployed."
+                )
+                ctx.log(warn_msg)
+                _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+            else:
+                try:
+                    ctx.update_progress(
+                        90,
+                        100,
+                        f"Deploying {', '.join(files_to_deploy.keys())} to {eff_ssh_host} ({platform_label})...",
+                    )
+                    dep = deploy_clinical_files_via_ssh(
+                        host=eff_ssh_host,
+                        username=eff_ssh_user,
+                        password=eff_ssh_password,
+                        files=files_to_deploy,
+                        port=eff_ssh_port,
+                        remote_clinical_dir=eff_ssh_remote_dir,
+                        deployment_type=deploy_mode,
+                        docker_container=docker_container,
+                        verify_base_url=base_url,
+                    )
+                    ctx.artifacts["ssh_deployment"] = dep
+                    dep_line = (
+                        f"SSH tabular config deploy [{platform_label}] succeeded on {dep['host']}:{dep['remote_clinical_dir']} "
+                        f"({', '.join(dep['deployed_files'])}) | remote backup: {dep['remote_backup_dir']} | "
+                        f"JSON valid={dep['json_valid']} | HTTP app.json={dep['http_app_status'] or 'n/a'}, "
+                        f"dashboard.json={dep.get('http_dashboard_status') or 'n/a'}"
+                    )
+                    ctx.log(dep_line)
+                    _append_summary_line(job_dest_dir / "summary.txt", dep_line)
+                    if dep.get("persistence_warning"):
+                        ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
+                        _append_summary_line(job_dest_dir / "summary.txt", f"NOTE (Docker): {dep['persistence_warning']}")
+                except Exception as dep_exc:
+                    warn_msg = (
+                        f"WARNING: Tabular concepts/configs were prepared, but SSH deploy failed: {dep_exc}. "
+                        "Merged files are saved locally in config/merged/ inside the output ZIP."
+                    )
+                    ctx.log(warn_msg)
+                    _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+
+        # 7. Package artifacts cleanly
+        config_dir = job_dest_dir / "config"
+        merged_dir = config_dir / "merged"
+        backup_dir = config_dir / "backup"
+
+        produced_files = sorted(
+            list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt")),
+            key=lambda p: p.name,
+        )
+        config_files = sorted([f for f in config_dir.iterdir() if f.is_file()], key=lambda p: p.name) if config_dir.is_dir() else []
+        merged_files = sorted([f for f in merged_dir.iterdir() if f.is_file()], key=lambda p: p.name) if merged_dir.is_dir() else []
+        backup_files = sorted([f for f in backup_dir.iterdir() if f.is_file()], key=lambda p: p.name) if backup_dir.is_dir() else []
+
+        prefix = f"legacy21_tabular_{ctx.job_id}"
+        ctx.artifacts["files"] = (
+            [f.name for f in produced_files]
+            + [f"config/{f.name}" for f in config_files]
+            + [f"config/merged/{f.name}" for f in merged_files]
+            + [f"config/backup/{f.name}" for f in backup_files]
+        )
+        if config_files:
+            ctx.artifacts["config_files"] = [{"name": f.name, "path": f"{prefix}/config/{f.name}"} for f in config_files]
+        if merged_files:
+            ctx.artifacts["merged_config_files"] = [{"name": f.name, "path": f"{prefix}/config/merged/{f.name}"} for f in merged_files]
+        if backup_files:
+            ctx.artifacts["backup_config_files"] = [{"name": f.name, "path": f"{prefix}/config/backup/{f.name}"} for f in backup_files]
+
+        all_output_files = (
+            [{"rel": f.name, "path": f"{prefix}/{f.name}"} for f in produced_files]
+            + [{"rel": f"config/{f.name}", "path": f"{prefix}/config/{f.name}"} for f in config_files]
+            + [{"rel": f"config/merged/{f.name}", "path": f"{prefix}/config/merged/{f.name}"} for f in merged_files]
+            + [{"rel": f"config/backup/{f.name}", "path": f"{prefix}/config/backup/{f.name}"} for f in backup_files]
+        )
+        ctx.artifacts["output_files"] = all_output_files
+
+        zip_path = settings.exports_dir / f"legacy21_tabular_import_result_{ctx.job_id}.zip"
+        zip_directory(job_dest_dir, zip_path)
+
+        if user_out_path:
+            for f in produced_files:
+                shutil.copy2(f, user_out_path / f.name)
+            if config_dir.is_dir():
+                shutil.copytree(config_dir, user_out_path / "config", dirs_exist_ok=True)
+            try:
+                shutil.copy2(zip_path, user_out_path / zip_path.name)
+            except Exception:
+                pass
+            ctx.log(f"Saved {len(all_output_files)} artifact(s) + ZIP to destination directory: {user_out_path}")
+
+        ctx.set_result_file(str(zip_path))
+
+        summary_path = job_dest_dir / "summary.txt"
+        if summary_path.is_file():
+            try:
+                ctx.artifacts["summary"] = summary_path.read_text(encoding="utf-8")
+            except Exception:
+                pass
+
+        ssh_dep = ctx.artifacts.get("ssh_deployment") or {}
+        if t_res.exit_code == 2:
+            ctx.status = "failed"
+            ctx.message = t_res.stop_msg or "Tabular import stopped due to error or cancellation."
+        else:
+            if not apply:
+                done_msg = "Tabular import Dry-Run plan completed (no server changes made)."
+            elif ssh_dep.get("ok"):
+                done_msg = (
+                    f"Tabular form imported & {', '.join(ssh_dep.get('deployed_files', []))} deployed via SSH "
+                    f"to {ssh_dep['host']} (backup: {ssh_dep['remote_backup_dir']}). Hard-refresh Bahmni (Ctrl+Shift+R)."
+                )
+            elif t_res.exit_code == 1:
+                done_msg = "Tabular import finished with warnings or skipped items (see conflicts_and_errors.csv)."
+            else:
+                done_msg = "Tabular form import completed (merged configs saved in output ZIP)."
+            ctx.update_progress(progress=100, message=done_msg)
+            ctx.status = "completed"
+    except Exception as e:
+        err_msg = f"Tabular form & dashboard import failed: {str(e)}"
+        ctx.add_error(err_msg)
+        ctx.message = err_msg
+        ctx.status = "failed"
+
+
+
 

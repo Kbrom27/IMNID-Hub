@@ -2819,3 +2819,555 @@ def deploy_configs_via_ssh(
         "http_fc_status": kv.get("HTTP_FC", ""),
         "ls_output": "\n".join(ls_lines),
     }
+
+
+# ---------------------------------------------------------------------------
+# Generic Multi-File Clinical Config Fetch & Deploy (supports dashboard.json)
+# ---------------------------------------------------------------------------
+_SAFE_CLINICAL_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _validate_clinical_filename(name: str) -> str:
+    clean = (name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or not _SAFE_CLINICAL_FILE_RE.match(clean):
+        raise ValueError(f"Invalid Bahmni clinical config filename: {name!r}")
+    return clean
+
+
+def fetch_clinical_files_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    filenames: Tuple[str, ...] = ("app.json", "dashboard.json", "formConditions.js"),
+    port: int = 22,
+    remote_clinical_dir: str = DEFAULT_CLINICAL_DIR,
+    timeout: int = 25,
+    deployment_type: Optional[str] = None,
+    docker_container: Optional[str] = None,
+) -> Tuple[Dict[str, Optional[str]], List[str]]:
+    """Read arbitrary Bahmni clinical config files (`app.json`, `dashboard.json`, `formConditions.js`, ...)
+    across CentOS Bare-Metal, Ubuntu Docker, and Windows Docker (local or remote SSH)."""
+    safe_names = [_validate_clinical_filename(fn) for fn in filenames]
+    mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    clean_host = parse_ssh_host(host)
+    warnings: List[str] = []
+    results: Dict[str, Optional[str]] = {fn: None for fn in safe_names}
+
+    if mode == "windows_docker":
+        local_mode = is_local_windows_docker(clean_host, "windows_docker")
+        eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 30), local_mode=local_mode) as cli:
+            tgt = _discover_windows_docker_target(
+                cli,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+            )
+            if tgt.get("linux_fallback"):
+                if local_mode:
+                    raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
+                return fetch_clinical_files_via_ssh(
+                    host=host,
+                    username=username,
+                    password=password,
+                    filenames=tuple(safe_names),
+                    port=port,
+                    remote_clinical_dir=remote_clinical_dir,
+                    timeout=timeout,
+                    deployment_type="docker",
+                    docker_container=docker_container,
+                )
+            if not tgt["found"]:
+                warnings.extend(tgt.get("notes") or [f"Bahmni clinical configs not found on Windows Docker host {clean_host}."])
+                return results, warnings
+            warnings.extend(tgt.get("notes") or [])
+            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                hdir = tgt["host_dir"].rstrip("\\")
+                for fn in safe_names:
+                    txt = _win_read_b64_file(cli, f"{hdir}\\{fn}")
+                    results[fn] = txt
+                    if txt is None:
+                        warnings.append(f"{fn} not found at {hdir}\\{fn} on {clean_host}")
+                return results, warnings
+            cname = tgt["container"]
+            cdir = (tgt["container_dir"] or "").rstrip("/")
+            for fn in safe_names:
+                txt = _win_read_docker_cp_file(cli, cname, f"{cdir}/{fn}")
+                results[fn] = txt
+                if txt is None:
+                    warnings.append(f"{fn} not found in Windows Docker container {cname}:{cdir}/{fn}")
+            return results, warnings
+
+    if mode == "docker":
+        with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+            tgt = _discover_docker_target(
+                cli,
+                clean_host,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+            )
+            if not tgt["found"]:
+                seen = ", ".join(tgt["containers_seen"][:8]) or "none"
+                warnings.append(
+                    f"Could not locate Bahmni clinical configs on Docker host {clean_host} (containers seen: {seen})."
+                )
+                return results, warnings
+            if tgt["host_dir"]:
+                hdir = tgt["host_dir"]
+                use_sudo = bool(tgt["use_sudo_fs"] or (not tgt["is_root"] and tgt["can_sudo"]))
+                for fn in safe_names:
+                    txt = _read_host_file_with_sudo_fallback(cli, f"{hdir}/{fn}", use_sudo=use_sudo)
+                    results[fn] = txt
+                    if txt is None:
+                        warnings.append(f"{fn} not found at {hdir}/{fn} on {clean_host}")
+                return results, warnings
+            cname = tgt["container"]
+            cdir = tgt["container_dir"]
+            assert cname and cdir
+            for fn in safe_names:
+                txt = _read_container_file(cli, cname, f"{cdir}/{fn}", use_sudo_docker=tgt["use_sudo_docker"])
+                results[fn] = txt
+                if txt is None:
+                    warnings.append(f"{fn} not found at {cname}:{cdir}/{fn} on {clean_host}")
+            return results, warnings
+
+    # CentOS bare-metal
+    rdir = _clean_remote_dir(remote_clinical_dir)
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        for fn in safe_names:
+            txt = cli.read_file(f"{rdir}/{fn}")
+            results[fn] = txt
+            if txt is None:
+                warnings.append(f"{fn} not found at {rdir}/{fn} on {clean_host}")
+    return results, warnings
+
+
+def deploy_clinical_files_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    files: Dict[str, str],
+    port: int = 22,
+    remote_clinical_dir: str = DEFAULT_CLINICAL_DIR,
+    timeout: int = 30,
+    deployment_type: Optional[str] = None,
+    docker_container: Optional[str] = None,
+    verify_base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Back up, deploy, and verify an arbitrary set of Bahmni clinical config files
+    (e.g., `app.json`, `dashboard.json`, `formConditions.js`) across CentOS, Ubuntu Docker, and Windows Docker."""
+    clean_host = parse_ssh_host(host)
+    if not clean_host:
+        raise ValueError("SSH host/IP is required.")
+    if not files:
+        raise ValueError("No merged config files to deploy.")
+
+    validated_files: Dict[str, str] = {}
+    for fname, local_path in files.items():
+        safe_fn = _validate_clinical_filename(fname)
+        if not local_path or not os.path.isfile(local_path):
+            continue
+        if safe_fn.lower().endswith(".json"):
+            try:
+                with open(local_path, "r", encoding="utf-8-sig") as fh:
+                    json.load(fh)
+            except Exception as exc:
+                raise ValueError(f"Merged {safe_fn} is not valid JSON: {exc}")
+        validated_files[safe_fn] = local_path
+
+    if not validated_files:
+        raise ValueError("No readable merged config files found to deploy.")
+
+    mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    token = uuid.uuid4().hex[:8]
+    deployed_files = list(validated_files.keys())
+    json_files = [fn for fn in deployed_files if fn.lower().endswith(".json")]
+    persistence_warning = ""
+    used_sudo = False
+
+    # ---- Windows Docker (local PowerShell or remote OpenSSH) ----
+    if mode == "windows_docker":
+        local_mode = is_local_windows_docker(clean_host, "windows_docker")
+        if not local_mode and not password:
+            raise ValueError("SSH password is required.")
+        eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+
+        with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 35), local_mode=local_mode) as cli:
+            tgt = _discover_windows_docker_target(
+                cli,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+            )
+            if tgt.get("linux_fallback"):
+                if local_mode:
+                    raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
+                res = deploy_clinical_files_via_ssh(
+                    host=host,
+                    username=username,
+                    password=password,
+                    files=validated_files,
+                    port=port,
+                    remote_clinical_dir=remote_clinical_dir,
+                    timeout=timeout,
+                    deployment_type="docker",
+                    docker_container=docker_container,
+                    verify_base_url=verify_base_url,
+                )
+                res["deployment_type"] = "windows_docker"
+                return res
+            if not tgt["found"]:
+                detail = " ".join(tgt.get("notes") or []) or "Bahmni clinical config directory not found on Windows Docker host."
+                raise RuntimeError(detail)
+
+            staged: Dict[str, str] = {}
+            for fn, lp in validated_files.items():
+                sname = f"imnid_deploy_{token}_{fn}"
+                cli.upload_file(lp, sname)
+                staged[fn] = sname
+
+            verify_http_ps = _build_windows_http_verify_ps(verify_base_url)
+            extra_dash_http = (
+                "if ($httpApp -eq '200' -and $vb) {\n"
+                "  $httpDash = (& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/dashboard.json\" 2>$null)\n"
+                "  Write-Output \"HTTP_DASH=$httpDash\"\n"
+                "}\n"
+            )
+
+            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                hdir = tgt["host_dir"].rstrip("\\")
+                fn_list_ps = ", ".join(_ps_quote(fn) for fn in deployed_files)
+                copy_lines = []
+                rm_vars = []
+                for idx, (fn, sname) in enumerate(staged.items()):
+                    v = f"$st{idx}"
+                    rm_vars.append(v)
+                    copy_lines.append(
+                        f"{v} = Join-Path $env:USERPROFILE {_ps_quote(sname)}\n"
+                        f"if (Test-Path -LiteralPath {v} -PathType Leaf) {{\n"
+                        f"  [IO.File]::WriteAllBytes((Join-Path $hdir {_ps_quote(fn)}), [IO.File]::ReadAllBytes({v}))\n"
+                        f"}}\n"
+                    )
+                json_check_lines = ["$jsonValid = '1'"]
+                for fn in json_files:
+                    json_check_lines.append(
+                        f"$jp = Join-Path $hdir {_ps_quote(fn)}\n"
+                        "if (Test-Path -LiteralPath $jp -PathType Leaf) {\n"
+                        "  try { $null = [IO.File]::ReadAllText($jp, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json } catch { $jsonValid = '0' }\n"
+                        "} else { $jsonValid = '0' }"
+                    )
+                deploy_ps = (
+                    "$ErrorActionPreference = 'Stop'\n"
+                    f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
+                    "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                    f"$hdir = {_ps_quote(hdir)}\n"
+                    f"foreach ($f in @({fn_list_ps})) {{\n"
+                    "  $src = Join-Path $hdir $f\n"
+                    "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force }\n"
+                    "}\n"
+                    + "".join(copy_lines)
+                    + f"Remove-Item -LiteralPath {', '.join(rm_vars)} -Force -ErrorAction SilentlyContinue\n"
+                    + "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                    + "\n".join(json_check_lines) + "\n"
+                    + "Write-Output \"JSON_VALID=$jsonValid\"\n"
+                    + verify_http_ps
+                    + extra_dash_http
+                )
+                rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+                if rc != 0:
+                    raise RuntimeError(f"Windows Docker host deployment to '{hdir}' failed (exit {rc}): {(err2 or out2).strip()}")
+                effective_dir = hdir
+            else:
+                cname = tgt["container"]
+                cdir = (tgt["container_dir"] or "").rstrip("/")
+                backup_lines = [
+                    f"& $dockerExe cp \"${{cname}}:${{cdir}}/{fn}\" (Join-Path $bdir {_ps_quote(fn)}) 2>$null | Out-Null"
+                    for fn in deployed_files
+                ]
+                copy_lines = []
+                rm_vars = []
+                for idx, (fn, sname) in enumerate(staged.items()):
+                    v = f"$st{idx}"
+                    rm_vars.append(v)
+                    copy_lines.append(
+                        f"{v} = Join-Path $env:USERPROFILE {_ps_quote(sname)}\n"
+                        f"if (Test-Path -LiteralPath {v} -PathType Leaf) {{\n"
+                        f"  & $dockerExe cp {v} \"${{cname}}:${{cdir}}/{fn}\"\n"
+                        f"  if ($LASTEXITCODE -ne 0) {{ throw \"docker cp {fn} failed ($LASTEXITCODE)\" }}\n"
+                        f"  & $dockerExe exec $cname chmod 0644 \"${{cdir}}/{fn}\" 2>$null | Out-Null\n"
+                        f"}}\n"
+                    )
+                json_check_lines = ["$jsonValid = '1'"]
+                for idx, fn in enumerate(json_files):
+                    json_check_lines.append(
+                        f"$vtmp{idx} = Join-Path $env:TEMP {_ps_quote(f'imnid_verify_{token}_{fn}')}\n"
+                        f"& $dockerExe cp \"${{cname}}:${{cdir}}/{fn}\" $vtmp{idx} 2>$null | Out-Null\n"
+                        f"if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $vtmp{idx} -PathType Leaf)) {{\n"
+                        f"  try {{ $null = [IO.File]::ReadAllText($vtmp{idx}, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json }} catch {{ $jsonValid = '0' }}\n"
+                        f"  Remove-Item -LiteralPath $vtmp{idx} -Force -ErrorAction SilentlyContinue\n"
+                        "} else { $jsonValid = '0' }"
+                    )
+                deploy_ps = (
+                    "$ErrorActionPreference = 'Stop'\n"
+                    + _windows_find_docker_ps_snippet() + "\n"
+                    "if (-not $dockerExe) { throw 'docker.exe not found on Windows host' }\n"
+                    f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
+                    "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                    f"$cname = {_ps_quote(cname)}\n"
+                    f"$cdir = {_ps_quote(cdir)}\n"
+                    + "\n".join(backup_lines) + "\n"
+                    + "".join(copy_lines)
+                    + f"Remove-Item -LiteralPath {', '.join(rm_vars)} -Force -ErrorAction SilentlyContinue\n"
+                    + "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                    + "\n".join(json_check_lines) + "\n"
+                    + "Write-Output \"JSON_VALID=$jsonValid\"\n"
+                    + verify_http_ps
+                    + extra_dash_http
+                )
+                rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+                if rc != 0:
+                    raise RuntimeError(f"Windows Docker container deployment failed (exit {rc}): {(err2 or out2).strip()}")
+                effective_dir = f"docker:{cname}:{cdir}"
+                if not tgt["persistent"]:
+                    persistence_warning = (
+                        f"Files were copied into running container '{cname}'. If the container is recreated without a "
+                        "persistent bahmni-config volume, re-deploy after recreating."
+                    )
+
+        kv = {}
+        remote_backup_dir = f"%USERPROFILE%\\bahmni_config_backup_{ts}"
+        for ln in out2.splitlines():
+            if ln.startswith(("BACKUP_DIR=", "JSON_VALID=", "HTTP_APP=", "HTTP_FC=", "HTTP_DASH=")):
+                k, v = ln.split("=", 1)
+                kv[k.strip()] = v.strip()
+        if kv.get("BACKUP_DIR"):
+            remote_backup_dir = kv["BACKUP_DIR"]
+        json_valid = kv.get("JSON_VALID", "1") == "1" if json_files else True
+        if json_files and not json_valid:
+            raise RuntimeError(f"Deployed JSON failed validation on {clean_host}. Backup at {remote_backup_dir}.")
+        return {
+            "ok": True,
+            "deployment_type": "windows_docker",
+            "host": clean_host,
+            "port": int(port or 22),
+            "remote_clinical_dir": effective_dir,
+            "remote_backup_dir": remote_backup_dir,
+            "deployed_files": deployed_files,
+            "used_sudo": False,
+            "json_valid": json_valid,
+            "http_app_status": kv.get("HTTP_APP", ""),
+            "http_dashboard_status": kv.get("HTTP_DASH", ""),
+            "http_fc_status": kv.get("HTTP_FC", ""),
+            "persistence_warning": persistence_warning,
+        }
+
+    # ---- Ubuntu Docker ----
+    if mode == "docker":
+        with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+            tgt = _discover_docker_target(
+                cli,
+                clean_host,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+            )
+            if not tgt["found"]:
+                seen = ", ".join(tgt["containers_seen"][:8]) or "none"
+                raise RuntimeError(
+                    f"Could not locate Bahmni clinical config directory on Ubuntu Docker server {clean_host} "
+                    f"(running containers: {seen})."
+                )
+            rc_b, out_b, err_b = cli.exec(f"BDIR=$HOME/bahmni_config_backup_{ts}; mkdir -p \"$BDIR\" && echo BACKUP_DIR=$BDIR")
+            if rc_b != 0:
+                raise RuntimeError(f"Failed to create host backup directory on {clean_host}: {(err_b or out_b).strip()}")
+            remote_backup_dir = f"~/bahmni_config_backup_{ts}"
+            for ln in out_b.splitlines():
+                if ln.startswith("BACKUP_DIR="):
+                    remote_backup_dir = ln.split("=", 1)[1].strip()
+            qbdir = shlex.quote(remote_backup_dir)
+
+            tmps: Dict[str, str] = {}
+            for fn, lp in validated_files.items():
+                tp = f"/tmp/imnid_deploy_{token}_{fn}"
+                cli.upload_file(lp, tp)
+                tmps[fn] = tp
+
+            verify_curl = _build_docker_verify_curl_cmd(verify_base_url)
+            dash_curl = (
+                "if command -v curl >/dev/null 2>&1; then "
+                "for B in https://localhost/bahmni_config/openmrs/apps/clinical http://localhost/bahmni_config/openmrs/apps/clinical; do "
+                "CD=$(curl -sk -m 5 -o /dev/null -w '%{http_code}' \"$B/dashboard.json\" 2>/dev/null || echo 000); "
+                "if [ \"$CD\" = 200 ]; then echo HTTP_DASH=200; break; fi; done; fi"
+            )
+
+            if tgt["host_dir"]:
+                hdir = tgt["host_dir"]
+                qhdir = shlex.quote(hdir)
+                used_sudo = (not tgt["is_root"]) and (not tgt["can_write_direct"])
+                backup_cmds = [
+                    f"[ -f {qhdir}/{fn} ] && cp -p {qhdir}/{fn} {qbdir}/{fn} 2>/dev/null || true"
+                    for fn in deployed_files
+                ]
+                cli.exec_privileged("; ".join(backup_cmds), use_sudo=used_sudo)
+
+                install_cmds = [
+                    f"if [ -f {qhdir}/{fn} ]; then cat {shlex.quote(tp)} > {qhdir}/{fn}; "
+                    f"else cp {shlex.quote(tp)} {qhdir}/{fn} && chmod 0644 {qhdir}/{fn}; fi"
+                    for fn, tp in tmps.items()
+                ]
+                install_cmds.append("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
+                rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
+                if rc_inst != 0:
+                    try:
+                        cli.exec("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
+                    except Exception:
+                        pass
+                    raise RuntimeError(
+                        f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}"
+                    )
+                json_checks = [
+                    f"(python3 -m json.tool {qhdir}/{fn} >/dev/null 2>&1 || python -m json.tool {qhdir}/{fn} >/dev/null 2>&1 || jq empty {qhdir}/{fn} >/dev/null 2>&1)"
+                    for fn in json_files
+                ]
+                json_cmd = (" && ".join(json_checks) + " && echo JSON_VALID=1 || echo JSON_VALID=0") if json_checks else "echo JSON_VALID=1"
+                rc2, out2, err2 = cli.exec_privileged("; ".join([json_cmd, verify_curl, dash_curl]), use_sudo=used_sudo)
+                if rc2 != 0 and "JSON_VALID=" not in out2:
+                    raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
+                effective_dir = hdir
+            else:
+                cname = tgt["container"]
+                cdir = tgt["container_dir"]
+                assert cname and cdir
+                used_sudo = bool(tgt["use_sudo_docker"])
+                qc = shlex.quote(cname)
+                backup_cmds = [
+                    f"docker cp {shlex.quote(f'{cname}:{cdir}/{fn}')} {qbdir}/{fn} 2>/dev/null || true"
+                    for fn in deployed_files
+                ]
+                cli.exec_privileged("; ".join(backup_cmds), use_sudo=used_sudo)
+                install_cmds = [
+                    f"docker cp {shlex.quote(tp)} {shlex.quote(f'{cname}:{cdir}/{fn}')} "
+                    f"&& (docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null || true)"
+                    for fn, tp in tmps.items()
+                ]
+                install_cmds.append("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
+                rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
+                if rc_inst != 0:
+                    raise RuntimeError(
+                        f"Ubuntu Docker container deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}"
+                    )
+                rc2, out2, err2 = cli.exec_privileged("; ".join(["echo JSON_VALID=1", verify_curl, dash_curl]), use_sudo=used_sudo)
+                effective_dir = f"docker:{cname}:{cdir}"
+                persistence_warning = (
+                    f"Files were copied into running container '{cname}'. Re-deploy if container is recreated without a mounted config volume."
+                )
+
+        kv = {}
+        for ln in out2.splitlines():
+            if ln.startswith(("JSON_VALID=", "HTTP_APP=", "HTTP_FC=", "HTTP_DASH=")):
+                k, v = ln.split("=", 1)
+                kv[k.strip()] = v.strip()
+        json_valid = kv.get("JSON_VALID", "1") == "1"
+        if json_files and not json_valid:
+            raise RuntimeError(f"Deployed JSON failed validation on {clean_host}. Backup at {remote_backup_dir}.")
+        return {
+            "ok": True,
+            "deployment_type": "docker",
+            "host": clean_host,
+            "port": int(port or 22),
+            "remote_clinical_dir": effective_dir,
+            "remote_backup_dir": remote_backup_dir,
+            "deployed_files": deployed_files,
+            "used_sudo": used_sudo,
+            "json_valid": json_valid,
+            "http_app_status": kv.get("HTTP_APP", ""),
+            "http_dashboard_status": kv.get("HTTP_DASH", ""),
+            "http_fc_status": kv.get("HTTP_FC", ""),
+            "persistence_warning": persistence_warning,
+        }
+
+    # ---- CentOS Bare-Metal ----
+    rdir = _clean_remote_dir(remote_clinical_dir)
+    qdir = shlex.quote(rdir)
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        w_checks = " && ".join(f"( [ ! -f {qdir}/{fn} ] || [ -w {qdir}/{fn} ] )" for fn in deployed_files)
+        b_copies = "; ".join(f"[ -f {qdir}/{fn} ] && cp -p {qdir}/{fn} \"$BDIR/\" 2>/dev/null || true" for fn in deployed_files)
+        b_cmd = (
+            f"if [ ! -d {qdir} ]; then echo ERR_NO_DIR; exit 1; fi; "
+            f"echo UID_NUM=$(id -u); "
+            f"if [ -w {qdir} ] && {w_checks}; then echo CAN_WRITE=1; else echo CAN_WRITE=0; fi; "
+            f"BDIR=$HOME/bahmni_config_backup_{ts}; mkdir -p \"$BDIR\"; {b_copies}; echo BACKUP_DIR=$BDIR"
+        )
+        rc, out, err = cli.exec(b_cmd)
+        if rc != 0:
+            raise RuntimeError(f"Failed to prepare remote backup in {rdir}: {(err or out).strip()}")
+
+        remote_backup_dir = f"~/bahmni_config_backup_{ts}"
+        uid_num, can_write = "", "0"
+        for ln in out.splitlines():
+            if ln.startswith("BACKUP_DIR="):
+                remote_backup_dir = ln.split("=", 1)[1].strip()
+            elif ln.startswith("UID_NUM="):
+                uid_num = ln.split("=", 1)[1].strip()
+            elif ln.startswith("CAN_WRITE="):
+                can_write = ln.split("=", 1)[1].strip()
+        used_sudo = (uid_num != "0" and can_write != "1")
+
+        tmps = {}
+        install_cmds = []
+        for fn, lp in validated_files.items():
+            tp = f"/tmp/imnid_deploy_{token}_{fn}"
+            cli.upload_file(lp, tp)
+            tmps[fn] = tp
+            install_cmds.append(
+                f"if [ -f {qdir}/{fn} ]; then cat {shlex.quote(tp)} > {qdir}/{fn}; "
+                f"else cp {shlex.quote(tp)} {qdir}/{fn} && chmod 0644 {qdir}/{fn} && "
+                f"(command -v restorecon >/dev/null 2>&1 && restorecon {qdir}/{fn} || true); fi"
+            )
+        install_cmds.append("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
+        rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
+        if rc_inst != 0:
+            try:
+                cli.exec("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
+            except Exception:
+                pass
+            raise RuntimeError(f"Remote deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}")
+
+        json_checks = [
+            f"(python3 -m json.tool {qdir}/{fn} >/dev/null 2>&1 || python -m json.tool {qdir}/{fn} >/dev/null 2>&1)"
+            for fn in json_files
+        ]
+        json_cmd = (" && ".join(json_checks) + " && echo JSON_VALID=1 || echo JSON_VALID=0") if json_checks else "echo JSON_VALID=1"
+        verify_cmds = [
+            json_cmd,
+            "if command -v curl >/dev/null 2>&1; then "
+            "echo HTTP_APP=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/app.json || echo 000); "
+            "echo HTTP_DASH=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/dashboard.json || echo 000); "
+            "echo HTTP_FC=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/formConditions.js || echo 000); "
+            "fi",
+        ]
+        rc2, out2, err2 = cli.exec("; ".join(verify_cmds))
+        if rc2 != 0 and "JSON_VALID=" not in out2:
+            raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
+
+    kv = {}
+    for ln in out2.splitlines():
+        if ln.startswith(("JSON_VALID=", "HTTP_APP=", "HTTP_DASH=", "HTTP_FC=")):
+            k, v = ln.split("=", 1)
+            kv[k.strip()] = v.strip()
+    json_valid = kv.get("JSON_VALID", "1") == "1"
+    if json_files and not json_valid:
+        raise RuntimeError(f"Deployed JSON failed validation on {clean_host}. Original backup at {remote_backup_dir}.")
+
+    return {
+        "ok": True,
+        "deployment_type": "centos",
+        "host": clean_host,
+        "port": int(port or 22),
+        "remote_clinical_dir": rdir,
+        "remote_backup_dir": remote_backup_dir,
+        "deployed_files": deployed_files,
+        "used_sudo": used_sudo,
+        "json_valid": json_valid,
+        "http_app_status": kv.get("HTTP_APP", ""),
+        "http_dashboard_status": kv.get("HTTP_DASH", ""),
+        "http_fc_status": kv.get("HTTP_FC", ""),
+    }

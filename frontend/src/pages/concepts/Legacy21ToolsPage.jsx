@@ -40,6 +40,7 @@ const Legacy21ToolsPage = () => {
   const [uploadingField, setUploadingField] = useState(null);
   const [cm13FolderSource, setCm13FolderSource] = useState('folder');
   const [cm16GeneratedSource, setCm16GeneratedSource] = useState('zip');
+  const [cm17FolderSource, setCm17FolderSource] = useState('zip');
   const [sshTesting, setSshTesting] = useState(false);
   const [sshTestResult, setSshTestResult] = useState(null);
   const [localSavedSummary, setLocalSavedSummary] = useState('');
@@ -69,6 +70,7 @@ const Legacy21ToolsPage = () => {
               cm11_deployment_type: defaultPlatform,
               cm13_deployment_type: defaultPlatform,
               cm16_deployment_type: defaultPlatform,
+              cm17_deployment_type: defaultPlatform,
               ...(sshEntry.has_secret || sshEntry.local_windows_docker
                 ? {
                     cm16_source_mode: 'ssh',
@@ -130,6 +132,24 @@ const Legacy21ToolsPage = () => {
     cm16_docker_container: '',
     cm16_ssh_deploy: false,
     cm16_live_ssh_deploy: false,
+    cm17_folder: '',
+    cm17_export_file: '',
+    cm17_apply: false,
+    cm17_config_only: false,
+    cm17_server_type: 'bahmni',
+    cm17_deployment_type: 'centos',
+    cm17_base_url: '',
+    cm17_docker_container: '',
+    cm17_ssh_remote_dir: '',
+    cm17_output_dir: '/data/exports/legacy-tabular-import',
+    cm17_add_to_obs_templates: true,
+    cm17_auto_allow_decimal: true,
+    cm17_table_widget_mode: 'primary',
+    cm17_dashboard_tab_placement: 'general',
+    cm17_dedicated_tab_title: '',
+    cm17_deploy_configs_ssh: true,
+    cm17_delay_ms: 200,
+    cm17_batch_size: 100,
   });
 
   const isDockerMode = (mode) => mode === 'docker' || mode === 'windows_docker';
@@ -427,6 +447,8 @@ const Legacy21ToolsPage = () => {
         ? inputs.cm13_output_dir
         : selectedToolId === 'cm16_legacy_config_merge'
         ? inputs.cm16_output_dir
+        : selectedToolId === 'cm17_tabular_import'
+        ? inputs.cm17_output_dir
         : '';
     if (!String(activeOutDir || '').startsWith('[Local')) return;
 
@@ -462,7 +484,7 @@ const Legacy21ToolsPage = () => {
     };
 
     saveAllToLocal();
-  }, [activeJobId, jobState?.status, jobState?.artifacts?.output_files, selectedToolId, inputs.cm13_output_dir, inputs.cm16_output_dir]);
+  }, [activeJobId, jobState?.status, jobState?.artifacts?.output_files, selectedToolId, inputs.cm13_output_dir, inputs.cm16_output_dir, inputs.cm17_output_dir]);
 
   const handleTestSsh = async () => {
     if (!inputs.cm16_ssh_password && !sshReady && !isCm16LocalWindowsDocker) {
@@ -633,6 +655,37 @@ const Legacy21ToolsPage = () => {
             ? Boolean(inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))
             : false,
       });
+    } else if (selectedToolId === 'cm17_tabular_import') {
+      if (!inputs.cm17_folder) {
+        showToast('Please upload a tabular form ZIP archive or select a package folder first.', 'warning');
+        return;
+      }
+      submitJob('/api/concepts/legacy-tabular-import', {
+        folder: inputs.cm17_folder,
+        export_file: inputs.cm17_export_file || null,
+        apply: Boolean(inputs.cm17_apply),
+        config_only: Boolean(inputs.cm17_config_only),
+        server_type: inputs.cm17_server_type || 'bahmni',
+        deployment_type: inputs.cm17_deployment_type || 'centos',
+        base_url: inputs.cm17_base_url?.trim() || null,
+        output_dir: inputs.cm17_output_dir || null,
+        add_to_obs_templates: Boolean(inputs.cm17_add_to_obs_templates),
+        auto_allow_decimal: Boolean(inputs.cm17_auto_allow_decimal),
+        table_widget_mode: inputs.cm17_table_widget_mode || 'primary',
+        dashboard_tab_placement: inputs.cm17_dashboard_tab_placement || 'general',
+        dedicated_tab_title: inputs.cm17_dedicated_tab_title?.trim() || null,
+        deploy_configs_ssh: Boolean(inputs.cm17_deploy_configs_ssh),
+        docker_container:
+          isDockerMode(inputs.cm17_deployment_type)
+            ? inputs.cm17_docker_container?.trim() || null
+            : null,
+        ssh_remote_dir:
+          isDockerMode(inputs.cm17_deployment_type)
+            ? inputs.cm17_ssh_remote_dir?.trim() || null
+            : null,
+        delay_ms: Number(inputs.cm17_delay_ms) || 200,
+        batch_size: Number(inputs.cm17_batch_size) || 100,
+      });
     }
   };
 
@@ -649,7 +702,7 @@ const Legacy21ToolsPage = () => {
 
       {/* Top Tool Selector */}
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           {TOOLS_21.map((tool) => {
             const isSelected = selectedToolId === tool.id;
             return (
@@ -1663,6 +1716,349 @@ const Legacy21ToolsPage = () => {
               </div>
             )}
 
+            {/* CM-17: Tabular Form & Dashboard Importer */}
+            {selectedToolId === 'cm17_tabular_import' && (
+              <div className="space-y-5">
+                {/* Import Scope & Execution Safety Controls */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                      Tabular Import Scope
+                    </label>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('cm17_config_only', false)}
+                        className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                          !inputs.cm17_config_only
+                            ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        Full Import (Concepts + Table)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('cm17_config_only', true)}
+                        className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                          inputs.cm17_config_only
+                            ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        Table Configs Only
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {!inputs.cm17_config_only
+                        ? 'Imports concepts/sets via REST API, adds forms to All Observation Templates, and merges app.json + dashboard.json.'
+                        : 'Skips concept creation and only merges/deploys app.json (allowAddMore/required) + dashboard.json table widgets.'}
+                    </p>
+                  </div>
+
+                  <div className={`p-4 rounded-xl border transition-all ${
+                    inputs.cm17_apply
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
+                      : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                  }`}>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-2">
+                      Execution Safety Control
+                    </label>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className={`text-xs font-bold ${inputs.cm17_apply ? 'text-amber-800 dark:text-amber-300' : 'text-teal-800 dark:text-teal-300'}`}>
+                          {inputs.cm17_apply ? '⚠️ Live Apply Mode (Writes Enabled)' : '🛡️ Safe Dry-Run Plan Only'}
+                        </span>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                          {inputs.cm17_apply
+                            ? 'Creates concepts on OpenMRS and deploys merged app.json & dashboard.json.'
+                            : 'Validates package and generates merged app.json & dashboard.json previews without writing.'}
+                        </p>
+                      </div>
+                      <label className="relative inline-flex items-center cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="sr-only peer"
+                          checked={inputs.cm17_apply}
+                          onChange={(e) => handleInputChange('cm17_apply', e.target.checked)}
+                        />
+                        <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Target Server & Platform */}
+                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-teal-50/50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-sm text-teal-900 dark:text-teal-200">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Server className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
+                      <span>
+                        Target Server:{' '}
+                        <strong>
+                          {inputs.cm17_server_type === 'bahmni'
+                            ? isDockerMode(inputs.cm17_deployment_type)
+                              ? `Bahmni / OpenMRS 2.x (${platformLabel(inputs.cm17_deployment_type)})`
+                              : 'Bahmni 0.93 / OpenMRS 2.x (CentOS Bare-Metal)'
+                            : 'OpenMRS 3.x (Localhost)'}
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold">Platform:</span>
+                      <div className="flex flex-wrap rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-300 dark:border-slate-700">
+                        {['centos', 'docker', 'windows_docker'].map((plat) => (
+                          <button
+                            key={plat}
+                            type="button"
+                            onClick={() => handleInputChange('cm17_deployment_type', plat)}
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                              inputs.cm17_deployment_type === plat
+                                ? 'bg-teal-600 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                            }`}
+                          >
+                            {plat === 'centos' ? 'CentOS (Bare-Metal)' : plat === 'docker' ? 'Ubuntu (Docker)' : 'Windows (Docker)'}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold ml-1">Connection:</span>
+                      <select
+                        value={inputs.cm17_server_type}
+                        onChange={(e) => handleInputChange('cm17_server_type', e.target.value)}
+                        className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      >
+                        <option value="bahmni">
+                          {isDockerMode(inputs.cm17_deployment_type)
+                            ? `Bahmni (Saved Connection — ${platformLabel(inputs.cm17_deployment_type)})`
+                            : 'Bahmni 0.93 (Saved Connection)'}
+                        </option>
+                        <option value="openmrs">OpenMRS 3.x (Localhost)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {isDockerMode(inputs.cm17_deployment_type) && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70">
+                      <TextInput
+                        label={`Optional ${platformLabel(inputs.cm17_deployment_type)} URL Override`}
+                        value={inputs.cm17_base_url}
+                        onChange={(e) => handleInputChange('cm17_base_url', e.target.value)}
+                        placeholder="Blank = saved Bahmni URL"
+                      />
+                      <TextInput
+                        label="Docker Container Override (Optional)"
+                        value={inputs.cm17_docker_container}
+                        onChange={(e) => handleInputChange('cm17_docker_container', e.target.value)}
+                        placeholder="Blank = Auto-Discover container"
+                      />
+                      <TextInput
+                        label="Config Path Override (Optional)"
+                        value={inputs.cm17_ssh_remote_dir}
+                        onChange={(e) => handleInputChange('cm17_ssh_remote_dir', e.target.value)}
+                        placeholder={
+                          inputs.cm17_deployment_type === 'windows_docker'
+                            ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                            : 'Blank = Auto-Discover mount/volume'
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Package ZIP / Folder + Optional Server Export Snapshot */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                        Tabular Form Package ({cm17FolderSource === 'zip' ? 'Zip Archive' : 'Folder Tree'})
+                      </label>
+                      <div className="flex rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                        <button
+                          type="button"
+                          onClick={() => setCm17FolderSource('zip')}
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+                            cm17FolderSource === 'zip'
+                              ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                          }`}
+                        >
+                          📦 Zip Archive
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCm17FolderSource('folder');
+                            if (inputs.cm17_folder?.endsWith('.zip')) {
+                              handleInputChange('cm17_folder', '');
+                            }
+                          }}
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+                            cm17FolderSource === 'folder'
+                              ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                          }`}
+                        >
+                          📁 Folder Tree
+                        </button>
+                      </div>
+                    </div>
+
+                    {cm17FolderSource === 'zip' ? (
+                      <FileDropzone
+                        id="cm17_zip_upload"
+                        accept=".zip"
+                        filePath={inputs.cm17_folder?.endsWith('.zip') ? inputs.cm17_folder : ''}
+                        uploading={uploadingField === 'cm17_folder'}
+                        onFileSelect={(file) => handleFileUpload(file, 'cm17_folder')}
+                        onRemove={() => handleInputChange('cm17_folder', '')}
+                        helperText="Drop tabular form ZIP (e.g. LCG_bahmni_import.zip with concepts.csv, concept_sets.csv & config/)"
+                      />
+                    ) : (
+                      <DirectoryPicker
+                        label=""
+                        value={inputs.cm17_folder?.endsWith('.zip') ? '' : inputs.cm17_folder}
+                        onChange={(val) => handleInputChange('cm17_folder', val)}
+                        allowFileUpload={true}
+                        helperText="Select a folder containing concepts.csv, concept_sets.csv, and optional config/ JSON snippets"
+                      />
+                    )}
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Auto-detects package <code className="text-[11px]">config/app_conceptSetUI_snippet.json</code> &amp;{' '}
+                      <code className="text-[11px]">config/dashboard_snippet.json</code> (or synthesizes them if absent).
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <FileDropzone
+                      id="cm17_export_upload"
+                      label="Server Concepts Snapshot CSV (Optional)"
+                      accept=".csv"
+                      filePath={inputs.cm17_export_file}
+                      uploading={uploadingField === 'cm17_export_file'}
+                      onFileSelect={(file) => handleFileUpload(file, 'cm17_export_file')}
+                      onRemove={() => handleInputChange('cm17_export_file', '')}
+                      helperText="Optional fresh CM-11 export from THIS target server (leave blank for prefixed packages like LCG)"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Never silently reuses stale exports from other servers. Any unexpected name clash auto-replans safely.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Table View & Dashboard Layout Configuration */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    Exact Table View Configuration (clinical/dashboard.json)
+                  </label>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Dashboard Table Widget Type
+                      </label>
+                      <select
+                        value={inputs.cm17_table_widget_mode}
+                        onChange={(e) => handleInputChange('cm17_table_widget_mode', e.target.value)}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      >
+                        <option value="primary">Primary: obsToObsFlowSheet (Pivoted Time Columns — Recommended)</option>
+                        <option value="fallback">Fallback: flowSheet (Grouped by ObsTime)</option>
+                        <option value="both">Install Both Widgets (obsToObsFlowSheet + flowSheet)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Patient Dashboard Tab Placement
+                      </label>
+                      <select
+                        value={inputs.cm17_dashboard_tab_placement}
+                        onChange={(e) => handleInputChange('cm17_dashboard_tab_placement', e.target.value)}
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      >
+                        <option value="general">Default General Dashboard Tab (general.sections)</option>
+                        <option value="dedicated">Dedicated Full-Page Dashboard Tab</option>
+                        <option value="both">Both General Tab &amp; Dedicated Tab</option>
+                      </select>
+                    </div>
+                  </div>
+                  {(inputs.cm17_dashboard_tab_placement === 'dedicated' || inputs.cm17_dashboard_tab_placement === 'both') && (
+                    <TextInput
+                      label="Dedicated Dashboard Tab Title (Optional)"
+                      value={inputs.cm17_dedicated_tab_title}
+                      onChange={(e) => handleInputChange('cm17_dedicated_tab_title', e.target.value)}
+                      placeholder="Blank = auto-use widget title (e.g. WHO Labour Care Guide)"
+                    />
+                  )}
+                </div>
+
+                {/* Output Dir and Checkboxes */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <DirectoryPicker
+                    label="Output Destination Directory"
+                    value={inputs.cm17_output_dir}
+                    onChange={(val) => handleInputChange('cm17_output_dir', val)}
+                  />
+                  <div className="flex flex-col justify-center gap-2.5 pt-2">
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={inputs.cm17_add_to_obs_templates}
+                        disabled={inputs.cm17_config_only}
+                        onChange={(e) => handleInputChange('cm17_add_to_obs_templates', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                      />
+                      <span>
+                        Add imported form(s) to <strong>All Observation Templates</strong>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={inputs.cm17_auto_allow_decimal}
+                        disabled={inputs.cm17_config_only}
+                        onChange={(e) => handleInputChange('cm17_auto_allow_decimal', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                      />
+                      <span>
+                        Auto-enable <strong>Allow Decimal</strong> on decimal numeric concepts (e.g. Temperature 35.0–37.4 °C)
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={inputs.cm17_deploy_configs_ssh}
+                        onChange={(e) => handleInputChange('cm17_deploy_configs_ssh', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                      />
+                      <span>
+                        Merge &amp; deploy <strong>app.json</strong> + <strong>dashboard.json</strong> via SSH / Docker
+                        <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {sshReady ? (
+                            <>
+                              Backs up originals and deploys to{' '}
+                              <code className="text-[11px]">
+                                {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
+                                  ? `Local Windows Docker (${savedSshConn.base_url})`
+                                  : `${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}`}
+                              </code>.
+                            </>
+                          ) : (
+                            <>
+                              Configure{' '}
+                              <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">
+                                Bahmni Server (SSH) in Settings &amp; Connections
+                              </Link>{' '}
+                              for auto-deploy (otherwise merged files are saved in the output ZIP).
+                            </>
+                          )}
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               {isRunning && (
                 <Button
@@ -1677,6 +2073,7 @@ const Legacy21ToolsPage = () => {
               <Button
                 variant={
                   (inputs.cm13_apply && selectedToolId === 'cm13_legacy_import') ||
+                  (inputs.cm17_apply && selectedToolId === 'cm17_tabular_import') ||
                   (selectedToolId === 'cm16_legacy_config_merge' &&
                     ((inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_deploy) ||
                       (inputs.cm16_source_mode === 'live' && inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))))
@@ -1696,6 +2093,14 @@ const Legacy21ToolsPage = () => {
                       ? 'Execute Live Import & Deploy Configs'
                       : 'Execute Live Bulk Import'
                     : 'Run Safe Dry-Run Plan'
+                  : selectedToolId === 'cm17_tabular_import'
+                  ? inputs.cm17_apply
+                    ? inputs.cm17_config_only
+                      ? 'Apply & Deploy Table View Configs'
+                      : inputs.cm17_deploy_configs_ssh && sshReady
+                      ? 'Execute Live Tabular Import & Deploy Table View'
+                      : 'Execute Live Tabular Import'
+                    : 'Run Safe Tabular Dry-Run Plan'
                   : selectedToolId === 'cm16_legacy_config_merge' && inputs.cm16_source_mode === 'ssh'
                   ? inputs.cm16_ssh_deploy
                     ? `Merge & Deploy (${platformLabel(inputs.cm16_deployment_type)})`
@@ -1732,7 +2137,7 @@ const Legacy21ToolsPage = () => {
           </div>
         )}
 
-        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge') &&
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import') &&
           jobState?.artifacts?.ssh_deployment?.ok && (
           <Card className="border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20">
             <CardHeader>
@@ -1745,7 +2150,15 @@ const Legacy21ToolsPage = () => {
                 <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_clinical_dir}</code>. Remote backup saved at{' '}
                 <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_backup_dir}</code>.
                 {jobState.artifacts.ssh_deployment.http_app_status
-                  ? ` Apache HTTPS check: app.json=${jobState.artifacts.ssh_deployment.http_app_status}, formConditions.js=${jobState.artifacts.ssh_deployment.http_fc_status}.`
+                  ? ` HTTP check: app.json=${jobState.artifacts.ssh_deployment.http_app_status}${
+                      jobState.artifacts.ssh_deployment.http_dashboard_status
+                        ? `, dashboard.json=${jobState.artifacts.ssh_deployment.http_dashboard_status}`
+                        : ''
+                    }${
+                      jobState.artifacts.ssh_deployment.http_fc_status
+                        ? `, formConditions.js=${jobState.artifacts.ssh_deployment.http_fc_status}`
+                        : ''
+                    }.`
                   : ''}{' '}
                 Hard-refresh Bahmni Clinical Consultation (<strong>Ctrl+Shift+R</strong>).
               </CardDescription>
@@ -1753,7 +2166,7 @@ const Legacy21ToolsPage = () => {
           </Card>
         )}
 
-        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge') &&
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import') &&
           Array.isArray(jobState?.artifacts?.merged_config_files) &&
           jobState.artifacts.merged_config_files.length > 0 && (
             <Card className="border-teal-300 dark:border-teal-800">
@@ -1762,9 +2175,8 @@ const Legacy21ToolsPage = () => {
                   Ready-to-Deploy Merged Bahmni Clinical Config Files
                 </CardTitle>
                 <CardDescription>
-                  Safely merged with this hospital&apos;s existing server configs (all existing rules and UI settings preserved; originals saved in{' '}
-                  <code className="text-xs">backup/</code>). Copy <code className="text-xs">app.json</code> and{' '}
-                  <code className="text-xs">formConditions.js</code> to{' '}
+                  Safely merged with this hospital&apos;s existing server configs (all existing rules, tabs, and UI settings preserved; originals saved in{' '}
+                  <code className="text-xs">backup/</code>). Copy merged files to{' '}
                   <code className="text-xs">/var/www/bahmni_config/openmrs/apps/clinical/</code>.
                 </CardDescription>
               </CardHeader>
@@ -1803,12 +2215,16 @@ const Legacy21ToolsPage = () => {
             </Card>
           )}
 
-        {selectedToolId === 'cm13_legacy_import' &&
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm17_tabular_import') &&
           Array.isArray(jobState?.artifacts?.config_files) &&
           jobState.artifacts.config_files.length > 0 && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Adapted IMNID Config Files (Standalone)</CardTitle>
+                <CardTitle className="text-sm">
+                  {selectedToolId === 'cm17_tabular_import'
+                    ? 'Adapted Tabular Config Snippets (Standalone)'
+                    : 'Adapted IMNID Config Files (Standalone)'}
+                </CardTitle>
                 <CardDescription>
                   Standalone IMNID-only files adapted to this server&apos;s exact imported/reused concept names (also included inside{' '}
                   <code className="text-xs">config/</code> of the result ZIP).

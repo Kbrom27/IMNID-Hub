@@ -41,6 +41,7 @@ from backend.modules.concepts.service import (
     run_legacy21_convert_worker,
     run_legacy21_dd_diff_convert_worker,
     run_legacy21_export_worker,
+    run_legacy21_tabular_import_worker,
     run_merge_schemas_worker,
 )
 from backend.modules.concepts.openmrs_importer import check_concept_classes
@@ -1192,6 +1193,84 @@ async def legacy21_config_merge(
             ssh_remote_dir=req.ssh_remote_dir,
             docker_container=req.docker_container,
             ssh_deploy=req.ssh_deploy,
+        ),
+    )
+    return {"status": "submitted", "job_id": job_id}
+
+
+# ==============================================================================
+# CM-17: Bahmni 0.93 Tabular Form & Dashboard Importer (Legacy 2.1)
+# ==============================================================================
+class Legacy21TabularImportRequest(BaseModel):
+    folder: str
+    export_file: Optional[str] = None
+    apply: bool = False
+    config_only: bool = False
+    server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker' | 'windows_docker'
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    output_dir: Optional[str] = None
+    strict_set_check: bool = False
+    add_to_obs_templates: bool = True
+    auto_allow_decimal: bool = True
+    table_widget_mode: str = "primary"  # 'primary' | 'fallback' | 'both'
+    dashboard_tab_placement: str = "general"  # 'general' | 'dedicated' | 'both'
+    dedicated_tab_title: Optional[str] = None
+    deploy_configs_ssh: bool = True
+    delay_ms: int = 200
+    batch_size: int = 100
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    docker_container: Optional[str] = None
+
+
+@router.post("/legacy-21/tabular-import")
+@router.post("/legacy-tabular-import")
+async def legacy21_tabular_import(
+    req: Legacy21TabularImportRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not (req.folder or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Tabular form ZIP archive or folder path is required.",
+        )
+
+    job_id = job_engine.start_job(
+        module="concepts",
+        action="legacy21_tabular_import",
+        target=lambda ctx: run_legacy21_tabular_import_worker(
+            ctx,
+            folder=req.folder,
+            export_file=req.export_file,
+            apply=req.apply,
+            config_only=req.config_only,
+            server_type=req.server_type or "bahmni",
+            deployment_type=req.deployment_type or "centos",
+            base_url=req.base_url,
+            username=req.username,
+            password=req.password,
+            output_dir=req.output_dir,
+            strict_set_check=req.strict_set_check,
+            add_to_obs_templates=req.add_to_obs_templates,
+            auto_allow_decimal=req.auto_allow_decimal,
+            table_widget_mode=req.table_widget_mode or "primary",
+            dashboard_tab_placement=req.dashboard_tab_placement or "general",
+            dedicated_tab_title=req.dedicated_tab_title,
+            deploy_configs_ssh=req.deploy_configs_ssh,
+            delay_ms=req.delay_ms or 200,
+            batch_size=req.batch_size or 100,
+            ssh_host=req.ssh_host,
+            ssh_port=req.ssh_port,
+            ssh_user=req.ssh_user,
+            ssh_password=req.ssh_password,
+            ssh_remote_dir=req.ssh_remote_dir,
+            docker_container=req.docker_container,
         ),
     )
     return {"status": "submitted", "job_id": job_id}

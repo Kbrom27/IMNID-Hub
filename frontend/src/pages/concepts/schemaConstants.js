@@ -11,6 +11,7 @@ import {
   FileText,
   Code,
   Pill,
+  Table2,
 } from 'lucide-react';
 
 export const TOOLS_3X = [
@@ -145,6 +146,14 @@ export const TOOLS_21 = [
     desc: 'Fetch a hospital\'s existing app.json and formConditions.js over HTTPS, Upload, or SSH, safely merge IMNID clinical configs with backups, and optionally deploy directly via SSH.',
     icon: Layers,
     endpoint: '/api/concepts/legacy-config-merge',
+  },
+  {
+    id: 'cm17_tabular_import',
+    code: 'CM-17',
+    name: 'Tabular Form & Dashboard Importer',
+    desc: 'Import Bahmni tabular forms (such as WHO Labour Care Guide / Partograph ZIPs or folders) with Allow Decimal auto-fix, All Observation Templates registration, app.json repeatable rows, and dashboard.json table view.',
+    icon: Table2,
+    endpoint: '/api/concepts/legacy-tabular-import',
   },
 ];
 
