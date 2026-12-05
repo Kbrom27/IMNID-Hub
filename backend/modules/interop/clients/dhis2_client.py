@@ -362,6 +362,7 @@ class Dhis2Client:
             )
         self.session.auth = (username, password)
         self.org_unit_cache: Dict[str, str] = {}
+        self._mother_neonate_rel_type: Optional[str] = None
         _install_connection_retries(self.session)
 
     def _request(self, method: str, path: str, **kwargs) -> Dict:
@@ -1118,3 +1119,74 @@ class Dhis2Client:
                 continue
 
         return False
+
+    def discover_mother_neonate_relationship_type(self) -> str:
+        """Discover the DHIS2 'Mother - Neonate' relationshipType UID (fallback Mym9LgC6uWZ)."""
+        if self._mother_neonate_rel_type:
+            return self._mother_neonate_rel_type
+        try:
+            payload = self._request(
+                "GET",
+                "relationshipTypes.json",
+                params={"fields": "id,displayName,name", "paging": "false"},
+            )
+            for rt in payload.get("relationshipTypes") or []:
+                label = f"{rt.get('displayName') or ''} {rt.get('name') or ''}".lower()
+                if "mother" in label and ("neonat" in label or "newborn" in label or "child" in label):
+                    self._mother_neonate_rel_type = str(rt["id"])
+                    return self._mother_neonate_rel_type
+        except Exception:
+            pass
+        self._mother_neonate_rel_type = "Mym9LgC6uWZ"
+        return self._mother_neonate_rel_type
+
+    def link_mother_neonate_relationship(
+        self,
+        *,
+        mother_tei: str,
+        neonate_tei: str,
+        relationship_type_uid: Optional[str] = None,
+    ) -> str:
+        """
+        Idempotently link a Mother TEI -> Newborn TEI in DHIS2 2.41 Tracker.
+        Returns 'created', 'existing', or 'failed'.
+        """
+        if not mother_tei or not neonate_tei or mother_tei == neonate_tei:
+            return "failed"
+        rel_type = relationship_type_uid or self.discover_mother_neonate_relationship_type()
+
+        try:
+            existing_payload = self._request(
+                "GET",
+                f"tracker/trackedEntities/{neonate_tei}",
+                params={"fields": "relationships[relationship,relationshipType,from[trackedEntity[trackedEntity]],to[trackedEntity[trackedEntity]]]"},
+            )
+            for rel in existing_payload.get("relationships") or []:
+                if rel.get("relationshipType") != rel_type:
+                    continue
+                from_id = ((rel.get("from") or {}).get("trackedEntity") or {}).get("trackedEntity")
+                to_id = ((rel.get("to") or {}).get("trackedEntity") or {}).get("trackedEntity")
+                if {from_id, to_id} == {mother_tei, neonate_tei}:
+                    return "existing"
+        except Exception:
+            pass
+
+        payload = {
+            "relationships": [
+                {
+                    "relationshipType": rel_type,
+                    "from": {"trackedEntity": {"trackedEntity": mother_tei}},
+                    "to": {"trackedEntity": {"trackedEntity": neonate_tei}},
+                }
+            ]
+        }
+        try:
+            self._request(
+                "POST",
+                "tracker",
+                params={"async": "false", "importStrategy": "CREATE_AND_UPDATE"},
+                json=payload,
+            )
+            return "created"
+        except Exception:
+            return "failed"

@@ -272,6 +272,8 @@ const BahmniPage = () => {
     output_dir: '/data/exports',
     export_filename: 'openmrs_export.csv',
     transform_filename: 'dhis2_tracker_import.csv',
+    incremental: false,
+    emit_fhir_bundle: false,
   });
 
   // Quick Date Range Presets
@@ -905,6 +907,19 @@ const BahmniPage = () => {
                 />
               </>
             )}
+
+            <div className="flex flex-wrap items-center gap-5 pt-2">
+              <Checkbox
+                label="Incremental Delta Sync (resume from facility watermark)"
+                checked={Boolean(syncForm.incremental)}
+                onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
+              />
+              <Checkbox
+                label="Emit Canonical HL7 FHIR R4 Bundle (Patient + Encounter + Observation + RelatedPerson)"
+                checked={Boolean(syncForm.emit_fhir_bundle)}
+                onChange={(e) => setSyncForm({ ...syncForm, emit_fhir_bundle: e.target.checked })}
+              />
+            </div>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button

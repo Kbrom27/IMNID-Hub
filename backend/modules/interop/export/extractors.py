@@ -703,6 +703,33 @@ def build_patient_row(
     for _concept, column, value in combined_obs_entries:
         append_unique_value(obs_values, column, value)
 
+    # Bahmni 2.x parity: resolve mother relationship for neonatal records to enable native DHIS2 TEI linking
+    if program_value == NEONATAL_PROGRAM and hasattr(api, "get_patient_relationships"):
+        try:
+            rels = api.get_patient_relationships(patient_uuid) or []
+            mother_uuid = ""
+            for rel in rels:
+                if not isinstance(rel, dict):
+                    continue
+                rt = rel.get("relationshipType") or {}
+                a_to_b = str(rt.get("aIsToB") or "").lower()
+                b_to_a = str(rt.get("bIsToA") or "").lower()
+                pa = (rel.get("personA") or {}).get("uuid") or ""
+                pb = (rel.get("personB") or {}).get("uuid") or ""
+                if pa == patient_uuid and pb and any(k in b_to_a for k in ("mother", "parent", "mom")):
+                    mother_uuid = pb
+                    break
+                if pb == patient_uuid and pa and any(k in a_to_b for k in ("mother", "parent", "mom")):
+                    mother_uuid = pa
+                    break
+            if mother_uuid:
+                _mp, mom_ids = api.get_patient_profile(mother_uuid)
+                mom_mrn = pick_preferred_identifier(mom_ids) or ""
+                if mom_mrn:
+                    obs_values["Mother Record ID"] = build_record_id(org_unit_code, mom_mrn)
+        except Exception:
+            pass
+
     return row, obs_values
 
 

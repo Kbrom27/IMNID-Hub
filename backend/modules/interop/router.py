@@ -5,14 +5,59 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from backend.core.config import settings
-from backend.core.database import list_checkpoints, list_openhim_audit_logs
-from backend.routers.auth import get_current_user, require_admin, require_operator
+from backend.core.database import (
+    delete_watermark,
+    get_database_backend_info,
+    list_checkpoints,
+    list_openhim_audit_logs,
+    list_watermarks,
+)
+from backend.routers.auth import (
+    assert_facility_access,
+    get_current_user,
+    require_admin,
+    require_operator,
+    user_can_access_facility,
+)
 from backend.core.jobs.engine import job_engine
-from backend.modules.interop.openhim import build_openhim_mediator_config, register_openhim_mediator
+from backend.modules.interop.facility_registry import (
+    delete_facility as delete_registry_facility,
+    list_facilities as list_registry_facilities,
+    resolve_facility_code,
+    sync_facilities_from_dhis2,
+    sync_facilities_from_mfr,
+    upsert_facility as upsert_registry_facility,
+)
+from backend.modules.interop.fhir_bundle import latest_fhir_bundle_pointer
+from backend.modules.interop.observability import (
+    create_alert_channel,
+    delete_alert_channel,
+    dispatch_sync_alert,
+    get_evaluation_summary,
+    list_alert_channels,
+    render_prometheus_metrics,
+)
+from backend.modules.interop.openhim import (
+    build_openhim_mediator_config,
+    register_openhim_mediator,
+    send_openhim_heartbeat,
+)
+from backend.modules.interop.phi_protection import (
+    get_phi_staging_status,
+    purge_expired_phi_artifacts,
+)
+from backend.modules.interop.terminology import (
+    delete_terminology_binding,
+    export_fhir_concept_map,
+    import_fhir_concept_map,
+    list_terminology_bindings,
+    sync_from_ocl,
+    upsert_terminology_binding,
+)
 from backend.modules.interop.scheduler import (
     create_schedule,
     delete_schedule,
@@ -92,6 +137,8 @@ class ImportRequest(BaseModel):
     use_tracker_api: bool = True
     batch_size: int = 50
     atomic_mode: str = "OBJECT"
+    incremental: bool = False
+    emit_fhir_bundle: bool = False
 
 
 class SyncPipelineRequest(BaseModel):
@@ -120,6 +167,8 @@ class SyncPipelineRequest(BaseModel):
     use_tracker_api: bool = True
     batch_size: int = 50
     atomic_mode: str = "OBJECT"
+    incremental: bool = False
+    emit_fhir_bundle: bool = False
 
 
 class ResumeRequest(BaseModel):
@@ -145,6 +194,8 @@ class ScheduleCreateRequest(BaseModel):
     mapping_mode: str = "upload"
     dry_run: bool = False
     use_tracker_api: bool = True
+    incremental: bool = False
+    emit_fhir_bundle: bool = False
     enabled: bool = True
 
 
@@ -161,6 +212,8 @@ class ScheduleUpdateRequest(BaseModel):
     mapping_mode: Optional[str] = None
     dry_run: Optional[bool] = None
     use_tracker_api: Optional[bool] = None
+    incremental: Optional[bool] = None
+    emit_fhir_bundle: Optional[bool] = None
     enabled: Optional[bool] = None
 
 
@@ -169,6 +222,62 @@ class OpenHIMRegisterRequest(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
     verify_tls: Optional[bool] = True
+    client_cert_pem: Optional[str] = None
+    client_key_pem: Optional[str] = None
+
+
+class FacilityUpsertRequest(BaseModel):
+    name: str
+    code: str = ""
+    dhis2_org_unit_id: str = ""
+    mfr_code: str = ""
+    active: bool = True
+
+
+class FacilityDhis2SyncRequest(BaseModel):
+    dhis2_target: str = "dhis2_online"
+    level: Optional[int] = None
+    name_filter: Optional[str] = None
+
+
+class FacilityMfrSyncRequest(BaseModel):
+    mfr_url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+class TerminologyBindingRequest(BaseModel):
+    source_system: str
+    source_code: str
+    dhis2_data_element_uid: str
+    source_display: str = ""
+    dhis2_stage: str = ""
+    dhis2_field_name: str = ""
+    value_map: Optional[Dict[str, Any]] = None
+
+
+class OclSyncRequest(BaseModel):
+    org: str
+    source: str
+    ocl_url: Optional[str] = None
+    token: Optional[str] = None
+    resource_type: str = "sources"
+
+
+class PhiPurgeRequest(BaseModel):
+    retention_hours: Optional[float] = None
+    force_all: bool = False
+    preserve_resumable_checkpoint: bool = True
+
+
+class AlertChannelCreateRequest(BaseModel):
+    name: str
+    channel_type: str  # webhook | telegram | smtp
+    target: str
+    secret: str = ""
+    on_failure: bool = True
+    on_high_error_rate: bool = True
+    error_rate_threshold: float = 0.2
+    enabled: bool = True
 
 
 class ValueMappingUpdateRequest(BaseModel):
@@ -188,10 +297,79 @@ class RestoreBackupRequest(BaseModel):
 # Common & Metadata Endpoints
 # ==============================================================================
 @router.get("/facilities")
-def list_facilities(current_user: Dict = Depends(get_current_user)):
-    return {
-        "facilities": [{"name": f[0], "code": f[1]} for f in FACILITIES]
-    }
+def list_facilities(
+    include_inactive: bool = Query(default=False),
+    current_user: Dict = Depends(get_current_user),
+):
+    all_facs = list_registry_facilities(include_inactive=include_inactive)
+    scoped = [
+        f for f in all_facs
+        if user_can_access_facility(current_user, facility_name=f.get("name"), facility_code=f.get("code"))
+    ]
+    return {"facilities": scoped}
+
+
+@router.post("/facilities")
+def create_or_update_facility(
+    req: FacilityUpsertRequest,
+    current_user: Dict = Depends(require_admin),
+):
+    try:
+        fac = upsert_registry_facility(
+            name=req.name,
+            code=req.code,
+            dhis2_org_unit_id=req.dhis2_org_unit_id,
+            mfr_code=req.mfr_code,
+            source="manual",
+            active=req.active,
+        )
+        return {"status": "saved", "facility": fac}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/facilities/{code}")
+def remove_facility(
+    code: str,
+    current_user: Dict = Depends(require_admin),
+):
+    if not delete_registry_facility(code):
+        raise HTTPException(status_code=404, detail=f"Facility '{code}' not found.")
+    return {"status": "deleted", "code": code}
+
+
+@router.post("/facilities/sync-dhis2")
+def sync_facilities_dhis2(
+    req: FacilityDhis2SyncRequest,
+    current_user: Dict = Depends(require_admin),
+):
+    creds = get_dhis2_credentials(req.dhis2_target or "dhis2_online")
+    if not creds.get("base_url"):
+        raise HTTPException(status_code=400, detail="DHIS2 target connection is not configured.")
+    try:
+        return sync_facilities_from_dhis2(
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            level=req.level,
+            name_filter=req.name_filter,
+            tls_verify=creds.get("tls_verify"),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"DHIS2 facility sync failed: {exc}")
+
+
+@router.post("/facilities/sync-mfr")
+def sync_facilities_mfr(
+    req: FacilityMfrSyncRequest,
+    current_user: Dict = Depends(require_admin),
+):
+    try:
+        return sync_facilities_from_mfr(mfr_url=req.mfr_url, api_key=req.api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"MFR facility sync failed: {exc}")
 
 
 @router.get("/visit-types")
@@ -443,7 +621,8 @@ def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(requi
     if not resolved_emr_url or not resolved_emr_user:
         raise HTTPException(status_code=400, detail="OpenMRS / Bahmni URL and username are required.")
 
-    fac_code = req.facility_code or FACILITY_CODES.get(req.facility_name, "")
+    fac_code = req.facility_code or resolve_facility_code(req.facility_name)
+    assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
     job_title = f"Bahmni Export: {req.facility_name} ({req.visit_type_name})"
     job_id = job_engine.submit_job(
         title=job_title,
@@ -586,7 +765,8 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
     if not resolved_dhis2_url or not resolved_dhis2_user:
         raise HTTPException(status_code=400, detail="DHIS2 URL and username are required.")
 
-    fac_code = req.facility_code or FACILITY_CODES.get(req.facility_name, "")
+    fac_code = req.facility_code or resolve_facility_code(req.facility_name)
+    assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
 
     job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Sync: {req.facility_name} ({req.visit_type_name})"
     job_id = job_engine.submit_job(
@@ -618,6 +798,8 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
             "atomic_mode": req.atomic_mode,
             "emr_tls_verify": emr_creds.get("tls_verify", True),
             "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
+            "incremental": req.incremental,
+            "emit_fhir_bundle": req.emit_fhir_bundle,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -638,7 +820,8 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(require_o
     if not resolved_emr_url or not resolved_emr_user:
         raise HTTPException(status_code=400, detail="OpenMRS 3 URL and username are required.")
 
-    fac_code = req.facility_code or FACILITY_CODES.get(req.facility_name, "")
+    fac_code = req.facility_code or resolve_facility_code(req.facility_name)
+    assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
     job_title = f"OpenMRS 3 Export: {req.facility_name} ({req.visit_type_name})"
     job_id = job_engine.submit_job(
         title=job_title,
@@ -778,7 +961,8 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
     if not resolved_dhis2_url or not resolved_dhis2_user:
         raise HTTPException(status_code=400, detail="DHIS2 URL and username are required.")
 
-    fac_code = req.facility_code or FACILITY_CODES.get(req.facility_name, "")
+    fac_code = req.facility_code or resolve_facility_code(req.facility_name)
+    assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
 
     job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Sync: {req.facility_name} ({req.visit_type_name})"
     job_id = job_engine.submit_job(
@@ -807,6 +991,8 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
             "atomic_mode": req.atomic_mode,
             "emr_tls_verify": emr_creds.get("tls_verify", True),
             "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
+            "incremental": req.incremental,
+            "emit_fhir_bundle": req.emit_fhir_bundle,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -848,7 +1034,12 @@ def get_interop_checkpoints(
 
 @router.get("/schedules")
 def get_interop_schedules(current_user: Dict = Depends(get_current_user)):
-    return {"schedules": list_schedules()}
+    all_scheds = list_schedules()
+    scoped = [
+        s for s in all_scheds
+        if user_can_access_facility(current_user, facility_name=s.get("facility_name"), facility_code=s.get("facility_code"))
+    ]
+    return {"schedules": scoped}
 
 
 @router.post("/schedules")
@@ -856,13 +1047,15 @@ def create_interop_schedule(
     req: ScheduleCreateRequest,
     current_user: Dict = Depends(require_operator),
 ):
+    fac_code = req.facility_code or resolve_facility_code(req.facility_name)
+    assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
     try:
         sched = create_schedule(
             name=req.name,
             system=req.system,
             extraction_mode=req.extraction_mode,
             facility_name=req.facility_name,
-            facility_code=req.facility_code or "",
+            facility_code=fac_code,
             visit_type_name=req.visit_type_name,
             dhis2_target=req.dhis2_target,
             cron_expr=req.cron_expr,
@@ -870,6 +1063,8 @@ def create_interop_schedule(
             mapping_mode=req.mapping_mode,
             dry_run=req.dry_run,
             use_tracker_api=req.use_tracker_api,
+            incremental=req.incremental,
+            emit_fhir_bundle=req.emit_fhir_bundle,
             enabled=req.enabled,
             created_by=current_user.get("username", "system"),
         )
@@ -922,6 +1117,8 @@ def get_openhim_descriptor(current_user: Dict = Depends(get_current_user)):
         "tls_verify_default": settings.TLS_VERIFY_DEFAULT,
         "openhim_core_configured": bool((settings.OPENHIM_CORE_URL or "").strip()),
         "channel_auth_configured": bool((settings.OPENHIM_SHARED_SECRET or "").strip()),
+        "mtls_configured": bool((settings.OPENHIM_CLIENT_CERT_PATH or "").strip()),
+        "database_backend": get_database_backend_info(),
     }
 
 
@@ -936,9 +1133,17 @@ def trigger_openhim_register(
             username=req.username,
             password=req.password,
             verify_tls=req.verify_tls,
+            client_cert_pem=req.client_cert_pem,
+            client_key_pem=req.client_key_pem,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"OpenHIM registration failed: {exc}")
+
+
+@router.post("/openhim/heartbeat")
+def trigger_openhim_heartbeat(current_user: Dict = Depends(require_operator)):
+    ok = send_openhim_heartbeat(uptime_seconds=60.0)
+    return {"ok": ok, "openhim_core_configured": bool((settings.OPENHIM_CORE_URL or "").strip())}
 
 
 @router.get("/openhim/audit")
@@ -947,6 +1152,196 @@ def get_openhim_audit_trail(
     current_user: Dict = Depends(get_current_user),
 ):
     return {"logs": list_openhim_audit_logs(limit=limit)}
+
+
+# ==============================================================================
+# Watermarks, PHI Protection, Terminology/OCL, FHIR Bundles, Analytics & Alerts
+# ==============================================================================
+@router.get("/watermarks")
+def get_interop_watermarks(current_user: Dict = Depends(get_current_user)):
+    wms = [
+        w for w in list_watermarks()
+        if user_can_access_facility(current_user, facility_name=w.get("facility_name"), facility_code=w.get("facility_code"))
+    ]
+    return {"watermarks": wms}
+
+
+@router.delete("/watermarks/{watermark_key:path}")
+def reset_interop_watermark(
+    watermark_key: str,
+    current_user: Dict = Depends(require_operator),
+):
+    if not delete_watermark(watermark_key):
+        raise HTTPException(status_code=404, detail="Watermark not found.")
+    return {"status": "deleted", "watermark_key": watermark_key}
+
+
+@router.get("/phi/status")
+def phi_staging_status(current_user: Dict = Depends(get_current_user)):
+    return get_phi_staging_status()
+
+
+@router.post("/phi/purge")
+def phi_staging_purge(
+    req: PhiPurgeRequest,
+    current_user: Dict = Depends(require_admin),
+):
+    return purge_expired_phi_artifacts(
+        retention_hours=req.retention_hours,
+        force_all=req.force_all,
+        preserve_resumable_checkpoint=req.preserve_resumable_checkpoint,
+    )
+
+
+@router.get("/terminology")
+def get_terminology_bindings(
+    source_system: Optional[str] = Query(default=None),
+    current_user: Dict = Depends(get_current_user),
+):
+    return {"bindings": list_terminology_bindings(source_system=source_system)}
+
+
+@router.post("/terminology")
+def save_terminology_binding(
+    req: TerminologyBindingRequest,
+    current_user: Dict = Depends(require_operator),
+):
+    try:
+        b = upsert_terminology_binding(
+            source_system=req.source_system,
+            source_code=req.source_code,
+            source_display=req.source_display,
+            dhis2_data_element_uid=req.dhis2_data_element_uid,
+            dhis2_stage=req.dhis2_stage,
+            dhis2_field_name=req.dhis2_field_name,
+            value_map=req.value_map,
+        )
+        return {"status": "saved", "binding": b}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/terminology/{binding_id}")
+def remove_terminology_binding(
+    binding_id: int,
+    current_user: Dict = Depends(require_operator),
+):
+    if not delete_terminology_binding(binding_id):
+        raise HTTPException(status_code=404, detail="Terminology binding not found.")
+    return {"status": "deleted", "id": binding_id}
+
+
+@router.get("/terminology/concept-map")
+def get_fhir_concept_map(current_user: Dict = Depends(get_current_user)):
+    return export_fhir_concept_map()
+
+
+@router.post("/terminology/concept-map")
+def upload_fhir_concept_map(
+    concept_map: Dict[str, Any] = Body(...),
+    current_user: Dict = Depends(require_operator),
+):
+    try:
+        return import_fhir_concept_map(concept_map)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/terminology/sync-ocl")
+def trigger_ocl_sync(
+    req: OclSyncRequest,
+    current_user: Dict = Depends(require_operator),
+):
+    try:
+        return sync_from_ocl(
+            org=req.org,
+            source=req.source,
+            ocl_url=req.ocl_url,
+            token=req.token,
+            resource_type=req.resource_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OCL terminology sync failed: {exc}")
+
+
+@router.get("/fhir/bundle/latest")
+def download_latest_fhir_bundle(current_user: Dict = Depends(get_current_user)):
+    import json as _json
+    ptr = latest_fhir_bundle_pointer()
+    if not ptr.is_file():
+        raise HTTPException(status_code=404, detail="No canonical FHIR R4 Bundle has been emitted yet.")
+    meta = _json.loads(ptr.read_text(encoding="utf-8"))
+    bpath = Path(meta.get("bundle_path", ""))
+    if not bpath.is_file():
+        raise HTTPException(status_code=404, detail="Latest FHIR R4 Bundle file is no longer on disk.")
+    return FileResponse(path=str(bpath), filename=bpath.name, media_type="application/fhir+json")
+
+
+@router.get("/analytics")
+def get_interop_analytics(current_user: Dict = Depends(get_current_user)):
+    return get_evaluation_summary()
+
+
+@router.get("/metrics", response_class=PlainTextResponse)
+def get_interop_prometheus_metrics():
+    return PlainTextResponse(
+        content=render_prometheus_metrics(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
+@router.get("/alerts")
+def get_interop_alerts(current_user: Dict = Depends(get_current_user)):
+    return {"channels": list_alert_channels()}
+
+
+@router.post("/alerts")
+def add_interop_alert(
+    req: AlertChannelCreateRequest,
+    current_user: Dict = Depends(require_admin),
+):
+    try:
+        ch = create_alert_channel(
+            name=req.name,
+            channel_type=req.channel_type,
+            target=req.target,
+            secret=req.secret,
+            on_failure=req.on_failure,
+            on_high_error_rate=req.on_high_error_rate,
+            error_rate_threshold=req.error_rate_threshold,
+            enabled=req.enabled,
+        )
+        return {"status": "created", "channel": ch}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/alerts/{channel_id}")
+def remove_interop_alert(
+    channel_id: str,
+    current_user: Dict = Depends(require_admin),
+):
+    if not delete_alert_channel(channel_id):
+        raise HTTPException(status_code=404, detail="Alert channel not found.")
+    return {"status": "deleted", "id": channel_id}
+
+
+@router.post("/alerts/{channel_id}/test")
+def test_interop_alert(
+    channel_id: str,
+    current_user: Dict = Depends(require_admin),
+):
+    results = dispatch_sync_alert(
+        event_type="test_alert",
+        summary="IMNID Hub Alert Channel Test Notification",
+        details={"triggered_by": current_user.get("username", "admin")},
+        channel_id=channel_id,
+    )
+    if not results:
+        raise HTTPException(status_code=404, detail="Alert channel not found.")
+    return {"results": results}
 
 
 @router.get("/mappings/values")

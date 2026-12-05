@@ -22,7 +22,12 @@ try:
         reference_id,
         today_date,
     )
-    from backend.modules.interop.config import SPECIAL_COLUMNS, normalize_program_value
+    from backend.modules.interop.config import (
+        MATERNAL_PROGRAM,
+        NEONATAL_PROGRAM,
+        SPECIAL_COLUMNS,
+        normalize_program_value,
+    )
     from backend.modules.interop.import_.payload_builder import (
         build_attribute_payload,
         build_program_configs,
@@ -42,7 +47,12 @@ except ImportError:
         reference_id,
         today_date,
     )
-    from config import SPECIAL_COLUMNS, normalize_program_value
+    from config import (
+        MATERNAL_PROGRAM,
+        NEONATAL_PROGRAM,
+        SPECIAL_COLUMNS,
+        normalize_program_value,
+    )
     from import_.payload_builder import (
         build_attribute_payload,
         build_program_configs,
@@ -630,24 +640,45 @@ def import_rows(
         "skipped": 0,
         "resumed_skipped": 0,
         "batches_submitted": 0,
+        "relationships_linked": 0,
+        "relationships_existing": 0,
         "tracker_api_used": bool(effective_tracker and not dry_run),
         "dry_run": dry_run,
     }
     value_issues: List[ImportValueIssue] = []
 
-    with input_path.open("r", newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames is None:
-            raise RuntimeError("The selected transformed CSV does not have a header row.")
+    readable_input = input_path
+    decrypted_temp: Optional[Path] = None
+    try:
+        from backend.modules.interop.phi_protection import decrypt_file_to_temp, is_encrypted_artifact
+        if is_encrypted_artifact(input_path):
+            decrypted_temp = decrypt_file_to_temp(input_path)
+            readable_input = decrypted_temp
+    except Exception:
+        pass
 
-        required_columns = [column for column in SPECIAL_COLUMNS if column not in reader.fieldnames]
-        if required_columns:
-            raise RuntimeError(
-                "The transformed CSV is missing required column(s): "
-                + ", ".join(required_columns)
-            )
+    try:
+        with readable_input.open("r", newline="", encoding="utf-8-sig") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames is None:
+                raise RuntimeError("The selected transformed CSV does not have a header row.")
 
-        all_rows = list(reader)
+            required_columns = [column for column in SPECIAL_COLUMNS if column not in reader.fieldnames]
+            if required_columns:
+                raise RuntimeError(
+                    "The transformed CSV is missing required column(s): "
+                    + ", ".join(required_columns)
+                )
+
+            all_rows = list(reader)
+    finally:
+        if decrypted_temp and decrypted_temp.is_file():
+            try:
+                decrypted_temp.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    if True:
         total_rows = len(all_rows)
         if progress_callback:
             progress_callback(
@@ -789,6 +820,33 @@ def import_rows(
                             failed_keys=failed_keys,
                         )
                         counts["batches_submitted"] += 1
+                        # Link native DHIS2 Mother-Neonate relationships for Neonatal rows carrying Mother Record ID
+                        maternal_cfg = configs.get(MATERNAL_PROGRAM)
+                        if not dry_run and maternal_cfg is not None:
+                            for it in items:
+                                mother_rec = str(it["row"].get("Mother Record ID") or "").strip()
+                                if not mother_rec or it["config"].program_label != NEONATAL_PROGRAM:
+                                    continue
+                                try:
+                                    neo_found = client.find_existing_tracked_entity(
+                                        it["org_unit_id"], it["config"].program_id, it["config"].record_id_attribute_id, it["record_id"]
+                                    )
+                                    mom_found = client.find_existing_tracked_entity(
+                                        it["org_unit_id"], maternal_cfg.program_id, maternal_cfg.record_id_attribute_id, mother_rec
+                                    )
+                                    neo_tei = (neo_found or {}).get("trackedEntityInstance") or (neo_found or {}).get("trackedEntity")
+                                    mom_tei = (mom_found or {}).get("trackedEntityInstance") or (mom_found or {}).get("trackedEntity")
+                                    if neo_tei and mom_tei:
+                                        rel_res = client.link_mother_neonate_relationship(
+                                            mother_tei=str(mom_tei),
+                                            neonate_tei=str(neo_tei),
+                                        )
+                                        if rel_res == "created":
+                                            counts["relationships_linked"] += 1
+                                        elif rel_res == "existing":
+                                            counts["relationships_existing"] += 1
+                                except Exception:
+                                    pass
                         continue
                     except Dhis2RequestError as exc:
                         if exc.status_code in (404, 405):

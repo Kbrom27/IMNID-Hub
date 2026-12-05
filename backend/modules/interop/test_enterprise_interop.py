@@ -851,3 +851,326 @@ def test_dhis2_credentials_target_resolution_for_resume():
     assert _infer_dhis2_target("https://imnid.mohdigitalhealth.gov.et") == "dhis2_online"
     assert _infer_dhis2_target("https://imnid.mohdigitalhealth.gov.et", explicit_target="offline") == "dhis2_offline"
     assert "interop_resume" in INTEROP_JOB_MODULES
+
+
+def test_facility_registry_dhis2_and_mfr_sync():
+    from backend.modules.interop.facility_registry import (
+        delete_facility,
+        list_facilities,
+        resolve_facility_code,
+        resolve_facility_org_unit_id,
+        sync_facilities_from_dhis2,
+        sync_facilities_from_mfr,
+        upsert_facility,
+    )
+
+    init_db()
+    initial = list_facilities()
+    assert len(initial) >= 3
+
+    saved = upsert_facility(name="Hawassa Referral Hospital", code="HRH", dhis2_org_unit_id="ouUidHawassa1", mfr_code="ET-SID-001")
+    assert saved["code"] == "HRH"
+    assert resolve_facility_code("Hawassa Referral Hospital") == "HRH"
+    assert resolve_facility_org_unit_id("HRH") == "ouUidHawassa1"
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._p = payload
+            self.status_code = 200
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return self._p
+
+    dhis2_payload = {
+        "organisationUnits": [
+            {"id": "ouUidBlackLion", "code": "BLH", "displayName": "Tikur Anbessa Specialized Hospital", "level": 4, "leaf": True}
+        ]
+    }
+    with patch("backend.modules.interop.facility_registry.requests.get", return_value=_FakeResp(dhis2_payload)):
+        res_d = sync_facilities_from_dhis2(base_url="https://imnid.mohdigitalhealth.gov.et", username="u", password="p")
+    assert res_d["synced"] == 1
+    assert resolve_facility_org_unit_id("Tikur Anbessa Specialized Hospital") == "ouUidBlackLion"
+
+    mfr_fhir_bundle = {
+        "resourceType": "Bundle",
+        "entry": [
+            {
+                "resource": {
+                    "resourceType": "Location",
+                    "id": "mfr-loc-99",
+                    "name": "Gondar University Hospital",
+                    "identifier": [{"value": "MFR-AMH-099"}],
+                }
+            }
+        ],
+    }
+    with patch("backend.modules.interop.facility_registry.requests.get", return_value=_FakeResp(mfr_fhir_bundle)):
+        res_m = sync_facilities_from_mfr(mfr_url="https://mfr-api.moh.gov.et/fhir/Location")
+    assert res_m["synced"] == 1
+    assert resolve_facility_code("Gondar University Hospital") == "MFR-AMH-099"
+    assert delete_facility("HRH") is True
+
+
+def test_dhis2_mother_neonate_relationship_idempotent():
+    client = Dhis2Client("https://dhis2.example.org", "u", "p")
+    posted = []
+
+    def _fake_request(method, path, **kwargs):
+        if method == "GET" and path == "relationshipTypes.json":
+            return {"relationshipTypes": [{"id": "Mym9LgC6uWZ", "displayName": "Mother - Neonate"}]}
+        if method == "GET" and path.startswith("tracker/trackedEntities/"):
+            if posted:
+                return {
+                    "relationships": [
+                        {
+                            "relationshipType": "Mym9LgC6uWZ",
+                            "from": {"trackedEntity": {"trackedEntity": "momTei1"}},
+                            "to": {"trackedEntity": {"trackedEntity": "neoTei1"}},
+                        }
+                    ]
+                }
+            return {"relationships": []}
+        if method == "POST" and path == "tracker":
+            posted.append(kwargs.get("json"))
+            return {"status": "OK"}
+        return {}
+
+    with patch.object(client, "_request", side_effect=_fake_request):
+        assert client.discover_mother_neonate_relationship_type() == "Mym9LgC6uWZ"
+        assert client.link_mother_neonate_relationship(mother_tei="momTei1", neonate_tei="neoTei1") == "created"
+        assert client.link_mother_neonate_relationship(mother_tei="momTei1", neonate_tei="neoTei1") == "existing"
+    assert len(posted) == 1
+
+
+def test_watermarks_phi_protection_and_fhir_bundle(tmp_path: Path):
+    import os
+    from backend.core.database import delete_watermark, get_watermark, list_watermarks, upsert_watermark
+    from backend.modules.interop.fhir_bundle import build_fhir_r4_bundle, write_fhir_r4_bundle
+    from backend.modules.interop.phi_protection import (
+        decrypt_file_to_temp,
+        encrypt_file_at_rest,
+        get_phi_staging_status,
+        is_encrypted_artifact,
+        purge_expired_phi_artifacts,
+    )
+
+    init_db()
+    wm = upsert_watermark(
+        system="o3",
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        visit_type="Delivery",
+        last_synced_at="2026-12-05T04:00:00+00:00",
+        last_job_id="job-wm-1",
+        records_synced=25,
+    )
+    assert wm["records_synced"] == 25
+    assert get_watermark("o3", "ADMT", "Delivery")["last_job_id"] == "job-wm-1"
+    assert any(w["watermark_key"] == wm["watermark_key"] for w in list_watermarks())
+    assert delete_watermark(wm["watermark_key"]) is True
+
+    # PHI Encryption-at-rest + decryption roundtrip + TTL purge
+    staging_dir = tmp_path / "exports" / "job_old_1"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    csv_file = staging_dir / "patient_export.csv"
+    csv_file.write_text("Record ID,first_name\nADMT-001,Tigist\n", encoding="utf-8")
+
+    encrypt_file_at_rest(csv_file)
+    assert is_encrypted_artifact(csv_file) is True
+    assert b"Tigist" not in csv_file.read_bytes()
+
+    dec = decrypt_file_to_temp(csv_file)
+    try:
+        assert "Tigist" in dec.read_text(encoding="utf-8")
+    finally:
+        dec.unlink(missing_ok=True)
+
+    status_before = get_phi_staging_status(tmp_path / "exports")
+    assert status_before["encrypted_files"] == 1
+
+    # Backdate mtime by 48h and purge with 24h TTL
+    old_ts = time.time() - 48 * 3600
+    os.utime(csv_file, (old_ts, old_ts))
+    purged = purge_expired_phi_artifacts(exports_dir=tmp_path / "exports", retention_hours=24, preserve_resumable_checkpoint=False)
+    assert purged["purged_files"] == 1
+    assert not csv_file.exists()
+
+    # Canonical HL7 FHIR R4 Bundle generation
+    bundle = build_fhir_r4_bundle(
+        [
+            {
+                "patient_uuid": "pat-nb-1",
+                "patient_id": "100234",
+                "Record ID": "ADMT-100234",
+                "first_name": "Baby",
+                "family_name": "Tesfaye",
+                "gender": "F",
+                "birth_date": "2026-12-01",
+                "visit_date": "2026-12-01",
+                "Mother Record ID": "ADMT-099111",
+                "Birth Weight [LOINC:8339-4]": "3200",
+            }
+        ],
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        program_name="NICU",
+    )
+    assert bundle["resourceType"] == "Bundle"
+    rtypes = [e["resource"]["resourceType"] for e in bundle["entry"]]
+    assert "Organization" in rtypes and "Patient" in rtypes and "RelatedPerson" in rtypes and "Encounter" in rtypes and "Observation" in rtypes
+    obs = next(e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == "Observation")
+    assert obs["valueQuantity"]["value"] == 3200.0
+    assert obs["code"]["coding"][0]["code"] == "8339-4"
+    out_bundle = write_fhir_r4_bundle(bundle, tmp_path / "fhir_r4_bundle.json")
+    assert out_bundle.is_file()
+
+
+def test_terminology_concept_map_ocl_openhim_envelope_mtls_observability_and_pg_adapter(tmp_path: Path):
+    from backend.app import app
+    from backend.core.database import _HybridRow, translate_sqlite_sql_to_postgres
+    from backend.core.tls import resolve_mtls_cert
+    from backend.modules.interop.observability import (
+        create_alert_channel,
+        delete_alert_channel,
+        dispatch_sync_alert,
+        get_evaluation_summary,
+        record_sync_metric,
+        render_prometheus_metrics,
+    )
+    from backend.modules.interop.terminology import (
+        export_fhir_concept_map,
+        import_fhir_concept_map,
+        lookup_binding_for_codes,
+        sync_from_ocl,
+    )
+
+    init_db()
+
+    # 1. PostgreSQL SQL translator & hybrid row check
+    pg_sql = translate_sqlite_sql_to_postgres("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT) -- ?")
+    assert "SERIAL PRIMARY KEY" in pg_sql and "%s" in pg_sql
+    hrow = _HybridRow(["id", "name"], [7, "Adama"])
+    assert hrow["name"] == "Adama" and hrow[0] == 7
+
+    # 2. Terminology FHIR ConceptMap import/export + OCL sync
+    cm = {
+        "resourceType": "ConceptMap",
+        "group": [
+            {
+                "source": "http://loinc.org",
+                "element": [
+                    {
+                        "code": "8480-6",
+                        "display": "Systolic blood pressure",
+                        "target": [
+                            {
+                                "code": "deSystolicBp",
+                                "display": "Systolic BP",
+                                "equivalence": "equivalent",
+                                "product": [{"property": "programStage", "value": "Vitals"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    imp = import_fhir_concept_map(cm)
+    assert imp["imported"] == 1
+    hit = lookup_binding_for_codes([("http://loinc.org", "8480-6")])
+    assert hit is not None and hit["dhis2_data_element_uid"] == "deSystolicBp"
+    exported = export_fhir_concept_map()
+    assert exported["resourceType"] == "ConceptMap" and len(exported["group"]) >= 1
+
+    class _FakeResp:
+        def __init__(self, payload, status_code=200):
+            self._p = payload
+            self.status_code = status_code
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return self._p
+
+    ocl_data = [{"from_source_name": "CIEL", "from_concept_code": "5085", "from_concept_name": "SBP", "to_concept_code": "deSbpUid", "to_concept_name": "SBP"}]
+    with patch("backend.modules.interop.terminology.requests.get", return_value=_FakeResp(ocl_data)):
+        ocl_res = sync_from_ocl(org="CIEL", source="CIEL")
+    assert ocl_res["imported"] == 1
+
+    # 3. mTLS client certificate pair persistence
+    cert_pair = resolve_mtls_cert(
+        client_cert_pem="-----BEGIN CERTIFICATE-----\nCLIENTCERT\n-----END CERTIFICATE-----",
+        client_key_pem="-----BEGIN PRIVATE KEY-----\nCLIENTKEY\n-----END PRIVATE KEY-----",
+        system="openhim_test",
+    )
+    assert isinstance(cert_pair, tuple) and Path(cert_pair[0]).is_file() and Path(cert_pair[1]).is_file()
+
+    # 4. Observability metrics, Prometheus text format, and Webhook alert delivery
+    ch = create_alert_channel(name="Test Hook", channel_type="webhook", target="https://hooks.example.org/test")
+    with patch("backend.modules.interop.observability.requests.post", return_value=_FakeResp({"ok": True}, 200)) as mock_post:
+        record_sync_metric(
+            job_id="job-m-1",
+            system="Bahmni (OpenMRS 2.x)",
+            facility_name="Adama Teaching Hospital",
+            visit_type="Delivery",
+            status="completed",
+            patients_extracted=20,
+            transformed_rows=20,
+            imported_ok=19,
+            row_errors=1,
+            relationships_linked=5,
+            duration_seconds=4.0,
+        )
+        alert_res = dispatch_sync_alert(event_type="sync_failure", summary="Test fail", channel_id=ch["id"])
+        assert alert_res[0]["ok"] is True
+        assert mock_post.called
+    summary = get_evaluation_summary()
+    assert summary["totals"]["records_imported_ok"] >= 19
+    assert summary["totals"]["mother_neonate_relationships_linked"] >= 5
+    prom = render_prometheus_metrics()
+    assert "imnid_interop_records_imported_total" in prom
+    assert "imnid_interop_relationships_linked_total" in prom
+    assert delete_alert_channel(ch["id"]) is True
+
+    # 5. Facility-scoped RBAC + OpenHIM Mediator Response Envelope + /metrics endpoint
+    client = TestClient(app)
+    scoped_op_tok = create_access_token(
+        {"id": 201, "username": "adama_op", "role": "operator", "allowed_facilities": ["ADMT"]}
+    )
+    r_facs = client.get("/api/v1/interop/facilities", headers={"Authorization": f"Bearer {scoped_op_tok}"})
+    assert r_facs.status_code == 200
+    assert all(f["code"] == "ADMT" for f in r_facs.json()["facilities"])
+
+    r_denied = client.post(
+        "/api/v1/interop/bahmni/sync",
+        json={
+            "facility_name": "Meki Primary Hospital",
+            "facility_code": "MKP",
+            "visit_type_name": "Delivery",
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-02",
+        },
+        headers={"Authorization": f"Bearer {scoped_op_tok}"},
+    )
+    assert r_denied.status_code == 403
+
+    # OpenHIM official mediator-response+json envelope
+    r_env = client.get(
+        "/api/v1/interop/analytics",
+        headers={
+            "Authorization": f"Bearer {scoped_op_tok}",
+            "Accept": "application/vnd.openhim.mediator-response+json",
+            "X-OpenHIM-TransactionID": "tx-env-001",
+        },
+    )
+    assert r_env.status_code == 200
+    assert "application/vnd.openhim.mediator-response+json" in r_env.headers.get("content-type", "")
+    env_body = r_env.json()
+    assert env_body["x-mediator-urn"] == "urn:mediator:imnid-hub-emr-dhis2-interop"
+    assert env_body["status"] == "Successful"
+    assert len(env_body["orchestrations"]) == 1
+
+    # Prometheus root /metrics endpoint
+    r_prom = client.get("/metrics")
+    assert r_prom.status_code == 200
+    assert "imnid_interop_active_jobs" in r_prom.text

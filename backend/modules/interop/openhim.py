@@ -1,22 +1,62 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
-from typing import Any, Dict, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
 import requests
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 
 from backend.core.config import settings
 from backend.core.database import record_openhim_audit
 from backend.core.security import decode_access_token
-from backend.core.tls import resolve_tls_verify
+from backend.core.tls import resolve_mtls_cert, resolve_tls_verify
 
 logger = logging.getLogger("imnid.openhim")
 
 DEFAULT_MEDIATOR_URN = "urn:mediator:imnid-hub-emr-dhis2-interop"
+OPENHIM_MEDIATOR_MIME = "application/vnd.openhim.mediator-response+json"
+
+
+def build_openhim_mediator_response(
+    *,
+    http_status: int,
+    body: Any,
+    orchestrations: Optional[List[Dict[str, Any]]] = None,
+    properties: Optional[Dict[str, Any]] = None,
+    status_label: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Build an official OpenHIM Mediator Response JSON envelope
+    (Content-Type: application/vnd.openhim.mediator-response+json) so OpenHIM Console
+    displays full transaction status, orchestrations, and custom properties.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if status_label:
+        resolved_status = status_label
+    elif http_status < 400:
+        resolved_status = "Successful"
+    else:
+        resolved_status = "Failed"
+
+    body_str = body if isinstance(body, str) else json.dumps(body, default=str)
+    return {
+        "x-mediator-urn": DEFAULT_MEDIATOR_URN,
+        "status": resolved_status,
+        "response": {
+            "status": int(http_status),
+            "headers": {"content-type": "application/json"},
+            "body": body_str,
+            "timestamp": now_iso,
+        },
+        "orchestrations": list(orchestrations or []),
+        "properties": {k: str(v) for k, v in (properties or {}).items()},
+    }
 
 
 def build_openhim_mediator_config(
@@ -71,8 +111,12 @@ def register_openhim_mediator(
     password: Optional[str] = None,
     ca_bundle_path: Optional[str] = None,
     verify_tls: Optional[bool] = None,
+    client_cert_path: Optional[str] = None,
+    client_key_path: Optional[str] = None,
+    client_cert_pem: Optional[str] = None,
+    client_key_pem: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Register this mediator with an OpenHIM Core server using CA-verified TLS."""
+    """Register this mediator with an OpenHIM Core server using CA-verified TLS and optional mTLS."""
     base = (core_url or settings.OPENHIM_CORE_URL or "").strip().rstrip("/")
     if not base:
         return {"registered": False, "reason": "OPENHIM_CORE_URL not configured"}
@@ -83,16 +127,29 @@ def register_openhim_mediator(
         ca_bundle_path=ca_bundle_path or settings.TLS_CA_BUNDLE,
         system="openhim",
     )
+    mtls_cert = resolve_mtls_cert(
+        cert_path=client_cert_path or settings.OPENHIM_CLIENT_CERT_PATH,
+        key_path=client_key_path or settings.OPENHIM_CLIENT_KEY_PATH,
+        client_cert_pem=client_cert_pem,
+        client_key_pem=client_key_pem,
+        system="openhim",
+    )
     payload = build_openhim_mediator_config(mediator_port=settings.BACKEND_PORT)
     resp = requests.post(
         f"{base}/mediators",
         json=payload,
         auth=(user, pwd) if user else None,
         verify=tls_verify,
+        cert=mtls_cert,
         timeout=15,
     )
     resp.raise_for_status()
-    return {"registered": True, "urn": DEFAULT_MEDIATOR_URN, "status_code": resp.status_code}
+    return {
+        "registered": True,
+        "urn": DEFAULT_MEDIATOR_URN,
+        "status_code": resp.status_code,
+        "mtls_enabled": bool(mtls_cert),
+    }
 
 
 def send_openhim_heartbeat(
@@ -101,6 +158,8 @@ def send_openhim_heartbeat(
     core_url: Optional[str] = None,
     username: Optional[str] = None,
     password: Optional[str] = None,
+    client_cert_path: Optional[str] = None,
+    client_key_path: Optional[str] = None,
 ) -> bool:
     base = (core_url or settings.OPENHIM_CORE_URL or "").strip().rstrip("/")
     if not base:
@@ -112,12 +171,18 @@ def send_openhim_heartbeat(
         ca_bundle_path=settings.TLS_CA_BUNDLE,
         system="openhim",
     )
+    mtls_cert = resolve_mtls_cert(
+        cert_path=client_cert_path or settings.OPENHIM_CLIENT_CERT_PATH,
+        key_path=client_key_path or settings.OPENHIM_CLIENT_KEY_PATH,
+        system="openhim",
+    )
     try:
         resp = requests.post(
             f"{base}/mediators/{DEFAULT_MEDIATOR_URN}/heartbeat",
             json={"uptime": round(uptime_seconds, 2)},
             auth=(user, pwd) if user else None,
             verify=tls_verify,
+            cert=mtls_cert,
             timeout=10,
         )
         return resp.status_code < 400
@@ -181,4 +246,51 @@ class OpenHIMAuditMiddleware(BaseHTTPMiddleware):
             remote_addr=remote_addr,
             metadata={"query": str(request.url.query or "")},
         )
+
+        accept_hdr = (request.headers.get("Accept") or "").lower()
+        wants_envelope = (
+            OPENHIM_MEDIATOR_MIME in accept_hdr
+            or str(request.query_params.get("openhim_envelope") or "").lower() in ("1", "true", "yes")
+        )
+        if wants_envelope and "application/json" in (response.headers.get("content-type") or "").lower():
+            raw_chunks = []
+            async for chunk in response.body_iterator:
+                raw_chunks.append(chunk)
+            raw_body = b"".join(raw_chunks).decode("utf-8", errors="replace")
+            envelope = build_openhim_mediator_response(
+                http_status=response.status_code,
+                body=raw_body,
+                orchestrations=[
+                    {
+                        "name": f"IMNID Hub {request.method} {path}",
+                        "request": {
+                            "method": request.method,
+                            "path": path,
+                            "querystring": str(request.url.query or ""),
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                        "response": {
+                            "status": response.status_code,
+                            "body": raw_body[:4000],
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    }
+                ],
+                properties={
+                    "transactionId": tx_id,
+                    "clientId": client_id,
+                    "actor": actor or "anonymous",
+                    "role": role or "unknown",
+                    "durationMs": round(duration_ms, 2),
+                },
+            )
+            return JSONResponse(
+                content=envelope,
+                status_code=response.status_code,
+                media_type=OPENHIM_MEDIATOR_MIME,
+                headers={
+                    "X-OpenHIM-TransactionID": tx_id,
+                    "X-IMNID-Mediator-URN": DEFAULT_MEDIATOR_URN,
+                },
+            )
         return response

@@ -103,6 +103,8 @@ def _row_to_schedule(row) -> Dict[str, Any]:
     d = dict(row)
     d["dry_run"] = bool(d.get("dry_run", 0))
     d["use_tracker_api"] = bool(d.get("use_tracker_api", 1))
+    d["incremental"] = bool(d.get("incremental", 0))
+    d["emit_fhir_bundle"] = bool(d.get("emit_fhir_bundle", 0))
     d["enabled"] = bool(d.get("enabled", 1))
     return d
 
@@ -135,6 +137,8 @@ def create_schedule(
     mapping_mode: str = "upload",
     dry_run: bool = False,
     use_tracker_api: bool = True,
+    incremental: bool = False,
+    emit_fhir_bundle: bool = False,
     enabled: bool = True,
     created_by: str = "system",
 ) -> Dict[str, Any]:
@@ -148,9 +152,9 @@ def create_schedule(
         INSERT INTO interop_schedules (
             id, name, system, extraction_mode, facility_name, facility_code, visit_type_name,
             dhis2_target, cron_expr, lookback_days, mapping_mode, dry_run, use_tracker_api,
-            enabled, created_by, created_at, updated_at
+            incremental, emit_fhir_bundle, enabled, created_by, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             sid,
@@ -166,6 +170,8 @@ def create_schedule(
             (mapping_mode or "upload").strip().lower(),
             int(bool(dry_run)),
             int(bool(use_tracker_api)),
+            int(bool(incremental)),
+            int(bool(emit_fhir_bundle)),
             int(bool(enabled)),
             created_by,
             now,
@@ -186,14 +192,14 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
     allowed = {
         "name", "system", "extraction_mode", "facility_name", "facility_code",
         "visit_type_name", "dhis2_target", "cron_expr", "lookback_days",
-        "mapping_mode", "dry_run", "use_tracker_api", "enabled",
+        "mapping_mode", "dry_run", "use_tracker_api", "incremental", "emit_fhir_bundle", "enabled",
     }
     sets = []
     vals = []
     for k, v in updates.items():
         if k not in allowed or v is None:
             continue
-        if k in ("dry_run", "use_tracker_api", "enabled"):
+        if k in ("dry_run", "use_tracker_api", "incremental", "emit_fhir_bundle", "enabled"):
             v = int(bool(v))
         elif k == "lookback_days":
             v = max(1, int(v))
@@ -221,7 +227,7 @@ def delete_schedule(schedule_id: str) -> bool:
 
 def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> Dict[str, Any]:
     """Dispatch a scheduled synchronization immediately via the unified job engine."""
-    from backend.modules.interop.config import FACILITY_CODES
+    from backend.modules.interop.facility_registry import resolve_facility_code
     from backend.modules.interop.service import (
         get_dhis2_credentials,
         get_emr_credentials,
@@ -241,7 +247,7 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
     emr_creds = get_emr_credentials("o3" if is_o3 else "bahmni")
     target_key = "dhis2_offline" if sched["dhis2_target"] == "offline" else "dhis2_online"
     dhis2_creds = get_dhis2_credentials(target_key)
-    fac_code = sched.get("facility_code") or FACILITY_CODES.get(sched["facility_name"], "")
+    fac_code = sched.get("facility_code") or resolve_facility_code(sched["facility_name"])
 
     worker_args: Dict[str, Any] = {
         "emr_base_url": emr_creds["base_url"],
@@ -257,6 +263,8 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         "dhis2_password": dhis2_creds["password"],
         "dry_run": bool(sched["dry_run"]),
         "use_tracker_api": bool(sched.get("use_tracker_api", True)),
+        "incremental": bool(sched.get("incremental", False)),
+        "emit_fhir_bundle": bool(sched.get("emit_fhir_bundle", False)),
     }
     if is_o3:
         worker_args["extraction_mode"] = sched.get("extraction_mode", "auto")
@@ -297,6 +305,7 @@ class InteropScheduler:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_fired_minute: Dict[str, str] = {}
+        self._last_phi_purge_hour: str = ""
 
     def start(self) -> None:
         if not settings.SCHEDULER_ENABLED:
@@ -314,8 +323,16 @@ class InteropScheduler:
             self._thread.join(timeout=3)
 
     def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        """Evaluate all enabled cron schedules for the given minute and trigger matching jobs."""
+        """Evaluate all enabled cron schedules for the given minute and run periodic PHI TTL cleanup."""
         current = now or datetime.now(timezone.utc)
+        hour_key = current.strftime("%Y-%m-%d %H")
+        if int(settings.PHI_RETENTION_HOURS or 0) > 0 and self._last_phi_purge_hour != hour_key:
+            self._last_phi_purge_hour = hour_key
+            try:
+                from backend.modules.interop.phi_protection import purge_expired_phi_artifacts
+                purge_expired_phi_artifacts()
+            except Exception as exc:
+                logger.debug("Scheduled PHI retention purge skipped: %s", exc)
         minute_key = current.strftime("%Y-%m-%d %H:%M")
         dispatched: List[Dict[str, Any]] = []
         for sched in list_schedules():

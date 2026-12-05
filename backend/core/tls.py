@@ -71,6 +71,53 @@ def persist_ca_bundle(system: str, ca_cert_pem: str) -> Optional[Path]:
     return target
 
 
+def persist_client_cert_pair(system: str, client_cert_pem: str, client_key_pem: str) -> Optional[Tuple[str, str]]:
+    """Persist an mTLS X.509 client certificate and private key pair with 0600 permissions."""
+    cert_clean = (client_cert_pem or "").strip()
+    key_clean = (client_key_pem or "").strip()
+    if not cert_clean or not key_clean:
+        return None
+    safe_sys = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in (system or "mtls").lower())
+    digest = hashlib.sha256((cert_clean + key_clean).encode("utf-8")).hexdigest()[:12]
+    cert_path = certs_dir() / f"{safe_sys}_client_{digest}.crt"
+    key_path = certs_dir() / f"{safe_sys}_client_{digest}.key"
+    if not cert_path.is_file() or cert_path.read_text(encoding="utf-8").strip() != cert_clean:
+        cert_path.write_text(cert_clean + "\n", encoding="utf-8")
+        try:
+            os.chmod(cert_path, 0o600)
+        except OSError:
+            pass
+    if not key_path.is_file() or key_path.read_text(encoding="utf-8").strip() != key_clean:
+        key_path.write_text(key_clean + "\n", encoding="utf-8")
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+    return (str(cert_path), str(key_path))
+
+
+def resolve_mtls_cert(
+    *,
+    cert_path: Optional[Union[str, Path]] = None,
+    key_path: Optional[Union[str, Path]] = None,
+    client_cert_pem: Optional[str] = None,
+    client_key_pem: Optional[str] = None,
+    system: str = "openhim",
+) -> Optional[Union[str, Tuple[str, str]]]:
+    """Resolve optional mutual TLS (mTLS) client certificate argument for `requests(..., cert=...)`."""
+    if client_cert_pem and client_key_pem:
+        pair = persist_client_cert_pair(system, client_cert_pem, client_key_pem)
+        if pair:
+            return pair
+    cpath = Path(str(cert_path)).expanduser() if cert_path else None
+    kpath = Path(str(key_path)).expanduser() if key_path else None
+    if cpath and cpath.is_file():
+        if kpath and kpath.is_file():
+            return (str(cpath), str(kpath))
+        return str(cpath)
+    return None
+
+
 def resolve_tls_verify(
     *,
     verify_tls: Optional[bool] = None,

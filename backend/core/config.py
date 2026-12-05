@@ -82,7 +82,8 @@ class Settings(BaseSettings):
     MEDIATOR_URL: str = "http://mediator:8000"
     BACKEND_URL: str = "http://backend:8085"
 
-    # Enterprise Security, TLS & OpenHIM Settings
+    # Enterprise Security, TLS, OpenHIM, Standards & Persistence Settings
+    DATABASE_URL: str = ""  # Optional PostgreSQL URL (postgresql://...); defaults to local SQLite when empty
     TLS_VERIFY_DEFAULT: bool = True
     TLS_CA_BUNDLE: str = ""
     OPENHIM_CORE_URL: str = ""
@@ -90,6 +91,16 @@ class Settings(BaseSettings):
     OPENHIM_PASSWORD: str = ""
     OPENHIM_SHARED_SECRET: str = ""
     OPENHIM_STRICT_CHANNEL_AUTH: bool = False
+    OPENHIM_CLIENT_CERT_PATH: str = ""
+    OPENHIM_CLIENT_KEY_PATH: str = ""
+    MFR_BASE_URL: str = ""
+    MFR_API_KEY: str = ""
+    OCL_BASE_URL: str = "https://api.openconceptlab.org"
+    OCL_API_TOKEN: str = ""
+    PHI_ENCRYPT_STAGING: bool = False
+    PHI_RETENTION_HOURS: int = 24
+    PHI_AUTO_PURGE_ON_SUCCESS: bool = False
+    ALERT_ERROR_RATE_THRESHOLD: float = 0.2
     SCHEDULER_ENABLED: bool = True
     SCHEDULER_POLL_SECONDS: int = 30
 

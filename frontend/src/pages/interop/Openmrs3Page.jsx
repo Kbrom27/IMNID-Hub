@@ -107,6 +107,8 @@ const Openmrs3Page = () => {
     extraction_mode: 'auto',
     use_tracker_api: true,
     batch_size: 50,
+    incremental: false,
+    emit_fhir_bundle: false,
   });
 
   // Quick Date Range Presets
@@ -684,6 +686,20 @@ const Openmrs3Page = () => {
                   label="Use DHIS2 2.41 Batched Tracker API (POST /api/tracker)"
                   checked={syncForm.use_tracker_api}
                   onChange={(e) => setSyncForm({ ...syncForm, use_tracker_api: e.target.checked })}
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <Checkbox
+                  label="Incremental Delta Sync (resume from watermark)"
+                  checked={Boolean(syncForm.incremental)}
+                  onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <Checkbox
+                  label="Emit Canonical HL7 FHIR R4 Bundle"
+                  checked={Boolean(syncForm.emit_fhir_bundle)}
+                  onChange={(e) => setSyncForm({ ...syncForm, emit_fhir_bundle: e.target.checked })}
                 />
               </div>
             </div>

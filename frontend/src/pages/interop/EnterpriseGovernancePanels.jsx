@@ -1,0 +1,835 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  BarChart3,
+  Building2,
+  BookOpen,
+  ShieldCheck,
+  Bell,
+  RefreshCw,
+  Trash2,
+  Download,
+  Plus,
+  Send,
+  Database,
+  Lock,
+  ExternalLink,
+} from 'lucide-react';
+import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+  Button,
+  Badge,
+  TextInput,
+  Select,
+} from '../../ui';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../ui/ToastProvider';
+
+const TABS = [
+  { id: 'analytics', label: 'Analytics & Prometheus', icon: BarChart3 },
+  { id: 'facilities', label: 'Facility Registry (DHIS2 / MFR)', icon: Building2 },
+  { id: 'terminology', label: 'Terminology / OCL & ConceptMap', icon: BookOpen },
+  { id: 'phi_watermarks', label: 'Delta Watermarks & PHI Protection', icon: Lock },
+  { id: 'alerts_openhim', label: 'Alerts, OpenHIM mTLS & Access', icon: Bell },
+];
+
+const EnterpriseGovernancePanels = () => {
+  const { authHeader, user, isViewer } = useAuth();
+  const { showToast } = useToast();
+  const isAdmin = user?.role === 'admin';
+
+  const [tab, setTab] = useState('analytics');
+  const [loading, setLoading] = useState(false);
+
+  // Analytics & Metrics
+  const [analytics, setAnalytics] = useState(null);
+  const [openhimCfg, setOpenhimCfg] = useState(null);
+
+  // Facility Registry
+  const [facilities, setFacilities] = useState([]);
+  const [newFac, setNewFac] = useState({ name: '', code: '', dhis2_org_unit_id: '', mfr_code: '' });
+  const [mfrUrl, setMfrUrl] = useState('');
+
+  // Terminology & OCL
+  const [bindings, setBindings] = useState([]);
+  const [newBinding, setNewBinding] = useState({
+    source_system: 'CIEL',
+    source_code: '',
+    source_display: '',
+    dhis2_data_element_uid: '',
+    dhis2_field_name: '',
+  });
+  const [oclForm, setOclForm] = useState({ org: 'CIEL', source: 'CIEL', resource_type: 'sources' });
+
+  // Watermarks & PHI
+  const [watermarks, setWatermarks] = useState([]);
+  const [phiStatus, setPhiStatus] = useState(null);
+
+  // Alerts & Facility-Scoped RBAC
+  const [alerts, setAlerts] = useState([]);
+  const [newAlert, setNewAlert] = useState({ name: '', channel_type: 'webhook', target: '', secret: '' });
+  const [usersList, setUsersList] = useState([]);
+  const [userFacDraft, setUserFacDraft] = useState({});
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const headers = authHeader();
+      const [anRes, facRes, termRes, wmRes, phiRes, alRes, ohRes] = await Promise.all([
+        fetch('/api/v1/interop/analytics', { headers }),
+        fetch('/api/v1/interop/facilities', { headers }),
+        fetch('/api/v1/interop/terminology', { headers }),
+        fetch('/api/v1/interop/watermarks', { headers }),
+        fetch('/api/v1/interop/phi/status', { headers }),
+        fetch('/api/v1/interop/alerts', { headers }),
+        fetch('/api/v1/interop/openhim/config', { headers }),
+      ]);
+      if (anRes.ok) setAnalytics(await anRes.json());
+      if (facRes.ok) setFacilities((await facRes.json()).facilities || []);
+      if (termRes.ok) setBindings((await termRes.json()).bindings || []);
+      if (wmRes.ok) setWatermarks((await wmRes.json()).watermarks || []);
+      if (phiRes.ok) setPhiStatus(await phiRes.json());
+      if (alRes.ok) setAlerts((await alRes.json()).channels || []);
+      if (ohRes.ok) setOpenhimCfg(await ohRes.json());
+
+      if (isAdmin) {
+        const uRes = await fetch('/api/auth/users', { headers });
+        if (uRes.ok) {
+          const uData = await uRes.json();
+          const list = uData.users || [];
+          setUsersList(list);
+          const draft = {};
+          list.forEach((u) => {
+            draft[u.id] = (u.allowed_facilities || ['*']).join(', ');
+          });
+          setUserFacDraft(draft);
+        }
+      }
+    } catch (err) {
+      console.error('Governance load error:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [authHeader, isAdmin]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const callJson = async (url, method = 'POST', body = undefined) => {
+    const res = await fetch(url, {
+      method,
+      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...authHeader() },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+    return data;
+  };
+
+  const handleDownloadLatestBundle = async () => {
+    try {
+      const res = await fetch('/api/v1/interop/fhir/bundle/latest', { headers: authHeader() });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'No FHIR R4 Bundle generated yet (enable "Emit Canonical HL7 FHIR R4 Bundle" on sync).');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'imnid_fhir_r4_bundle.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleExportConceptMap = async () => {
+    try {
+      const data = await callJson('/api/v1/interop/terminology/concept-map', 'GET');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/fhir+json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'imnid_fhir_concept_map.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleImportConceptMapFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await callJson('/api/v1/interop/terminology/concept-map', 'POST', parsed);
+      showToast(`Imported ${res.imported} ConceptMap binding(s).`, 'success');
+      loadData();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const totals = analytics?.totals || {};
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            National eHIE &amp; Enterprise Standards Control Center
+          </CardTitle>
+          <CardDescription>
+            Facility Registry (DHIS2/MFR), HL7 FHIR R4 Bundles &amp; ConceptMap/OCL, Delta Watermarks, PHI Protection, Prometheus Metrics, and Alerting.
+          </CardDescription>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
+          onClick={loadData}
+          disabled={loading}
+        >
+          Refresh
+        </Button>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        {/* Sub-tab Strip */}
+        <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-teal-600 text-white shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 1. ANALYTICS & PROMETHEUS */}
+        {tab === 'analytics' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-slate-500">Live Sync Runs</div>
+                <div className="text-lg font-bold text-slate-800 dark:text-slate-100">{totals.live_sync_runs || 0}</div>
+                <div className="text-[10px] text-slate-400">Dry-runs: {totals.dry_run_validations || 0}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-slate-500">Records Imported</div>
+                <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400">{totals.records_imported_ok || 0}</div>
+                <div className="text-[10px] text-slate-400">Extracted: {totals.patients_extracted || 0}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-slate-500">Mother–Neonate Links</div>
+                <div className="text-lg font-bold text-teal-700 dark:text-teal-400">{totals.mother_neonate_relationships_linked || 0}</div>
+                <div className="text-[10px] text-slate-400">Self-healed conflicts: {totals.conflicts_self_healed || 0}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="text-slate-500">Rejection Rate / Speed</div>
+                <div className="text-lg font-bold text-slate-800 dark:text-slate-100">{totals.rejection_rate_pct || 0}%</div>
+                <div className="text-[10px] text-slate-400">{totals.avg_throughput_records_per_sec || 0} rec/s avg</div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <a
+                href="/metrics"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-teal-600" />
+                Open Prometheus /metrics
+              </a>
+              <Button size="sm" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} onClick={handleDownloadLatestBundle}>
+                Download Latest FHIR R4 Bundle
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Download className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  const blob = new Blob([JSON.stringify(analytics || {}, null, 2)], { type: 'application/json' });
+                  const u = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = u;
+                  a.download = 'imnid_interop_evaluation_report.json';
+                  a.click();
+                  URL.revokeObjectURL(u);
+                }}
+              >
+                Export MOH Evaluation Report (JSON)
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* 2. FACILITY REGISTRY (DHIS2 / MFR) */}
+        {tab === 'facilities' && (
+          <div className="space-y-4">
+            {isAdmin && (
+              <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="flex flex-wrap items-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      try {
+                        const r = await callJson('/api/v1/interop/facilities/sync-dhis2', 'POST', { dhis2_target: 'dhis2_online' });
+                        showToast(`Synced ${r.synced} facilities from DHIS2 Online.`, 'success');
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      }
+                    }}
+                  >
+                    Sync from DHIS2 Online
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      try {
+                        const r = await callJson('/api/v1/interop/facilities/sync-dhis2', 'POST', { dhis2_target: 'dhis2_offline' });
+                        showToast(`Synced ${r.synced} facilities from DHIS2 Offline.`, 'success');
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      }
+                    }}
+                  >
+                    Sync from DHIS2 Offline
+                  </Button>
+                  <div className="flex items-end gap-2 flex-1 min-w-[240px]">
+                    <div className="flex-1">
+                      <TextInput
+                        label="Ethiopia MFR FHIR / REST URL"
+                        value={mfrUrl}
+                        onChange={(e) => setMfrUrl(e.target.value)}
+                        placeholder="https://mfr-api.moh.gov.et/fhir/Location"
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={async () => {
+                        try {
+                          const r = await callJson('/api/v1/interop/facilities/sync-mfr', 'POST', { mfr_url: mfrUrl || undefined });
+                          showToast(`Synced ${r.synced} facilities from MFR.`, 'success');
+                          loadData();
+                        } catch (e) {
+                          showToast(e.message, 'error');
+                        }
+                      }}
+                    >
+                      Sync MFR
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <TextInput label="Facility Name" value={newFac.name} onChange={(e) => setNewFac({ ...newFac, name: e.target.value })} placeholder="Tikur Anbessa Hospital" />
+                  <TextInput label="Code" value={newFac.code} onChange={(e) => setNewFac({ ...newFac, code: e.target.value })} placeholder="TAH" />
+                  <TextInput label="DHIS2 OrgUnit UID" value={newFac.dhis2_org_unit_id} onChange={(e) => setNewFac({ ...newFac, dhis2_org_unit_id: e.target.value })} placeholder="Optional" />
+                  <TextInput label="MFR Code" value={newFac.mfr_code} onChange={(e) => setNewFac({ ...newFac, mfr_code: e.target.value })} placeholder="Optional" />
+                  <div className="flex items-end">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Plus className="w-3.5 h-3.5" />}
+                      onClick={async () => {
+                        try {
+                          await callJson('/api/v1/interop/facilities', 'POST', newFac);
+                          showToast('Facility saved to registry.', 'success');
+                          setNewFac({ name: '', code: '', dhis2_org_unit_id: '', mfr_code: '' });
+                          loadData();
+                        } catch (e) {
+                          showToast(e.message, 'error');
+                        }
+                      }}
+                    >
+                      Add Facility
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[260px]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px] sticky top-0">
+                  <tr>
+                    <th className="p-2.5">Name</th>
+                    <th className="p-2.5">Code</th>
+                    <th className="p-2.5">DHIS2 OrgUnit UID</th>
+                    <th className="p-2.5">MFR Code</th>
+                    <th className="p-2.5">Source</th>
+                    {isAdmin && <th className="p-2.5 text-right">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {facilities.map((f) => (
+                    <tr key={f.code}>
+                      <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">{f.name}</td>
+                      <td className="p-2.5 font-mono">{f.code}</td>
+                      <td className="p-2.5 font-mono text-slate-500">{f.dhis2_org_unit_id || '—'}</td>
+                      <td className="p-2.5 font-mono text-slate-500">{f.mfr_code || '—'}</td>
+                      <td className="p-2.5"><Badge variant="neutral">{f.source || 'builtin'}</Badge></td>
+                      {isAdmin && (
+                        <td className="p-2.5 text-right">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={<Trash2 className="w-3 h-3" />}
+                            onClick={async () => {
+                              try {
+                                await callJson(`/api/v1/interop/facilities/${encodeURIComponent(f.code)}`, 'DELETE');
+                                showToast(`Removed ${f.code}.`, 'success');
+                                loadData();
+                              } catch (e) {
+                                showToast(e.message, 'error');
+                              }
+                            }}
+                          />
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 3. TERMINOLOGY / OCL & FHIR CONCEPTMAP */}
+        {tab === 'terminology' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} onClick={handleExportConceptMap}>
+                Export FHIR R4 ConceptMap
+              </Button>
+              {!isViewer && (
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer">
+                  <Plus className="w-3.5 h-3.5 text-teal-600" />
+                  Import FHIR ConceptMap JSON
+                  <input type="file" accept=".json" className="hidden" onChange={handleImportConceptMapFile} />
+                </label>
+              )}
+            </div>
+
+            {!isViewer && (
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+                <Select
+                  label="Code System"
+                  value={newBinding.source_system}
+                  onChange={(e) => setNewBinding({ ...newBinding, source_system: e.target.value })}
+                  options={[
+                    { value: 'CIEL', label: 'CIEL' },
+                    { value: 'SNOMED-CT', label: 'SNOMED-CT' },
+                    { value: 'LOINC', label: 'LOINC' },
+                    { value: 'ICD-10', label: 'ICD-10' },
+                    { value: 'ICD-11', label: 'ICD-11' },
+                  ]}
+                />
+                <TextInput label="Source Code" value={newBinding.source_code} onChange={(e) => setNewBinding({ ...newBinding, source_code: e.target.value })} placeholder="5085" />
+                <TextInput label="Concept Display" value={newBinding.source_display} onChange={(e) => setNewBinding({ ...newBinding, source_display: e.target.value })} placeholder="Systolic BP" />
+                <TextInput label="DHIS2 Data Element UID" value={newBinding.dhis2_data_element_uid} onChange={(e) => setNewBinding({ ...newBinding, dhis2_data_element_uid: e.target.value })} placeholder="abc123UID99" />
+                <TextInput label="DHIS2 Field Name" value={newBinding.dhis2_field_name} onChange={(e) => setNewBinding({ ...newBinding, dhis2_field_name: e.target.value })} placeholder="Optional" />
+                <div className="flex items-end">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Plus className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      try {
+                        await callJson('/api/v1/interop/terminology', 'POST', newBinding);
+                        showToast('Terminology binding saved.', 'success');
+                        setNewBinding({ source_system: 'CIEL', source_code: '', source_display: '', dhis2_data_element_uid: '', dhis2_field_name: '' });
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      }
+                    }}
+                  >
+                    Add Binding
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {!isViewer && (
+              <div className="flex flex-wrap items-end gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+                <TextInput label="OCL Org" value={oclForm.org} onChange={(e) => setOclForm({ ...oclForm, org: e.target.value })} />
+                <TextInput label="OCL Source / Collection" value={oclForm.source} onChange={(e) => setOclForm({ ...oclForm, source: e.target.value })} />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    try {
+                      const r = await callJson('/api/v1/interop/terminology/sync-ocl', 'POST', oclForm);
+                      showToast(`Imported ${r.imported} OCL mapping(s).`, 'success');
+                      loadData();
+                    } catch (e) {
+                      showToast(e.message, 'error');
+                    }
+                  }}
+                >
+                  Sync from Open Concept Lab (OCL)
+                </Button>
+              </div>
+            )}
+
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[240px]">
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="p-2.5">System</th>
+                    <th className="p-2.5">Code</th>
+                    <th className="p-2.5">Display</th>
+                    <th className="p-2.5">DHIS2 UID</th>
+                    <th className="p-2.5">Field</th>
+                    {!isViewer && <th className="p-2.5 text-right">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {bindings.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-4 text-center text-slate-500 font-sans">
+                        No standard terminology bindings configured yet. Import a FHIR ConceptMap or add CIEL/SNOMED/LOINC bindings above.
+                      </td>
+                    </tr>
+                  ) : (
+                    bindings.map((b) => (
+                      <tr key={b.id}>
+                        <td className="p-2.5"><Badge variant="info">{b.source_system}</Badge></td>
+                        <td className="p-2.5 font-bold">{b.source_code}</td>
+                        <td className="p-2.5 font-sans text-slate-600 dark:text-slate-400">{b.source_display || '—'}</td>
+                        <td className="p-2.5 text-teal-700 dark:text-teal-400">{b.dhis2_data_element_uid}</td>
+                        <td className="p-2.5 font-sans">{b.dhis2_field_name || '—'}</td>
+                        {!isViewer && (
+                          <td className="p-2.5 text-right">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<Trash2 className="w-3 h-3" />}
+                              onClick={async () => {
+                                await callJson(`/api/v1/interop/terminology/${b.id}`, 'DELETE');
+                                loadData();
+                              }}
+                            />
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 4. DELTA WATERMARKS & PHI PROTECTION */}
+        {tab === 'phi_watermarks' && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 text-teal-600" />
+                  Staging PHI Artifact Protection
+                </div>
+                <div className="text-slate-500">
+                  Files on disk: <strong>{phiStatus?.total_files ?? 0}</strong> ({phiStatus?.encrypted_files ?? 0} encrypted, {phiStatus?.plaintext_files ?? 0} plaintext) • Retention TTL: <strong>{phiStatus?.policy?.retention_hours ?? 24}h</strong> • Encrypt-at-rest: <strong>{phiStatus?.policy?.encrypt_staging ? 'ON' : 'OFF'}</strong>
+                </div>
+              </div>
+              {isAdmin && (
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      const r = await callJson('/api/v1/interop/phi/purge', 'POST', { force_all: false });
+                      showToast(`Purged ${r.purged_files} expired staging file(s).`, 'success');
+                      loadData();
+                    }}
+                  >
+                    Purge Expired (&gt;TTL)
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      const r = await callJson('/api/v1/interop/phi/purge', 'POST', { force_all: true });
+                      showToast(`Securely wiped ${r.purged_files} PHI staging file(s).`, 'success');
+                      loadData();
+                    }}
+                  >
+                    Secure Wipe Staging Now
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[240px]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="p-2.5">System</th>
+                    <th className="p-2.5">Facility</th>
+                    <th className="p-2.5">Visit Type</th>
+                    <th className="p-2.5">High-Water Mark (UTC)</th>
+                    <th className="p-2.5">Last Synced Count</th>
+                    {!isViewer && <th className="p-2.5 text-right">Reset</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {watermarks.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-4 text-center text-slate-500">
+                        No incremental watermarks recorded yet. Run a live sync to establish per-facility high-water marks.
+                      </td>
+                    </tr>
+                  ) : (
+                    watermarks.map((w) => (
+                      <tr key={w.watermark_key}>
+                        <td className="p-2.5 uppercase font-mono text-[11px]">{w.system}</td>
+                        <td className="p-2.5 font-medium">{w.facility_name}</td>
+                        <td className="p-2.5">{w.visit_type}</td>
+                        <td className="p-2.5 font-mono text-teal-700 dark:text-teal-400">{w.last_synced_at}</td>
+                        <td className="p-2.5">{w.records_synced}</td>
+                        {!isViewer && (
+                          <td className="p-2.5 text-right">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<Trash2 className="w-3 h-3" />}
+                              onClick={async () => {
+                                await callJson(`/api/v1/interop/watermarks/${encodeURIComponent(w.watermark_key)}`, 'DELETE');
+                                showToast('Watermark reset.', 'success');
+                                loadData();
+                              }}
+                            />
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 5. ALERTS, OPENHIM mTLS & FACILITY-SCOPED ACCESS */}
+        {tab === 'alerts_openhim' && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                  <Database className="w-3.5 h-3.5 text-teal-600" />
+                  OpenHIM Core, mTLS &amp; Persistence Backend
+                </div>
+                <div className="text-slate-500">
+                  DB Engine: <strong className="uppercase">{openhimCfg?.database_backend?.engine || 'sqlite'}</strong> • OpenHIM Core: <strong>{openhimCfg?.openhim_core_configured ? 'Configured' : 'Embedded/Local'}</strong> • mTLS Client Cert: <strong>{openhimCfg?.mtls_configured ? 'Enabled' : 'Not configured'}</strong> • Mediator URN: <code className="font-mono">{openhimCfg?.mediator?.urn || 'urn:mediator:imnid-hub-emr-dhis2-interop'}</code>
+                </div>
+              </div>
+              {!isViewer && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Send className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    try {
+                      const r = await callJson('/api/v1/interop/openhim/heartbeat', 'POST');
+                      showToast(r.ok ? 'OpenHIM heartbeat acknowledged.' : 'OpenHIM Core URL not configured or unreachable.', r.ok ? 'success' : 'info');
+                    } catch (e) {
+                      showToast(e.message, 'error');
+                    }
+                  }}
+                >
+                  Send OpenHIM Heartbeat
+                </Button>
+              )}
+            </div>
+
+            {isAdmin && (
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+                <TextInput label="Alert Channel Name" value={newAlert.name} onChange={(e) => setNewAlert({ ...newAlert, name: e.target.value })} placeholder="MOH Ops Webhook" />
+                <Select
+                  label="Type"
+                  value={newAlert.channel_type}
+                  onChange={(e) => setNewAlert({ ...newAlert, channel_type: e.target.value })}
+                  options={[
+                    { value: 'webhook', label: 'Webhook (HTTP POST)' },
+                    { value: 'telegram', label: 'Telegram Bot' },
+                    { value: 'smtp', label: 'SMTP Email' },
+                  ]}
+                />
+                <TextInput label="Target URL / Chat ID / SMTP" value={newAlert.target} onChange={(e) => setNewAlert({ ...newAlert, target: e.target.value })} placeholder="https://hooks.example.org/imnid" />
+                <TextInput label="Token / Secret (optional)" type="password" value={newAlert.secret} onChange={(e) => setNewAlert({ ...newAlert, secret: e.target.value })} />
+                <div className="flex items-end">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Plus className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      try {
+                        await callJson('/api/v1/interop/alerts', 'POST', newAlert);
+                        showToast('Alert channel added.', 'success');
+                        setNewAlert({ name: '', channel_type: 'webhook', target: '', secret: '' });
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      }
+                    }}
+                  >
+                    Add Alert
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="p-2.5">Channel</th>
+                    <th className="p-2.5">Type</th>
+                    <th className="p-2.5">Target</th>
+                    {isAdmin && <th className="p-2.5 text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {alerts.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="p-3 text-center text-slate-500">
+                        No automated failure alert channels configured yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    alerts.map((a) => (
+                      <tr key={a.id}>
+                        <td className="p-2.5 font-medium">{a.name}</td>
+                        <td className="p-2.5 uppercase font-mono text-[11px]">{a.channel_type}</td>
+                        <td className="p-2.5 font-mono text-slate-500">{a.target}</td>
+                        {isAdmin && (
+                          <td className="p-2.5 text-right space-x-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={async () => {
+                                try {
+                                  const r = await callJson(`/api/v1/interop/alerts/${a.id}/test`, 'POST');
+                                  const ok = r.results?.[0]?.ok;
+                                  showToast(ok ? 'Test alert delivered.' : `Delivery failed: ${r.results?.[0]?.error || 'check target'}`, ok ? 'success' : 'error');
+                                } catch (e) {
+                                  showToast(e.message, 'error');
+                                }
+                              }}
+                            >
+                              Test
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<Trash2 className="w-3 h-3" />}
+                              onClick={async () => {
+                                await callJson(`/api/v1/interop/alerts/${a.id}`, 'DELETE');
+                                loadData();
+                              }}
+                            />
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {isAdmin && usersList.length > 0 && (
+              <div className="space-y-2 pt-2">
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                  Facility-Scoped RBAC Access Control
+                </h4>
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                      <tr>
+                        <th className="p-2.5">User</th>
+                        <th className="p-2.5">Role</th>
+                        <th className="p-2.5">Allowed Facilities (comma-separated codes/names, or *)</th>
+                        <th className="p-2.5 text-right">Save</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {usersList.map((u) => (
+                        <tr key={u.id}>
+                          <td className="p-2.5 font-semibold">{u.username}</td>
+                          <td className="p-2.5"><Badge variant={u.role === 'admin' ? 'primary' : 'neutral'}>{u.role}</Badge></td>
+                          <td className="p-2.5">
+                            <input
+                              type="text"
+                              value={userFacDraft[u.id] ?? '*'}
+                              onChange={(e) => setUserFacDraft((prev) => ({ ...prev, [u.id]: e.target.value }))}
+                              className="w-full px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                            />
+                          </td>
+                          <td className="p-2.5 text-right">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={async () => {
+                                const list = String(userFacDraft[u.id] || '*')
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean);
+                                await callJson(`/api/auth/users/${u.id}/facilities`, 'PUT', { allowed_facilities: list.length ? list : ['*'] });
+                                showToast(`Updated facility scope for ${u.username}.`, 'success');
+                              }}
+                            >
+                              Save Scope
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+};
+
+export default EnterpriseGovernancePanels;

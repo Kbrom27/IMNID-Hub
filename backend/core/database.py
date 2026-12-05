@@ -20,7 +20,119 @@ def clean_base_url(url: str, system: Optional[str] = None) -> str:
         url = f"http://{url}"
     return url
 
-def get_db_connection() -> sqlite3.Connection:
+class _HybridRow(dict):
+    """Row wrapper supporting both dict-key and positional index access (matches sqlite3.Row)."""
+
+    def __init__(self, columns: List[str], values: Any):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def translate_sqlite_sql_to_postgres(sql: str) -> str:
+    """Translate SQLite DDL/DML dialect conventions into PostgreSQL syntax."""
+    translated = sql
+    translated = re.sub(
+        r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b",
+        "SERIAL PRIMARY KEY",
+        translated,
+        flags=re.IGNORECASE,
+    )
+    translated = translated.replace("?", "%s")
+    return translated
+
+
+class _PostgresCursorAdapter:
+    def __init__(self, raw_cursor):
+        self._cur = raw_cursor
+
+    def execute(self, sql: str, params: Any = ()):
+        pg_sql = translate_sqlite_sql_to_postgres(sql)
+        if params:
+            self._cur.execute(pg_sql, params)
+        else:
+            self._cur.execute(pg_sql)
+        return self
+
+    def executemany(self, sql: str, seq_of_params: Any):
+        pg_sql = translate_sqlite_sql_to_postgres(sql)
+        self._cur.executemany(pg_sql, seq_of_params)
+        return self
+
+    def _wrap(self, row):
+        if row is None:
+            return None
+        cols = [d[0] for d in (self._cur.description or [])]
+        return _HybridRow(cols, row)
+
+    def fetchone(self):
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        cols = [d[0] for d in (self._cur.description or [])]
+        return [_HybridRow(cols, r) for r in rows]
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+    def close(self):
+        self._cur.close()
+
+
+class _PostgresConnectionAdapter:
+    """Lightweight sqlite3-compatible facade over psycopg/psycopg2 for optional PostgreSQL deployments."""
+
+    def __init__(self, raw_conn):
+        self._conn = raw_conn
+
+    def cursor(self) -> _PostgresCursorAdapter:
+        return _PostgresCursorAdapter(self._conn.cursor())
+
+    def execute(self, sql: str, params: Any = ()):
+        if sql.strip().upper().startswith("PRAGMA "):
+            return self.cursor()
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+
+def get_database_backend_info() -> Dict[str, Any]:
+    url = (settings.DATABASE_URL or "").strip()
+    if url.lower().startswith(("postgresql://", "postgres://")):
+        safe_host = url.split("@")[-1] if "@" in url else url
+        return {"engine": "postgresql", "target": safe_host}
+    return {"engine": "sqlite", "target": str(settings.db_path)}
+
+
+def get_db_connection():
+    db_url = (settings.DATABASE_URL or "").strip()
+    if db_url.lower().startswith(("postgresql://", "postgres://")):
+        try:
+            import psycopg  # type: ignore
+            return _PostgresConnectionAdapter(psycopg.connect(db_url))
+        except ImportError:
+            try:
+                import psycopg2  # type: ignore
+                return _PostgresConnectionAdapter(psycopg2.connect(db_url))
+            except ImportError as exc:
+                raise RuntimeError(
+                    "DATABASE_URL specifies PostgreSQL, but neither 'psycopg' nor 'psycopg2' is installed."
+                ) from exc
     conn = sqlite3.connect(str(settings.db_path), timeout=20)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
@@ -42,10 +154,14 @@ def init_db():
     """
     )
 
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0")
-    except Exception:
-        pass
+    for _user_col in (
+        "ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN allowed_facilities TEXT DEFAULT '[\"*\"]'",
+    ):
+        try:
+            cursor.execute(_user_col)
+        except Exception:
+            pass
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS server_connections (
@@ -146,6 +262,94 @@ def init_db():
     );
     """
     )
+
+    for _sched_col in (
+        "ALTER TABLE interop_schedules ADD COLUMN incremental INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE interop_schedules ADD COLUMN emit_fhir_bundle INTEGER NOT NULL DEFAULT 0",
+    ):
+        try:
+            cursor.execute(_sched_col)
+        except Exception:
+            pass
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS interop_facilities (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        dhis2_org_unit_id TEXT DEFAULT '',
+        mfr_code TEXT DEFAULT '',
+        source TEXT DEFAULT 'builtin',
+        active INTEGER DEFAULT 1,
+        updated_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS interop_watermarks (
+        watermark_key TEXT PRIMARY KEY,
+        system TEXT NOT NULL,
+        facility_name TEXT NOT NULL,
+        facility_code TEXT DEFAULT '',
+        visit_type TEXT NOT NULL,
+        last_synced_at TEXT NOT NULL,
+        last_job_id TEXT DEFAULT '',
+        records_synced INTEGER DEFAULT 0,
+        updated_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS interop_terminology_bindings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_system TEXT NOT NULL,
+        source_code TEXT NOT NULL,
+        source_display TEXT DEFAULT '',
+        dhis2_data_element_uid TEXT NOT NULL,
+        dhis2_stage TEXT DEFAULT '',
+        dhis2_field_name TEXT DEFAULT '',
+        value_map_json TEXT DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        UNIQUE(source_system, source_code, dhis2_data_element_uid)
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS interop_sync_metrics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT,
+        system TEXT NOT NULL,
+        facility_name TEXT NOT NULL,
+        visit_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        dry_run INTEGER DEFAULT 0,
+        patients_extracted INTEGER DEFAULT 0,
+        transformed_rows INTEGER DEFAULT 0,
+        imported_ok INTEGER DEFAULT 0,
+        row_errors INTEGER DEFAULT 0,
+        conflicts_healed INTEGER DEFAULT 0,
+        relationships_linked INTEGER DEFAULT 0,
+        duration_seconds REAL DEFAULT 0.0,
+        throughput_rps REAL DEFAULT 0.0,
+        completeness_pct REAL DEFAULT 0.0,
+        created_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS interop_alert_channels (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        channel_type TEXT NOT NULL,
+        target TEXT NOT NULL,
+        secret_encrypted TEXT DEFAULT '',
+        on_failure INTEGER DEFAULT 1,
+        on_high_error_rate INTEGER DEFAULT 1,
+        error_rate_threshold REAL DEFAULT 0.2,
+        enabled INTEGER DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    """)
 
     conn.commit()
 
@@ -438,4 +642,123 @@ def list_openhim_audit_logs(limit: int = 100) -> List[Dict[str, Any]]:
             d["metadata"] = {}
         out.append(d)
     return out
+
+
+def parse_allowed_facilities(raw_val: Any) -> List[str]:
+    if isinstance(raw_val, list):
+        cleaned = [str(x).strip() for x in raw_val if str(x).strip()]
+        return cleaned or ["*"]
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, list):
+                cleaned = [str(x).strip() for x in parsed if str(x).strip()]
+                return cleaned or ["*"]
+        except Exception:
+            parts = [p.strip() for p in raw_val.split(",") if p.strip()]
+            if parts:
+                return parts
+    return ["*"]
+
+
+def list_users_summary() -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    rows = conn.execute(
+        "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users ORDER BY id ASC"
+    ).fetchall()
+    conn.close()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["must_change_password"] = bool(d.get("must_change_password"))
+        d["allowed_facilities"] = parse_allowed_facilities(d.get("allowed_facilities"))
+        out.append(d)
+    return out
+
+
+def update_user_allowed_facilities(user_id: int, allowed_facilities: List[str]) -> bool:
+    cleaned = [str(x).strip() for x in (allowed_facilities or []) if str(x).strip()] or ["*"]
+    conn = get_db_connection()
+    cur = conn.execute(
+        "UPDATE users SET allowed_facilities = ? WHERE id = ?",
+        (json.dumps(cleaned), int(user_id)),
+    )
+    conn.commit()
+    changed = cur.rowcount > 0
+    conn.close()
+    return changed
+
+
+def make_watermark_key(system: str, facility_key: str, visit_type: str) -> str:
+    return f"{system.strip().lower()}:{facility_key.strip().lower()}:{visit_type.strip().lower()}"
+
+
+def get_watermark(system: str, facility_key: str, visit_type: str) -> Optional[Dict[str, Any]]:
+    wkey = make_watermark_key(system, facility_key, visit_type)
+    conn = get_db_connection()
+    row = conn.execute("SELECT * FROM interop_watermarks WHERE watermark_key = ?", (wkey,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def upsert_watermark(
+    *,
+    system: str,
+    facility_name: str,
+    facility_code: str,
+    visit_type: str,
+    last_synced_at: str,
+    last_job_id: str = "",
+    records_synced: int = 0,
+) -> Dict[str, Any]:
+    wkey = make_watermark_key(system, facility_code or facility_name, visit_type)
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_db_connection()
+    conn.execute(
+        """
+        INSERT INTO interop_watermarks (
+            watermark_key, system, facility_name, facility_code, visit_type,
+            last_synced_at, last_job_id, records_synced, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(watermark_key) DO UPDATE SET
+            facility_name = excluded.facility_name,
+            facility_code = excluded.facility_code,
+            last_synced_at = excluded.last_synced_at,
+            last_job_id = excluded.last_job_id,
+            records_synced = excluded.records_synced,
+            updated_at = excluded.updated_at
+        """,
+        (
+            wkey,
+            system.strip().lower(),
+            facility_name,
+            facility_code or "",
+            visit_type,
+            last_synced_at,
+            last_job_id or "",
+            int(records_synced or 0),
+            now,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM interop_watermarks WHERE watermark_key = ?", (wkey,)).fetchone()
+    conn.close()
+    return dict(row) if row else {"watermark_key": wkey, "last_synced_at": last_synced_at}
+
+
+def list_watermarks() -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    rows = conn.execute("SELECT * FROM interop_watermarks ORDER BY updated_at DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def delete_watermark(watermark_key: str) -> bool:
+    conn = get_db_connection()
+    cur = conn.execute("DELETE FROM interop_watermarks WHERE watermark_key = ?", (watermark_key,))
+    conn.commit()
+    ok = cur.rowcount > 0
+    conn.close()
+    return ok
 

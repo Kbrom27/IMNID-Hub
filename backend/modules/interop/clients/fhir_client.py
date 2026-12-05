@@ -274,6 +274,7 @@ class FhirR4Client:
         patient_uuid: str,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
+        updated_since: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         params: Dict[str, Any] = {"subject": patient_uuid}
         date_filters: List[str] = []
@@ -283,6 +284,8 @@ class FhirR4Client:
             date_filters.append(f"le{end_date[:10]}")
         if date_filters:
             params["date"] = date_filters
+        if updated_since:
+            params["_lastUpdated"] = f"ge{str(updated_since).strip()}"
 
         raw_encounters = self.search_bundle("Encounter", params=params)
         converted: List[Dict[str, Any]] = []
@@ -380,6 +383,16 @@ class FhirR4Client:
 
         roots = [node for oid, node in by_id.items() if oid not in child_ids]
         return roots
+
+    def search_encounters_since(
+        self,
+        updated_since: str,
+        *,
+        limit_pages: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Incremental delta query using FHIR R4 `_lastUpdated=ge<iso>` to capture late clinical edits."""
+        params: Dict[str, Any] = {"_lastUpdated": f"ge{str(updated_since).strip()}"}
+        return self.search_bundle("Encounter", params=params, max_pages=limit_pages)
 
     def get_patient_relationships(self, patient_uuid: str) -> List[Dict[str, Any]]:
         """

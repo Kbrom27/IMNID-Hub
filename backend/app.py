@@ -2,7 +2,7 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse
 
 from backend.core.config import settings
 from backend.core.database import init_db
@@ -60,12 +60,23 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.get("/api/health", tags=["System"])
 def health_check():
+    from backend.core.database import get_database_backend_info
     return {
         "status": "healthy",
         "service": "IMNID Hub Backend",
-        "version": "1.0.0",
-        "app_env": settings.APP_ENV
+        "version": "1.2.0",
+        "app_env": settings.APP_ENV,
+        "database": get_database_backend_info(),
     }
+
+
+@app.get("/metrics", tags=["Observability"], response_class=PlainTextResponse)
+def prometheus_metrics():
+    from backend.modules.interop.observability import render_prometheus_metrics
+    return PlainTextResponse(
+        content=render_prometheus_metrics(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 from backend.modules.smartcare import router as smartcare_router
 from backend.modules.data_management import router as data_management_router
@@ -117,7 +128,7 @@ def setup_frontend_serving(application: FastAPI):
 
         @application.get("/{full_path:path}", include_in_schema=False)
         async def serve_frontend(request: Request, full_path: str):
-            if full_path.startswith("api/") or full_path in ("api", "docs", "redoc", "openapi.json"):
+            if full_path.startswith("api/") or full_path in ("api", "docs", "redoc", "openapi.json", "metrics"):
                 return JSONResponse(status_code=404, content={"detail": "Not found"})
             file_path = dist_dir / full_path
             if file_path.is_file():

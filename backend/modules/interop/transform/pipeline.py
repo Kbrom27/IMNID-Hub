@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import csv
+import re
 from collections import OrderedDict
 from itertools import chain
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from backend.modules.interop.core.context import PipelineContext
@@ -293,8 +294,29 @@ def transform_rows(
             for column in CONTEXT_COLUMNS:
                 if column in input_headers:
                     transformed_row[column] = blank_to_empty(row.get(column, ""))
+            if "Mother Record ID" in input_headers:
+                transformed_row["Mother Record ID"] = blank_to_empty(row.get("Mother Record ID", ""))
             for target_header in ordered_target_headers:
                 transformed_row[target_header] = ""
+
+            # Optional standard terminology binding lookup (CIEL / LOINC / SNOMED-CT / ICD-10 / ICD-11)
+            try:
+                from backend.modules.interop.terminology import build_terminology_lookup, normalize_code_system
+                _term_lookup = build_terminology_lookup()
+            except Exception:
+                _term_lookup = {}
+            _code_tag_re = re.compile(r"\[(CIEL|LOINC|SNOMED-CT|SNOMED|ICD-10|ICD-11):([^\]]+)\]", re.IGNORECASE)
+            _term_by_de: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+            if _term_lookup:
+                for col_h, col_v in row.items():
+                    val_s = str(col_v or "").strip()
+                    if not val_s:
+                        continue
+                    m_code = _code_tag_re.search(str(col_h or ""))
+                    if m_code:
+                        b = _term_lookup.get((normalize_code_system(m_code.group(1)), m_code.group(2).strip()))
+                        if b and b.get("dhis2_data_element_uid"):
+                            _term_by_de[b["dhis2_data_element_uid"]] = (val_s, b)
 
             for target_header in ordered_target_headers:
                 source_fields = order_mapping_fields_from_index(
@@ -313,6 +335,16 @@ def transform_rows(
                         raw_value = candidate_value
                         selected_field = field
                         break
+
+                if not raw_value and _term_by_de:
+                    # Fallback: match DHIS2 UID or target field name via standard terminology binding
+                    for de_uid, (bound_val, binding_obj) in _term_by_de.items():
+                        th_low = target_header.lower()
+                        fname_low = str(binding_obj.get("dhis2_field_name") or "").lower()
+                        if de_uid.lower() in th_low or (fname_low and fname_low in th_low):
+                            vmap = binding_obj.get("value_map") or {}
+                            raw_value = str(vmap.get(bound_val, bound_val))
+                            break
 
                 if not raw_value:
                     continue
@@ -340,12 +372,13 @@ def transform_rows(
                 )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    extra_context = [column for column in CONTEXT_COLUMNS if any(column in row for row in rows_to_write)]
+    if any("Mother Record ID" in row for row in rows_to_write):
+        extra_context.append("Mother Record ID")
     with output_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
             handle,
-            fieldnames=SPECIAL_COLUMNS
-            + [column for column in CONTEXT_COLUMNS if any(column in row for row in rows_to_write)]
-            + ordered_target_headers,
+            fieldnames=SPECIAL_COLUMNS + extra_context + ordered_target_headers,
             quoting=csv.QUOTE_ALL,
         )
         writer.writeheader()

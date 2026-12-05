@@ -31,12 +31,21 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
 import { useInteropJob } from './useInteropJob';
+import EnterpriseGovernancePanels from './EnterpriseGovernancePanels';
 
 /**
  * Interoperability Mediator & Checkpoint Page
  * Live health status, checkpoint inspection, failed record analytics, and resumption.
  */
-const MEDIATOR_MODULES = ['interop_bahmni', 'interop_o3', 'interop_resume', 'interop_mediator', 'interop'];
+const MEDIATOR_MODULES = [
+  'interop_bahmni',
+  'interop_bahmni_scheduled',
+  'interop_o3',
+  'interop_o3_scheduled',
+  'interop_resume',
+  'interop_mediator',
+  'interop',
+];
 
 const MediatorPage = () => {
   const { authHeader, isViewer } = useAuth();
@@ -680,6 +689,9 @@ const MediatorPage = () => {
           </div>
         </CardContent>
       </Card>
+
+      {/* National eHIE & Enterprise Standards Control Center */}
+      <EnterpriseGovernancePanels />
 
       {/* OpenHIM Channel Transaction Audit Trail */}
       <Card>

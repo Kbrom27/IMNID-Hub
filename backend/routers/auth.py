@@ -1,9 +1,14 @@
 import hmac
 from fastapi import APIRouter, HTTPException, Depends, Header, Query
 from pydantic import BaseModel
-from typing import Callable, Optional, Dict, Any
+from typing import Callable, List, Optional, Dict, Any
 from backend.core.config import settings
-from backend.core.database import get_db_connection
+from backend.core.database import (
+    get_db_connection,
+    list_users_summary,
+    parse_allowed_facilities,
+    update_user_allowed_facilities,
+)
 from backend.core.security import verify_password, create_access_token, decode_access_token
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -22,12 +27,18 @@ class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
 
+
+class UpdateUserFacilitiesRequest(BaseModel):
+    allowed_facilities: List[str]
+
+
 def get_current_user(
     authorization: Optional[str] = Header(None),
     token: Optional[str] = Query(None),
     x_openhim_clientid: Optional[str] = Header(None, alias="X-OpenHIM-ClientID"),
     x_openhim_secret: Optional[str] = Header(None, alias="X-OpenHIM-Secret"),
     x_openhim_role: Optional[str] = Header(None, alias="X-OpenHIM-Role"),
+    x_openhim_facilities: Optional[str] = Header(None, alias="X-OpenHIM-Facilities"),
 ) -> Dict[str, Any]:
     raw_token = None
     if authorization and authorization.startswith("Bearer "):
@@ -54,6 +65,7 @@ def get_current_user(
                 "role": assigned_role,
                 "auth_source": "openhim_channel",
                 "client_id": x_openhim_clientid.strip(),
+                "allowed_facilities": parse_allowed_facilities(x_openhim_facilities),
             }
         raise HTTPException(status_code=401, detail="Invalid OpenHIM channel credentials")
 
@@ -79,6 +91,41 @@ def require_roles(*allowed_roles: str) -> Callable[..., Dict[str, Any]]:
 require_operator = require_roles("admin", "operator")
 require_admin = require_roles("admin")
 
+
+def user_can_access_facility(
+    user: Dict[str, Any],
+    facility_name: Optional[str] = None,
+    facility_code: Optional[str] = None,
+) -> bool:
+    """Enforce multi-facility tenant scoping (admins and wildcard '*' users access all facilities)."""
+    role = str(user.get("role") or "viewer").strip().lower()
+    if role == "admin":
+        return True
+    allowed = parse_allowed_facilities(user.get("allowed_facilities"))
+    if "*" in allowed:
+        return True
+    allowed_lower = {a.strip().lower() for a in allowed if a.strip()}
+    if facility_name and facility_name.strip().lower() in allowed_lower:
+        return True
+    if facility_code and facility_code.strip().lower() in allowed_lower:
+        return True
+    return False
+
+
+def assert_facility_access(
+    user: Dict[str, Any],
+    facility_name: Optional[str] = None,
+    facility_code: Optional[str] = None,
+) -> None:
+    if not (facility_name or facility_code):
+        return
+    if not user_can_access_facility(user, facility_name=facility_name, facility_code=facility_code):
+        label = facility_name or facility_code or "requested facility"
+        raise HTTPException(
+            status_code=403,
+            detail=f"Facility access denied: account '{user.get('username')}' is not authorized for '{label}'.",
+        )
+
 @router.post("/login", response_model=LoginResponse)
 def login(req: LoginRequest):
     conn = get_db_connection()
@@ -89,12 +136,16 @@ def login(req: LoginRequest):
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     must_change = bool(row["must_change_password"]) if "must_change_password" in row.keys() else False
+    allowed_facs = parse_allowed_facilities(
+        row["allowed_facilities"] if "allowed_facilities" in row.keys() else '["*"]'
+    )
 
     user_data = {
         "id": row["id"],
         "username": row["username"],
         "role": row["role"],
-        "must_change_password": must_change
+        "must_change_password": must_change,
+        "allowed_facilities": allowed_facs,
     }
     token = create_access_token(user_data)
     return LoginResponse(access_token=token, must_change_password=must_change, user=user_data)
@@ -129,7 +180,8 @@ def refresh_token(current_user: Dict[str, Any] = Depends(get_current_user)):
         "id": current_user.get("id"),
         "username": current_user.get("username"),
         "role": current_user.get("role", "viewer"),
-        "must_change_password": bool(current_user.get("must_change_password", False))
+        "must_change_password": bool(current_user.get("must_change_password", False)),
+        "allowed_facilities": parse_allowed_facilities(current_user.get("allowed_facilities")),
     }
     new_token = create_access_token(user_data)
     return LoginResponse(
@@ -141,3 +193,20 @@ def refresh_token(current_user: Dict[str, Any] = Depends(get_current_user)):
 @router.post("/logout")
 def logout():
     return {"ok": True, "message": "Logged out successfully"}
+
+
+@router.get("/users")
+def get_users(current_user: Dict[str, Any] = Depends(require_admin)):
+    return {"users": list_users_summary()}
+
+
+@router.put("/users/{user_id}/facilities")
+def set_user_facilities(
+    user_id: int,
+    req: UpdateUserFacilitiesRequest,
+    current_user: Dict[str, Any] = Depends(require_admin),
+):
+    updated = update_user_allowed_facilities(user_id, req.allowed_facilities)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+    return {"ok": True, "user_id": user_id, "allowed_facilities": req.allowed_facilities}

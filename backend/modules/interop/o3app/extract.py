@@ -817,6 +817,13 @@ def build_o3_patient_row(
                 relationships = api.get_patient_relationships(patient_uuid) or []
             mother_uuid = find_mother_uuid_from_relationships(relationships, patient_uuid)
             if mother_uuid:
+                try:
+                    mom_person, mom_ids = api.get_patient_profile(mother_uuid)
+                    mom_mrn = pick_preferred_identifier(mom_ids) or ""
+                    if mom_mrn:
+                        obs_values["Mother Record ID"] = build_record_id(org_unit_code, mom_mrn)
+                except Exception:
+                    pass
                 maternal_entries = extract_maternal_data_for_newborn(
                     api, registry, mother_uuid, visit_date
                 )

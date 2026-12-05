@@ -15,9 +15,19 @@ if interop_dir not in sys.path:
     sys.path.insert(0, interop_dir)
 
 from backend.core.config import settings
-from backend.core.database import get_checkpoint, get_server_connection, list_checkpoints, save_checkpoint
+from backend.core.database import (
+    get_checkpoint,
+    get_server_connection,
+    get_watermark,
+    list_checkpoints,
+    save_checkpoint,
+    upsert_watermark,
+)
 from backend.core.jobs.engine import JobContext, job_engine
 from backend.core.tls import resolve_tls_verify
+from backend.modules.interop.fhir_bundle import build_fhir_r4_bundle, write_fhir_r4_bundle
+from backend.modules.interop.observability import record_sync_metric
+from backend.modules.interop.phi_protection import apply_post_sync_phi_policy
 
 try:
     from clients.openmrs_client import ApiClient, normalize_base_url
@@ -255,7 +265,15 @@ def get_emr_credentials(system: str = "bahmni") -> Dict[str, Any]:
     }
 
 
-INTEROP_JOB_MODULES = ("interop_bahmni", "interop_o3", "interop_resume", "interop_mediator", "interop")
+INTEROP_JOB_MODULES = (
+    "interop_bahmni",
+    "interop_bahmni_scheduled",
+    "interop_o3",
+    "interop_o3_scheduled",
+    "interop_resume",
+    "interop_mediator",
+    "interop",
+)
 
 
 def _list_interop_jobs(limit: int = 10) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -653,6 +671,113 @@ def run_bahmni_import_worker(
     return {"import_stats": import_stats}
 
 
+def _resolve_incremental_start_date(
+    *,
+    system: str,
+    facility_name: str,
+    facility_code: str,
+    visit_type_name: str,
+    start_date: str,
+    incremental: bool,
+    ctx: JobContext,
+) -> Tuple[str, Optional[str]]:
+    if not incremental:
+        return start_date, None
+    wm = get_watermark(system, facility_code or facility_name, visit_type_name)
+    if not wm or not wm.get("last_synced_at"):
+        ctx.log(f"Incremental delta mode enabled: no prior watermark for {facility_code or facility_name}/{visit_type_name}; using {start_date}.")
+        return start_date, None
+    last_iso = str(wm["last_synced_at"])
+    try:
+        wm_dt = datetime.datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
+        # 1-day safety overlap prevents timezone-edge misses while idempotent upsert prevents duplicates
+        effective_start = (wm_dt.date() - datetime.timedelta(days=1)).isoformat()
+    except Exception:
+        effective_start = last_iso[:10] or start_date
+    ctx.log(f"Incremental delta mode: resuming from watermark {last_iso} (effective start={effective_start}).")
+    return effective_start, last_iso
+
+
+def _post_process_sync_run(
+    *,
+    ctx: JobContext,
+    system_key: str,
+    system_label: str,
+    facility_name: str,
+    facility_code: str,
+    visit_type_name: str,
+    dry_run: bool,
+    incremental: bool,
+    emit_fhir_bundle: bool,
+    work_dir: Path,
+    res: Dict[str, Any],
+    run_started_mono: float,
+) -> None:
+    export_csv = Path(res["export_csv"]) if res.get("export_csv") else None
+    transformed_csv = Path(res["transformed_csv"]) if res.get("transformed_csv") else None
+
+    if emit_fhir_bundle and export_csv and export_csv.is_file():
+        try:
+            with export_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                export_rows = list(csv.DictReader(fh))
+            bundle = build_fhir_r4_bundle(
+                export_rows,
+                facility_name=facility_name,
+                facility_code=facility_code,
+                program_name=visit_type_name,
+            )
+            bundle_path = write_fhir_r4_bundle(bundle, work_dir / "fhir_r4_bundle.json")
+            ctx.artifacts["fhir_bundle"] = bundle_path.name
+            res["fhir_bundle_path"] = str(bundle_path)
+            res["fhir_bundle_resources"] = bundle.get("total", 0)
+            ctx.log(f"Emitted canonical HL7 FHIR R4 Bundle ({bundle.get('total', 0)} resources) -> {bundle_path.name}")
+        except Exception as exc:
+            ctx.log(f"Warning: could not emit canonical FHIR R4 Bundle: {exc}", level="WARNING")
+
+    import_stats = res.get("dhis2_import_stats", {}) or {}
+    proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
+    errs = int(import_stats.get("row_errors", 0))
+    succ = max(0, proc - errs)
+    rels = int(import_stats.get("relationships_linked", 0))
+    duration_sec = round(time.monotonic() - run_started_mono, 3)
+
+    if not dry_run and not ctx.is_canceled():
+        try:
+            upsert_watermark(
+                system=system_key,
+                facility_name=facility_name,
+                facility_code=facility_code,
+                visit_type=visit_type_name,
+                last_synced_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                last_job_id=ctx.job_id,
+                records_synced=succ,
+            )
+        except Exception as exc:
+            logger.warning("Failed to advance watermark: %s", exc)
+
+    record_sync_metric(
+        job_id=ctx.job_id,
+        system=system_label,
+        facility_name=facility_name,
+        visit_type=visit_type_name,
+        status="cancelled" if ctx.is_canceled() else (res.get("status") or ("completed" if errs == 0 else "completed_with_errors")),
+        dry_run=dry_run,
+        patients_extracted=int(res.get("patients_extracted", 0) or 0),
+        transformed_rows=int(res.get("transformed_rows", 0) or 0),
+        imported_ok=succ,
+        row_errors=errs,
+        conflicts_healed=int(import_stats.get("unsynced_values", 0) or 0),
+        relationships_linked=rels,
+        duration_seconds=duration_sec,
+    )
+
+    apply_post_sync_phi_policy(
+        [export_csv, transformed_csv],
+        succeeded_cleanly=(errs == 0 and not ctx.is_canceled()),
+        keep_for_resume=(errs > 0 or ctx.is_canceled()),
+    )
+
+
 def run_bahmni_pipeline_worker(
     ctx: JobContext,
     emr_base_url: str,
@@ -679,9 +804,21 @@ def run_bahmni_pipeline_worker(
     atomic_mode: str = "OBJECT",
     emr_tls_verify=None,
     dhis2_tls_verify=None,
+    incremental: bool = False,
+    emit_fhir_bundle: bool = False,
 ) -> Dict[str, Any]:
+    run_started_mono = time.monotonic()
     use_sys = str(mapping_mode or "").strip().lower() == "system"
-    ctx.log(f"Starting Bahmni direct sync for visit type '{visit_type_name}' ({start_date} to {end_date})")
+    effective_start_date, _wm_iso = _resolve_incremental_start_date(
+        system="bahmni",
+        facility_name=facility_name,
+        facility_code=facility_code,
+        visit_type_name=visit_type_name,
+        start_date=start_date,
+        incremental=incremental,
+        ctx=ctx,
+    )
+    ctx.log(f"Starting Bahmni direct sync for visit type '{visit_type_name}' ({effective_start_date} to {end_date})")
     ctx.update_progress(2, 100, "Initializing Bahmni sync pipeline...")
 
     work_dir = resolve_safe_output_dir(output_dir, settings.exports_dir / f"job_{ctx.job_id}", ctx=ctx)
@@ -705,7 +842,7 @@ def run_bahmni_pipeline_worker(
         "facility_name": facility_name,
         "facility_code": facility_code,
         "visit_type": visit_type_name,
-        "start_date": start_date,
+        "start_date": effective_start_date,
         "end_date": end_date,
         "patients_extracted": 0,
         "transformed_rows": 0,
@@ -735,7 +872,7 @@ def run_bahmni_pipeline_worker(
             facility_name=facility_name,
             facility_code=facility_code,
             visit_type_name=visit_type_name,
-            start_date=start_date,
+            start_date=effective_start_date,
             end_date=end_date,
             dhis2_url=dhis2_url,
             dhis2_username=dhis2_username,
@@ -764,6 +901,15 @@ def run_bahmni_pipeline_worker(
         chk["message"] = "Sync cancelled by operator" if ctx.is_canceled() else f"Sync interrupted: {exc}"
         chk["updated_at"] = datetime.datetime.now().isoformat()
         save_sync_checkpoint(chk)
+        record_sync_metric(
+            job_id=ctx.job_id,
+            system="Bahmni (OpenMRS 2.x)",
+            facility_name=facility_name,
+            visit_type=visit_type_name,
+            status="cancelled" if ctx.is_canceled() else "failed",
+            dry_run=dry_run,
+            duration_seconds=round(time.monotonic() - run_started_mono, 3),
+        )
         raise
 
     if ctx.is_canceled():
@@ -773,12 +919,26 @@ def run_bahmni_pipeline_worker(
         chk["updated_at"] = datetime.datetime.now().isoformat()
         save_sync_checkpoint(chk)
 
-
     if res.get("export_csv"):
         ctx.artifacts["export_file"] = Path(res["export_csv"]).name
     if res.get("transformed_csv"):
         ctx.artifacts["output_file"] = Path(res["transformed_csv"]).name
         ctx.set_result_file(Path(res["transformed_csv"]).name)
+
+    _post_process_sync_run(
+        ctx=ctx,
+        system_key="bahmni",
+        system_label="Bahmni (OpenMRS 2.x)",
+        facility_name=facility_name,
+        facility_code=facility_code,
+        visit_type_name=visit_type_name,
+        dry_run=dry_run,
+        incremental=incremental,
+        emit_fhir_bundle=emit_fhir_bundle,
+        work_dir=work_dir,
+        res=res,
+        run_started_mono=run_started_mono,
+    )
 
     import_stats = res.get("dhis2_import_stats", {}) or {}
     proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
@@ -989,8 +1149,20 @@ def run_o3_pipeline_worker(
     atomic_mode: str = "OBJECT",
     emr_tls_verify=None,
     dhis2_tls_verify=None,
+    incremental: bool = False,
+    emit_fhir_bundle: bool = False,
 ) -> Dict[str, Any]:
-    ctx.log(f"Starting OpenMRS 3 direct sync for visit type '{visit_type_name}' ({start_date} to {end_date})")
+    run_started_mono = time.monotonic()
+    effective_start_date, _wm_iso = _resolve_incremental_start_date(
+        system="o3",
+        facility_name=facility_name,
+        facility_code=facility_code,
+        visit_type_name=visit_type_name,
+        start_date=start_date,
+        incremental=incremental,
+        ctx=ctx,
+    )
+    ctx.log(f"Starting OpenMRS 3 direct sync for visit type '{visit_type_name}' ({effective_start_date} to {end_date})")
     ctx.update_progress(2, 100, "Initializing OpenMRS 3 sync pipeline...")
 
     work_dir = resolve_safe_output_dir(output_dir, settings.exports_dir / f"job_{ctx.job_id}", ctx=ctx)
@@ -1008,7 +1180,7 @@ def run_o3_pipeline_worker(
         "facility_name": facility_name,
         "facility_code": facility_code,
         "visit_type": visit_type_name,
-        "start_date": start_date,
+        "start_date": effective_start_date,
         "end_date": end_date,
         "patients_extracted": 0,
         "transformed_rows": 0,
@@ -1038,7 +1210,7 @@ def run_o3_pipeline_worker(
             facility_name=facility_name,
             facility_code=facility_code,
             visit_type_name=visit_type_name,
-            start_date=start_date,
+            start_date=effective_start_date,
             end_date=end_date,
             dhis2_url=dhis2_url,
             dhis2_username=dhis2_username,
@@ -1065,6 +1237,15 @@ def run_o3_pipeline_worker(
         chk["message"] = "Sync cancelled by operator" if ctx.is_canceled() else f"Sync interrupted: {exc}"
         chk["updated_at"] = datetime.datetime.now().isoformat()
         save_sync_checkpoint(chk)
+        record_sync_metric(
+            job_id=ctx.job_id,
+            system="OpenMRS 3.x (O3)",
+            facility_name=facility_name,
+            visit_type=visit_type_name,
+            status="cancelled" if ctx.is_canceled() else "failed",
+            dry_run=dry_run,
+            duration_seconds=round(time.monotonic() - run_started_mono, 3),
+        )
         raise
 
     if ctx.is_canceled():
@@ -1079,6 +1260,21 @@ def run_o3_pipeline_worker(
     if res.get("transformed_csv"):
         ctx.artifacts["output_file"] = Path(res["transformed_csv"]).name
         ctx.set_result_file(Path(res["transformed_csv"]).name)
+
+    _post_process_sync_run(
+        ctx=ctx,
+        system_key="o3",
+        system_label="OpenMRS 3.x (O3)",
+        facility_name=facility_name,
+        facility_code=facility_code,
+        visit_type_name=visit_type_name,
+        dry_run=dry_run,
+        incremental=incremental,
+        emit_fhir_bundle=emit_fhir_bundle,
+        work_dir=work_dir,
+        res=res,
+        run_started_mono=run_started_mono,
+    )
 
     import_stats = res.get("dhis2_import_stats", {})
     proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
