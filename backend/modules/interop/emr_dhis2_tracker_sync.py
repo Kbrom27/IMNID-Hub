@@ -447,10 +447,17 @@ def run_bahmni_sync(
         "log_file": str(work_dir / "dhis2_import_value_issues.csv"),
     }
 
+    _inferred_target = (
+        "dhis2_offline"
+        if any(tok in str(dhis2_url or "").lower() for tok in ("localhost", "127.0.0.1", "host.docker.internal"))
+        else "dhis2_online"
+    )
     checkpoint_data = {
         "job_id": pipeline_ctx.job_id,
         "status": "in_progress",
         "system": "Bahmni (OpenMRS 2.x)",
+        "dhis2_url": dhis2_url,
+        "dhis2_target": _inferred_target,
         "facility_name": facility_name,
         "facility_code": resolved_fac_code,
         "program": program_value,
@@ -503,6 +510,8 @@ def run_bahmni_sync(
         "job_id": pipeline_ctx.job_id,
         "status": "completed" if counts.get("row_errors", 0) == 0 else "completed_with_errors",
         "system": "Bahmni (OpenMRS 2.x)",
+        "dhis2_url": dhis2_url,
+        "dhis2_target": _inferred_target,
         "facility_name": facility_name,
         "facility_code": resolved_fac_code,
         "program": program_value,

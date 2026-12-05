@@ -157,25 +157,70 @@ def resolve_safe_output_dir(
         return default_dir
 
 
-def get_dhis2_credentials(server_key: str = "dhis2") -> Dict[str, Any]:
-    conn = get_server_connection(server_key)
+def _infer_dhis2_target(url: Optional[str], explicit_target: Optional[str] = None) -> str:
+    if explicit_target:
+        low = str(explicit_target).strip().lower()
+        if "off" in low:
+            return "dhis2_offline"
+        if "moh" in low:
+            return "dhis2_moh"
+        return "dhis2_online"
+    u = str(url or "").strip().lower()
+    if any(tok in u for tok in ("localhost", "127.0.0.1", "host.docker.internal")):
+        return "dhis2_offline"
+    return "dhis2_online"
+
+
+def get_dhis2_credentials(server_key: str = "dhis2_online") -> Dict[str, Any]:
+    raw_key = (server_key or "dhis2_online").strip().lower()
+    if raw_key in ("offline", "dhis2_offline"):
+        candidates = ("dhis2_offline",)
+        fallback_url = settings.DHIS2_OFFLINE_URL or settings.DHIS2_URL
+        fallback_user = settings.DHIS2_OFFLINE_USERNAME or settings.DHIS2_USERNAME
+        fallback_pw = settings.DHIS2_OFFLINE_PASSWORD or settings.DHIS2_PASSWORD
+    elif raw_key in ("moh", "dhis2_moh", "moh_dhis2"):
+        candidates = ("dhis2_moh",)
+        fallback_url = settings.DHIS2_MOH_URL or settings.DHIS2_URL
+        fallback_user = settings.DHIS2_MOH_USERNAME or settings.DHIS2_USERNAME
+        fallback_pw = settings.DHIS2_MOH_PASSWORD or settings.DHIS2_PASSWORD
+    else:
+        candidates = ("dhis2_online", "dhis2")
+        fallback_url = settings.DHIS2_ONLINE_URL or settings.DHIS2_URL
+        fallback_user = settings.DHIS2_ONLINE_USERNAME or settings.DHIS2_USERNAME
+        fallback_pw = settings.DHIS2_ONLINE_PASSWORD or settings.DHIS2_PASSWORD
+
+    conn = None
+    matched_key = candidates[0]
+    for cand in candidates:
+        found = get_server_connection(cand)
+        if found and found.get("base_url"):
+            conn = found
+            matched_key = cand
+            break
+
     if conn:
         tls_v = resolve_tls_verify(
             verify_tls=conn.get("tls_verify"),
             ca_cert_pem=conn.get("ca_cert_pem"),
-            system=server_key,
+            system=matched_key,
         )
         return {
-            "base_url": conn.get("base_url") or settings.DHIS2_URL,
-            "username": conn.get("username") or settings.DHIS2_USERNAME,
-            "password": conn.get("secret") or settings.DHIS2_PASSWORD,
+            "base_url": conn.get("base_url") or fallback_url,
+            "username": conn.get("username") or fallback_user,
+            "password": conn.get("secret") or fallback_pw,
             "tls_verify": tls_v,
+            "system": matched_key,
         }
     return {
-        "base_url": settings.DHIS2_URL,
-        "username": settings.DHIS2_USERNAME,
-        "password": settings.DHIS2_PASSWORD,
-        "tls_verify": resolve_tls_verify(verify_tls=settings.TLS_VERIFY_DEFAULT, ca_bundle_path=settings.TLS_CA_BUNDLE, system=server_key),
+        "base_url": fallback_url,
+        "username": fallback_user,
+        "password": fallback_pw,
+        "tls_verify": resolve_tls_verify(
+            verify_tls=settings.TLS_VERIFY_DEFAULT,
+            ca_bundle_path=settings.TLS_CA_BUNDLE,
+            system=matched_key,
+        ),
+        "system": matched_key,
     }
 
 
@@ -210,7 +255,7 @@ def get_emr_credentials(system: str = "bahmni") -> Dict[str, Any]:
     }
 
 
-INTEROP_JOB_MODULES = ("interop_bahmni", "interop_o3", "interop_mediator", "interop")
+INTEROP_JOB_MODULES = ("interop_bahmni", "interop_o3", "interop_resume", "interop_mediator", "interop")
 
 
 def _list_interop_jobs(limit: int = 10) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -655,6 +700,8 @@ def run_bahmni_pipeline_worker(
         "job_id": ctx.job_id,
         "status": "in_progress",
         "system": "Bahmni (OpenMRS 2.x)",
+        "dhis2_url": dhis2_url,
+        "dhis2_target": _infer_dhis2_target(dhis2_url),
         "facility_name": facility_name,
         "facility_code": facility_code,
         "visit_type": visit_type_name,
@@ -956,6 +1003,8 @@ def run_o3_pipeline_worker(
         "job_id": ctx.job_id,
         "status": "in_progress",
         "system": "OpenMRS 3.x (O3)",
+        "dhis2_url": dhis2_url,
+        "dhis2_target": _infer_dhis2_target(dhis2_url),
         "facility_name": facility_name,
         "facility_code": facility_code,
         "visit_type": visit_type_name,
@@ -1047,6 +1096,7 @@ def run_o3_pipeline_worker(
 
 def run_resume_worker(
     ctx: JobContext,
+    dhis2_target: Optional[str] = None,
     dhis2_url: Optional[str] = None,
     dhis2_username: Optional[str] = None,
     dhis2_password: Optional[str] = None,
@@ -1071,13 +1121,24 @@ def run_resume_worker(
         Path(transformed_csv).parent / "dhis2_import_value_issues.csv"
     )
 
-    creds = get_dhis2_credentials()
-    target_url = dhis2_url or checkpoint.get("dhis2_url") or creds["base_url"]
-    target_user = dhis2_username or checkpoint.get("dhis2_username") or creds["username"]
-    target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
+    resolved_target = _infer_dhis2_target(
+        dhis2_url or checkpoint.get("dhis2_url"),
+        explicit_target=dhis2_target or checkpoint.get("dhis2_target"),
+    )
+    creds = get_dhis2_credentials(resolved_target)
+    if dhis2_target:
+        target_url = dhis2_url or creds["base_url"] or checkpoint.get("dhis2_url")
+        target_user = dhis2_username or creds["username"] or checkpoint.get("dhis2_username")
+        target_pass = dhis2_password or creds["password"] or checkpoint.get("dhis2_password")
+    else:
+        target_url = dhis2_url or checkpoint.get("dhis2_url") or creds["base_url"]
+        target_user = dhis2_username or checkpoint.get("dhis2_username") or creds["username"]
+        target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
     prior_processed = list((checkpoint.get("cursor") or {}).get("processed_keys") or [])
 
     checkpoint["job_id"] = ctx.job_id
+    checkpoint["dhis2_url"] = target_url
+    checkpoint["dhis2_target"] = resolved_target
     checkpoint["status"] = "in_progress"
     checkpoint["message"] = "Resuming DHIS2 Tracker import from per-row cursor..."
     checkpoint["updated_at"] = datetime.datetime.now().isoformat()
@@ -1089,24 +1150,34 @@ def run_resume_worker(
     )
     ctx.update_progress(10, 100, "Resuming DHIS2 Tracker import from per-row cursor...")
 
-    import_stats = import_rows(
-        base_url=target_url,
-        username=target_user,
-        password=target_pass,
-        input_path=Path(transformed_csv),
-        log_path=Path(resolved_log),
-        log_callback=lambda msg: ctx.log(msg),
-        progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
-            done, total, 10, 99, msg, success_count=succ, fail_count=errs
-        ),
-        use_tracker_api=use_tracker_api,
-        batch_size=batch_size,
-        tls_verify=creds.get("tls_verify", True),
-        checkpoint_file=checkpoint_file,
-        checkpoint_key=checkpoint_key or checkpoint.get("job_id") or ctx.job_id,
-        resume_processed_keys=prior_processed,
-        cancel_event=ctx.cancel_event,
-    )
+    try:
+        import_stats = import_rows(
+            base_url=target_url,
+            username=target_user,
+            password=target_pass,
+            input_path=Path(transformed_csv),
+            log_path=Path(resolved_log),
+            log_callback=lambda msg: ctx.log(msg),
+            progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
+                done, total, 10, 99, msg, success_count=succ, fail_count=errs
+            ),
+            use_tracker_api=use_tracker_api,
+            batch_size=batch_size,
+            tls_verify=creds.get("tls_verify", True),
+            checkpoint_file=checkpoint_file,
+            checkpoint_key=checkpoint_key or checkpoint.get("job_id") or ctx.job_id,
+            resume_processed_keys=prior_processed,
+            cancel_event=ctx.cancel_event,
+        )
+    except Exception as exc:
+        chk = load_sync_checkpoint()
+        chk["status"] = "cancelled" if ctx.is_canceled() else "interrupted"
+        chk["error"] = str(exc)
+        chk["message"] = "Resumption cancelled by operator" if ctx.is_canceled() else f"Resumption interrupted: {exc}"
+        chk["can_resume"] = True
+        chk["updated_at"] = datetime.datetime.now().isoformat()
+        save_sync_checkpoint(chk)
+        raise
 
     checkpoint["status"] = "completed" if import_stats.get("row_errors", 0) == 0 else "completed_with_errors"
     checkpoint["dhis2_import_stats"] = import_stats

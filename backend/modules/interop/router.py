@@ -123,6 +123,7 @@ class SyncPipelineRequest(BaseModel):
 
 
 class ResumeRequest(BaseModel):
+    dhis2_target: Optional[str] = None  # "dhis2_online" | "dhis2_offline" | "online" | "offline"
     dhis2_url: Optional[str] = None
     dhis2_username: Optional[str] = None
     dhis2_password: Optional[str] = None
@@ -824,6 +825,7 @@ def trigger_resume_sync(req: ResumeRequest, current_user: Dict = Depends(require
         module="interop_resume",
         worker_func=run_resume_worker,
         worker_args={
+            "dhis2_target": req.dhis2_target,
             "dhis2_url": req.dhis2_url,
             "dhis2_username": req.dhis2_username,
             "dhis2_password": req.dhis2_password,

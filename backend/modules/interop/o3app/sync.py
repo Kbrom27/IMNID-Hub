@@ -509,12 +509,19 @@ def run_o3_sync(
     }
 
     resolved_fac_code = facility_code.strip() or FACILITY_CODES.get(facility_name.strip(), facility_name.strip())
+    _inferred_target = (
+        "dhis2_offline"
+        if any(tok in str(dhis2_url or "").lower() for tok in ("localhost", "127.0.0.1", "host.docker.internal"))
+        else "dhis2_online"
+    )
     if checkpoint_file:
         try:
             intermediate_checkpoint = {
                 "job_id": pipeline_ctx.job_id,
                 "status": "in_progress",
                 "system": "OpenMRS 3.x (O3)",
+                "dhis2_url": dhis2_url,
+                "dhis2_target": _inferred_target,
                 "facility_name": facility_name,
                 "facility_code": resolved_fac_code,
                 "program": program_value,
@@ -579,6 +586,8 @@ def run_o3_sync(
         "job_id": pipeline_ctx.job_id,
         "status": "completed" if counts.get("row_errors", 0) == 0 else "completed_with_errors",
         "system": "OpenMRS 3.x (O3)",
+        "dhis2_url": dhis2_url,
+        "dhis2_target": _inferred_target,
         "facility_name": facility_name,
         "facility_code": resolved_fac_code,
         "program": program_value,

@@ -814,3 +814,40 @@ def test_mediator_sync_status_reports_live_active_jobs_and_recent_history():
     assert after_status["active_job"] is None
     finished = next((j for j in after_status["recent_jobs"] if j["id"] == str(jid)), None)
     assert finished is not None and finished["status"] == "completed" and finished["progress"] == 100
+
+
+def test_dhis2_credentials_target_resolution_for_resume():
+    from backend.core.database import update_server_connection
+    from backend.modules.interop.service import _infer_dhis2_target, get_dhis2_credentials, INTEROP_JOB_MODULES
+
+    init_db()
+    update_server_connection(
+        system="dhis2_online",
+        base_url="https://imnid.mohdigitalhealth.gov.et",
+        username="online_user",
+        secret="online_pass",
+    )
+    update_server_connection(
+        system="dhis2_offline",
+        base_url="http://localhost:8080",
+        username="offline_user",
+        secret="offline_pass",
+    )
+
+    # Default ("dhis2" or "dhis2_online") resolves dhis2_online vault record
+    default_creds = get_dhis2_credentials()
+    assert default_creds["base_url"] == "https://imnid.mohdigitalhealth.gov.et"
+    assert default_creds["username"] == "online_user"
+    assert default_creds["system"] == "dhis2_online"
+
+    legacy_alias_creds = get_dhis2_credentials("dhis2")
+    assert legacy_alias_creds["base_url"] == "https://imnid.mohdigitalhealth.gov.et"
+
+    offline_creds = get_dhis2_credentials("dhis2_offline")
+    assert offline_creds["base_url"] == "http://localhost:8080"
+    assert offline_creds["username"] == "offline_user"
+
+    assert _infer_dhis2_target("http://localhost:8080") == "dhis2_offline"
+    assert _infer_dhis2_target("https://imnid.mohdigitalhealth.gov.et") == "dhis2_online"
+    assert _infer_dhis2_target("https://imnid.mohdigitalhealth.gov.et", explicit_target="offline") == "dhis2_offline"
+    assert "interop_resume" in INTEROP_JOB_MODULES

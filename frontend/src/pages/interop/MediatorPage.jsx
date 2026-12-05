@@ -36,7 +36,7 @@ import { useInteropJob } from './useInteropJob';
  * Interoperability Mediator & Checkpoint Page
  * Live health status, checkpoint inspection, failed record analytics, and resumption.
  */
-const MEDIATOR_MODULES = ['interop_bahmni', 'interop_o3', 'interop_mediator', 'interop'];
+const MEDIATOR_MODULES = ['interop_bahmni', 'interop_o3', 'interop_resume', 'interop_mediator', 'interop'];
 
 const MediatorPage = () => {
   const { authHeader, isViewer } = useAuth();
@@ -44,6 +44,8 @@ const MediatorPage = () => {
   const [mediatorStatus, setMediatorStatus] = useState(null);
   const [mediatorHealth, setMediatorHealth] = useState('checking');
   const [mediatorMode, setMediatorMode] = useState('microservice');
+  const [resumeTarget, setResumeTarget] = useState('dhis2_online');
+  const [resumeTargetTouched, setResumeTargetTouched] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [schedules, setSchedules] = useState([]);
@@ -227,6 +229,22 @@ const MediatorPage = () => {
   }, [fetchStatus, checkMediatorHealth, fetchSchedulesAndAudit]);
 
   const checkpoint = mediatorStatus?.checkpoint;
+
+  // Auto-select DHIS2 target from checkpoint unless operator manually picked one
+  useEffect(() => {
+    if (resumeTargetTouched || !checkpoint) return;
+    if (checkpoint.dhis2_target === 'dhis2_offline' || checkpoint.dhis2_target === 'dhis2_online') {
+      setResumeTarget(checkpoint.dhis2_target);
+    } else if (checkpoint.dhis2_url) {
+      const low = String(checkpoint.dhis2_url).toLowerCase();
+      setResumeTarget(
+        low.includes('localhost') || low.includes('127.0.0.1') || low.includes('host.docker.internal')
+          ? 'dhis2_offline'
+          : 'dhis2_online'
+      );
+    }
+  }, [checkpoint, resumeTargetTouched]);
+
   const activeSyncJob = mediatorStatus?.active_job || (isStreaming ? jobState : null);
   const isLiveSyncing = Boolean(
     isStreaming || mediatorStatus?.is_syncing || checkpoint?.status === 'in_progress'
@@ -247,7 +265,7 @@ const MediatorPage = () => {
 
   const handleResumeSync = () => {
     setShowConfirm(false);
-    executeApiJob('/api/v1/interop/sync/resume', {});
+    executeApiJob('/api/v1/interop/sync/resume', { dhis2_target: resumeTarget });
   };
 
   const liveProgressPct =
@@ -372,6 +390,19 @@ const MediatorPage = () => {
             >
               Refresh Status
             </Button>
+            <select
+              aria-label="Resume DHIS2 target"
+              value={resumeTarget}
+              disabled={isLiveSyncing || isViewer}
+              onChange={(e) => {
+                setResumeTargetTouched(true);
+                setResumeTarget(e.target.value);
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+            >
+              <option value="dhis2_online">Target: DHIS2 Online</option>
+              <option value="dhis2_offline">Target: DHIS2 Offline</option>
+            </select>
             <Button
               variant="primary"
               size="sm"
@@ -707,8 +738,11 @@ const MediatorPage = () => {
 
       <ConfirmDialog
         open={showConfirm}
+        targetSystem={resumeTarget}
         title="Resume Interrupted Sync?"
-        message="Resuming sync will re-attempt importing failed and pending records from the last transformed checkpoint into DHIS2 Tracker."
+        message={`Resuming sync will re-attempt importing failed and pending records from the last transformed checkpoint into ${
+          resumeTarget === 'dhis2_offline' ? 'DHIS2 Offline' : 'DHIS2 Online'
+        } Tracker.`}
         confirmText="Resume Sync"
         onConfirm={handleResumeSync}
         onCancel={() => setShowConfirm(false)}
