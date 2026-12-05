@@ -5,17 +5,25 @@ from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.util.retry import Retry
 
 try:
-    from backend.core.tls import resolve_tls_verify
+    from backend.core.tls import NoSslRetry, resolve_tls_verify, should_allow_lan_self_signed_fallback
 except ImportError:
+    class NoSslRetry(Retry):
+        def increment(self, method=None, url=None, response=None, error=None, _pool=None, _stacktrace=None):
+            if isinstance(error, Urllib3SSLError):
+                raise error
+            return super().increment(method=method, url=url, response=response, error=error, _pool=_pool, _stacktrace=_stacktrace)
     def resolve_tls_verify(*, verify_tls=None, ca_bundle_path=None, ca_cert_pem=None, system="default"):
         return True if verify_tls is None else verify_tls
+    def should_allow_lan_self_signed_fallback(url, *, ca_cert_pem=None, explicit_ca_bundle=None):
+        return False
 
 
 def _install_retries(session: requests.Session) -> None:
-    retry = Retry(
+    retry = NoSslRetry(
         total=4,
         connect=4,
         read=4,
@@ -118,6 +126,7 @@ class FhirR4Client:
         self.username = username
         self.password = password
         self.timeout = timeout
+        self._pinned_ca = isinstance(tls_verify, str)
         self.session = requests.Session()
         self.session.verify = tls_verify if isinstance(tls_verify, (bool, str)) else resolve_tls_verify()
         self.session.auth = (username, password)
@@ -125,7 +134,16 @@ class FhirR4Client:
         _install_retries(self.session)
 
     def get_json(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        resp = self.session.get(url, params=params, timeout=self.timeout)
+        try:
+            resp = self.session.get(url, params=params, timeout=self.timeout)
+        except requests.exceptions.SSLError:
+            if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                self.session.verify = False
+                resp = self.session.get(url, params=params, timeout=self.timeout)
+            else:
+                raise
         resp.raise_for_status()
         return resp.json() if resp.text.strip() else {}
 

@@ -8,13 +8,21 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.util.retry import Retry
 
 try:
-    from backend.core.tls import resolve_tls_verify
+    from backend.core.tls import NoSslRetry, resolve_tls_verify, should_allow_lan_self_signed_fallback
 except ImportError:
+    class NoSslRetry(Retry):
+        def increment(self, method=None, url=None, response=None, error=None, _pool=None, _stacktrace=None):
+            if isinstance(error, Urllib3SSLError):
+                raise error
+            return super().increment(method=method, url=url, response=response, error=error, _pool=_pool, _stacktrace=_stacktrace)
     def resolve_tls_verify(*, verify_tls=None, ca_bundle_path=None, ca_cert_pem=None, system="default"):
         return True if verify_tls is None else verify_tls
+    def should_allow_lan_self_signed_fallback(url, *, ca_cert_pem=None, explicit_ca_bundle=None):
+        return False
 
 try:
     from config import BLANK_MARKERS
@@ -33,7 +41,7 @@ except ImportError:
 
 
 def _install_connection_retries(session: requests.Session) -> None:
-    retry = Retry(
+    retry = NoSslRetry(
         total=5,
         connect=5,
         read=5,
@@ -341,6 +349,7 @@ class Dhis2Client:
         ca_cert_pem: Optional[str] = None,
     ) -> None:
         self.base_url = normalize_dhis2_base_url(base_url)
+        self._pinned_ca = bool((ca_cert_pem or "").strip() or ca_bundle_path or isinstance(tls_verify, str))
         self.session = requests.Session()
         if isinstance(tls_verify, str):
             self.session.verify = tls_verify
@@ -357,7 +366,16 @@ class Dhis2Client:
 
     def _request(self, method: str, path: str, **kwargs) -> Dict:
         url = f"{self.base_url}/{path.lstrip('/')}"
-        response = self.session.request(method, url, timeout=120, **kwargs)
+        try:
+            response = self.session.request(method, url, timeout=120, **kwargs)
+        except requests.exceptions.SSLError:
+            if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                self.session.verify = False
+                response = self.session.request(method, url, timeout=120, **kwargs)
+            else:
+                raise
         if response.status_code >= 400:
             try:
                 payload = response.json()

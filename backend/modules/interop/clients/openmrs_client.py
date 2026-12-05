@@ -5,17 +5,25 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.util.retry import Retry
 
 try:
-    from backend.core.tls import resolve_tls_verify
+    from backend.core.tls import NoSslRetry, resolve_tls_verify, should_allow_lan_self_signed_fallback
 except ImportError:
+    class NoSslRetry(Retry):
+        def increment(self, method=None, url=None, response=None, error=None, _pool=None, _stacktrace=None):
+            if isinstance(error, Urllib3SSLError):
+                raise error
+            return super().increment(method=method, url=url, response=response, error=error, _pool=_pool, _stacktrace=_stacktrace)
     def resolve_tls_verify(*, verify_tls=None, ca_bundle_path=None, ca_cert_pem=None, system="default"):
         return True if verify_tls is None else verify_tls
+    def should_allow_lan_self_signed_fallback(url, *, ca_cert_pem=None, explicit_ca_bundle=None):
+        return False
 
 
 def _install_connection_retries(session: requests.Session) -> None:
-    retry = Retry(
+    retry = NoSslRetry(
         total=5,
         connect=5,
         read=5,
@@ -58,6 +66,7 @@ class ApiClient:
         self.base_url = base_url.rstrip("/")
         self.username = username
         self.password = password
+        self._pinned_ca = bool((ca_cert_pem or "").strip() or ca_bundle_path or isinstance(tls_verify, str))
         self.session = requests.Session()
         if isinstance(tls_verify, str):
             self.session.verify = tls_verify
@@ -70,6 +79,17 @@ class ApiClient:
             )
         self.session_ok = False
         _install_connection_retries(self.session)
+
+    def _session_get(self, url: str, **kwargs) -> requests.Response:
+        try:
+            return self.session.get(url, **kwargs)
+        except requests.exceptions.SSLError:
+            if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                self.session.verify = False
+                return self.session.get(url, **kwargs)
+            raise
 
     def _sync_base_url_from_response(self, response: requests.Response) -> None:
         final_url = response.url
@@ -87,7 +107,7 @@ class ApiClient:
 
     def login_session(self) -> bool:
         url = f"{self.base_url}/session"
-        response = self.session.get(url, auth=(self.username, self.password), timeout=60)
+        response = self._session_get(url, auth=(self.username, self.password), timeout=60)
         response.raise_for_status()
         self._sync_base_url_from_response(response)
         payload = response.json()
@@ -97,7 +117,7 @@ class ApiClient:
         kwargs = {"params": params, "timeout": 120}
         if not self.session_ok:
             kwargs["auth"] = (self.username, self.password)
-        response = self.session.get(url, **kwargs)
+        response = self._session_get(url, **kwargs)
         response.raise_for_status()
         self._sync_base_url_from_response(response)
         return response.json()

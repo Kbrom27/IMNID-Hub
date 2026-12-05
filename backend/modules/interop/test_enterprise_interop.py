@@ -608,3 +608,148 @@ def test_rbac_openhim_audit_and_upload_sandbox(tmp_path: Path):
         )
         assert r_ohim.status_code == 200
         assert r_ohim.json()["mediator"]["urn"] == "urn:mediator:imnid-hub-emr-dhis2-interop"
+
+
+def test_private_lan_tls_fallback_and_public_strict_enforcement():
+    import requests as _requests
+    from backend.core.tls import is_private_lan_host, request_with_tls_fallback
+    from backend.core.connections import (
+        _normalize_dhis2_info_url,
+        _normalize_openmrs_session_url,
+        test_mediator,
+        test_openmrs,
+    )
+
+    # 1. Host classification: RFC1918/loopback/local vs public internet domains
+    assert is_private_lan_host("http://172.16.75.128/openmrs") is True
+    assert is_private_lan_host("https://192.168.100.4/openmrs") is True
+    assert is_private_lan_host("http://10.0.1.5:8080/dhis") is True
+    assert is_private_lan_host("http://localhost/openmrs") is True
+    assert is_private_lan_host("https://bahmni.local/openmrs") is True
+    assert is_private_lan_host("https://imnid.mohdigitalhealth.gov.et") is False
+    assert is_private_lan_host("https://dhis.moh.gov.et") is False
+    assert is_private_lan_host("https://8.8.8.8/openmrs") is False
+
+    # 2. URL normalization for OpenMRS/Bahmni and DHIS2
+    assert _normalize_openmrs_session_url("http://172.16.75.128") == "http://172.16.75.128/openmrs/ws/rest/v1/session"
+    assert _normalize_openmrs_session_url("http://172.16.75.128/openmrs") == "http://172.16.75.128/openmrs/ws/rest/v1/session"
+    assert _normalize_openmrs_session_url("https://172.16.75.128/openmrs/ws/rest/v1") == "https://172.16.75.128/openmrs/ws/rest/v1/session"
+    assert _normalize_dhis2_info_url("https://imnid.mohdigitalhealth.gov.et") == "https://imnid.mohdigitalhealth.gov.et/api/system/info"
+    assert _normalize_dhis2_info_url("https://imnid.mohdigitalhealth.gov.et/api") == "https://imnid.mohdigitalhealth.gov.et/api/system/info"
+
+    # 3. Private LAN self-signed SSLError seamlessly retries with verify=False
+    class _FakeResp:
+        def __init__(self, status_code=200, payload=None, content_type="application/json", text=""):
+            self.status_code = status_code
+            self._payload = payload
+            self.headers = {"content-type": content_type}
+            self.text = text
+            self.url = "https://172.16.75.128/openmrs/ws/rest/v1/session"
+
+        def json(self):
+            if self._payload is None:
+                raise ValueError("not json")
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise _requests.HTTPError(f"HTTP {self.status_code}")
+
+    seen_verify = []
+
+    def _fake_lan_get(url, **kwargs):
+        seen_verify.append(kwargs.get("verify"))
+        if kwargs.get("verify") is not False:
+            raise _requests.exceptions.SSLError("self-signed certificate in certificate chain")
+        return _FakeResp(200, {"authenticated": True, "user": {"display": "superman"}})
+
+    with patch("backend.core.connections.requests.get", side_effect=_fake_lan_get):
+        res_lan = test_openmrs("http://172.16.75.128/openmrs", "superman", "secret")
+    assert res_lan["ok"] is True
+    assert res_lan["details"]["tls"] == "self_signed_lan"
+    assert seen_verify == [True, False]
+
+    # 4. Public HTTPS host NEVER silently downgrades TLS and reports tls_error (not unreachable)
+    public_verify = []
+
+    def _fake_public_get(url, **kwargs):
+        public_verify.append(kwargs.get("verify"))
+        raise _requests.exceptions.SSLError("certificate has expired")
+
+    with patch("backend.core.connections.requests.get", side_effect=_fake_public_get):
+        res_pub = test_openmrs("https://emr.moh.gov.et/openmrs", "admin", "secret")
+    assert res_pub["ok"] is False
+    assert res_pub["status"] == "tls_error"
+    assert "TLS certificate verification failed" in res_pub["error"]
+    assert public_verify == [True]
+
+    # 5. Private LAN with explicitly pinned CA PEM NEVER silently downgrades
+    pinned_verify = []
+
+    def _fake_pinned_get(url, **kwargs):
+        pinned_verify.append(kwargs.get("verify"))
+        raise _requests.exceptions.SSLError("certificate verify failed")
+
+    with patch("backend.core.connections.requests.get", side_effect=_fake_pinned_get):
+        res_pinned = test_openmrs(
+            "https://172.16.75.128/openmrs",
+            "superman",
+            "secret",
+            ca_cert_pem="-----BEGIN CERTIFICATE-----\nPINNED\n-----END CERTIFICATE-----",
+        )
+    assert res_pinned["ok"] is False
+    assert res_pinned["status"] == "tls_error"
+    assert len(pinned_verify) == 1 and isinstance(pinned_verify[0], str)
+
+    # 6. HTML HTTP 200 returned on OpenMRS endpoint gives clear error instead of JSONDecodeError
+    with patch(
+        "backend.core.connections.requests.get",
+        return_value=_FakeResp(200, payload=None, content_type="text/html", text="<html>Login</html>"),
+    ):
+        res_html = test_openmrs("http://localhost:8080/openmrs", "admin", "secret")
+    assert res_html["ok"] is False
+    assert "HTML or non-JSON" in res_html["error"]
+
+    # 7. Native non-Docker mediator test falls back to embedded unified mediator health endpoint
+    def _fake_med_get(url, **kwargs):
+        if "127.0.0.1:8085/api/health" in url or "/api/health" in url:
+            return _FakeResp(200, {"status": "healthy", "service": "IMNID Hub Backend"})
+        raise _requests.exceptions.ConnectionError("Name or service not known")
+
+    with patch("backend.core.connections.is_running_in_docker", return_value=False):
+        with patch("backend.core.connections.requests.get", side_effect=_fake_med_get):
+            res_med = test_mediator("http://mediator:8000")
+    assert res_med["ok"] is True
+    assert res_med["details"]["mode"] == "embedded_unified_mediator"
+
+    # 8. ApiClient and Dhis2Client auto-fallback on unpinned private LAN SSLError, reject public SSLError
+    omrs_lan = ApiClient("https://172.16.75.128/openmrs/ws/rest/v1", "u", "p")
+    calls = []
+
+    def _omrs_get(url, **kwargs):
+        calls.append(omrs_lan.session.verify)
+        if omrs_lan.session.verify is True:
+            raise _requests.exceptions.SSLError("self-signed")
+        return _FakeResp(200, {"authenticated": True})
+
+    with patch.object(omrs_lan.session, "get", side_effect=_omrs_get):
+        assert omrs_lan.login_session() is True
+    assert calls == [True, False]
+    assert omrs_lan.session.verify is False
+
+    omrs_pub = ApiClient("https://emr.moh.gov.et/openmrs/ws/rest/v1", "u", "p")
+    with patch.object(omrs_pub.session, "get", side_effect=_requests.exceptions.SSLError("bad cert")):
+        try:
+            omrs_pub.login_session()
+            assert False, "Expected SSLError on public OpenMRS host"
+        except _requests.exceptions.SSLError:
+            pass
+    assert omrs_pub.session.verify is True
+
+    # Direct request_with_tls_fallback sanity check
+    out, used_lan = request_with_tls_fallback(
+        lambda v: ("ok" if v is False else (_ for _ in ()).throw(_requests.exceptions.SSLError("self-signed"))),
+        "https://10.0.0.5/openmrs",
+        verify_arg=True,
+    )
+    assert out == "ok" and used_lan is True

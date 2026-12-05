@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from backend.core.config import settings
 from backend.core.database import get_server_connection, list_server_connections
 from backend.core.connections import normalize_container_url
+from backend.core.tls import request_with_tls_fallback, resolve_tls_verify
 from backend.core.jobs.engine import job_engine
 from backend.routers.auth import get_current_user
 
@@ -67,6 +68,8 @@ def _resolve_dhis2_creds(
         "base_url": req_url or conn.get("base_url") or fallback_url,
         "username": req_user or conn.get("username") or fallback_user,
         "password": req_pw or conn.get("secret") or fallback_pw,
+        "tls_verify": conn.get("tls_verify"),
+        "ca_cert_pem": conn.get("ca_cert_pem"),
     }
 
 
@@ -74,12 +77,14 @@ def _resolve_openmrs_creds(
     req_url: Optional[str] = None,
     req_user: Optional[str] = None,
     req_pw: Optional[str] = None,
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     conn = get_server_connection("openmrs") or {}
     return {
         "base_url": req_url or conn.get("base_url") or settings.OPENMRS_URL,
         "username": req_user or conn.get("username") or settings.OPENMRS_USERNAME,
         "password": req_pw or conn.get("secret") or settings.OPENMRS_PASSWORD,
+        "tls_verify": conn.get("tls_verify"),
+        "ca_cert_pem": conn.get("ca_cert_pem"),
     }
 
 
@@ -87,12 +92,14 @@ def _resolve_bahmni_creds(
     req_url: Optional[str] = None,
     req_user: Optional[str] = None,
     req_pw: Optional[str] = None,
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     conn = get_server_connection("bahmni") or {}
     return {
         "base_url": req_url or conn.get("base_url") or settings.BAHMNI_URL,
         "username": req_user or conn.get("username") or settings.BAHMNI_USERNAME,
         "password": req_pw or conn.get("secret") or settings.BAHMNI_PASSWORD,
+        "tls_verify": conn.get("tls_verify"),
+        "ca_cert_pem": conn.get("ca_cert_pem"),
     }
 
 
@@ -148,9 +155,16 @@ async def get_hmis_dhis2_programs(
         return {"status": "error", "message": "DHIS2 connection not configured", "programs": []}
 
     auth = HTTPBasicAuth(user, pw)
+    verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="dhis2")
     try:
-        url = f"{base_url}/api/programs.json?fields=id,displayName,programType&paging=false"
-        resp = requests.get(url, auth=auth, headers={"Accept": "application/json"}, timeout=8)
+        api_root = base_url if base_url.lower().endswith("/api") else f"{base_url}/api"
+        url = f"{api_root}/programs.json?fields=id,displayName,programType&paging=false"
+        resp, _ = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, headers={"Accept": "application/json"}, timeout=8, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=creds.get("ca_cert_pem"),
+        )
         if resp.status_code == 200:
             data = resp.json()
             progs = [
@@ -181,10 +195,17 @@ async def get_hmis_dhis2_org_units(
         return {"status": "error", "message": "DHIS2 connection not configured", "org_units": []}
 
     auth = HTTPBasicAuth(user, pw)
+    verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="dhis2")
     try:
         params = {"fields": "id,displayName,level,path", "paging": "false"}
-        url = f"{base_url}/api/organisationUnits.json"
-        resp = requests.get(url, auth=auth, params=params, headers={"Accept": "application/json"}, timeout=12)
+        api_root = base_url if base_url.lower().endswith("/api") else f"{base_url}/api"
+        url = f"{api_root}/organisationUnits.json"
+        resp, _ = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, params=params, headers={"Accept": "application/json"}, timeout=12, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=creds.get("ca_cert_pem"),
+        )
         if resp.status_code == 200:
             data = resp.json()
             ous = data.get("organisationUnits", [])
@@ -221,12 +242,19 @@ async def get_hmis_dhis2_data_elements(
         return {"status": "error", "message": "DHIS2 connection not configured", "data_elements": []}
 
     auth = HTTPBasicAuth(user, pw)
+    verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="dhis2")
     try:
         params = {"fields": "id,displayName,domainType", "paging": "false"}
         if query:
             params["filter"] = f"displayName:ilike:{query.strip()}"
-        url = f"{base_url}/api/dataElements.json"
-        resp = requests.get(url, auth=auth, params=params, headers={"Accept": "application/json"}, timeout=10)
+        api_root = base_url if base_url.lower().endswith("/api") else f"{base_url}/api"
+        url = f"{api_root}/dataElements.json"
+        resp, _ = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, params=params, headers={"Accept": "application/json"}, timeout=10, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=creds.get("ca_cert_pem"),
+        )
         if resp.status_code == 200:
             data = resp.json()
             des = [
@@ -251,9 +279,18 @@ async def get_hmis_openmrs_visit_types(current_user: dict = Depends(get_current_
         return {"status": "error", "message": "OpenMRS connection not configured", "visit_types": []}
 
     auth = HTTPBasicAuth(user, pw)
+    verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="openmrs")
     try:
-        url = f"{base_url}/ws/rest/v1/visittype?v=custom:(uuid,display,name)"
-        resp = requests.get(url, auth=auth, timeout=6)
+        api_root = base_url if base_url.lower().endswith("/ws/rest/v1") else (
+            f"{base_url}/ws/rest/v1" if base_url.lower().endswith("/openmrs") else f"{base_url}/openmrs/ws/rest/v1"
+        )
+        url = f"{api_root}/visittype?v=custom:(uuid,display,name)"
+        resp, _ = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, timeout=6, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=creds.get("ca_cert_pem"),
+        )
         if resp.status_code == 200:
             results = resp.json().get("results", [])
             types = [
@@ -278,9 +315,18 @@ async def get_hmis_openmrs_locations(current_user: dict = Depends(get_current_us
         return {"status": "error", "message": "OpenMRS connection not configured", "locations": []}
 
     auth = HTTPBasicAuth(user, pw)
+    verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="openmrs")
     try:
-        url = f"{base_url}/ws/rest/v1/location?v=custom:(uuid,display,name)"
-        resp = requests.get(url, auth=auth, timeout=6)
+        api_root = base_url if base_url.lower().endswith("/ws/rest/v1") else (
+            f"{base_url}/ws/rest/v1" if base_url.lower().endswith("/openmrs") else f"{base_url}/openmrs/ws/rest/v1"
+        )
+        url = f"{api_root}/location?v=custom:(uuid,display,name)"
+        resp, _ = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, timeout=6, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=creds.get("ca_cert_pem"),
+        )
         if resp.status_code == 200:
             results = resp.json().get("results", [])
             locations = [
@@ -308,9 +354,15 @@ async def get_hmis_bahmni_visit_types(current_user: dict = Depends(get_current_u
         f"{base_url}/ws/rest/v1" if base_url.lower().endswith("/openmrs") else f"{base_url}/openmrs/ws/rest/v1"
     )
     auth = HTTPBasicAuth(user, pw)
+    verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="bahmni")
     try:
         url = f"{api_root}/visittype?v=custom:(uuid,display,name)"
-        resp = requests.get(url, auth=auth, timeout=8, verify=False)
+        resp, _ = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, timeout=8, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=creds.get("ca_cert_pem"),
+        )
         if resp.status_code == 200:
             results = resp.json().get("results", [])
             types = [

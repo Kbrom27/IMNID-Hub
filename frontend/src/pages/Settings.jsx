@@ -26,6 +26,7 @@ const Settings = () => {
   const [saving, setSaving] = useState({});
   const [showPassword, setShowPassword] = useState({});
   const [changingSecret, setChangingSecret] = useState({});
+  const [showTlsAdvanced, setShowTlsAdvanced] = useState({});
   const [feedback, setFeedback] = useState({});
 
   const loadConnections = async () => {
@@ -123,11 +124,16 @@ const Settings = () => {
           system: conn.system,
           base_url: conn.base_url || conn.configured_url || '',
           username: conn.username || '',
-          secret: conn.new_secret || ''
+          secret: conn.new_secret || '',
+          tls_verify: conn.tls_verify !== undefined ? Boolean(conn.tls_verify) : undefined,
+          ca_cert_pem: conn.ca_cert_pem && conn.ca_cert_pem.trim() ? conn.ca_cert_pem : undefined,
         })
       });
       const data = await res.json();
       setTestResults(prev => ({ ...prev, [conn.system]: data }));
+      if (data && data.status === 'tls_error') {
+        setShowTlsAdvanced(prev => ({ ...prev, [conn.system]: true }));
+      }
     } catch (e) {
       setTestResults(prev => ({
         ...prev,
@@ -146,7 +152,9 @@ const Settings = () => {
         name: conn.name,
         base_url: conn.base_url,
         username: conn.username || '',
-        secret: conn.new_secret !== undefined ? conn.new_secret : undefined
+        secret: conn.new_secret !== undefined ? conn.new_secret : undefined,
+        tls_verify: conn.tls_verify !== undefined ? Boolean(conn.tls_verify) : undefined,
+        ca_cert_pem: conn.ca_cert_pem && conn.ca_cert_pem.trim() ? conn.ca_cert_pem : undefined,
       };
       const res = await fetch(`/api/settings/connections/${conn.system}`, {
         method: 'PUT',
@@ -432,6 +440,70 @@ const Settings = () => {
                                 <X className="w-3.5 h-3.5" />
                               </button>
                             )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {c.system !== 'bahmni_ssh' && c.system !== 'mediator' && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowTlsAdvanced(prev => ({ ...prev, [c.system]: !prev[c.system] }))
+                        }
+                        className="text-[11px] font-medium text-slate-500 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Key className="w-3 h-3" />
+                        <span>
+                          {showTlsAdvanced[c.system] || c.tls_verify === false || c.has_ca_cert
+                            ? 'Hide TLS / CA Certificate Options'
+                            : 'Advanced TLS / CA Certificate Options'}
+                        </span>
+                        {c.tls_verify === false && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[10px]">
+                            TLS override enabled
+                          </span>
+                        )}
+                        {c.has_ca_cert && (
+                          <span className="px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-900/40 text-teal-800 dark:text-teal-300 text-[10px]">
+                            Custom CA pinned
+                          </span>
+                        )}
+                      </button>
+
+                      {(showTlsAdvanced[c.system] || c.tls_verify === false || c.has_ca_cert) && (
+                        <div className="mt-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={!isOperator}
+                              checked={c.tls_verify !== false}
+                              onChange={(e) => handleChange(c.system, 'tls_verify', e.target.checked)}
+                              className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                            />
+                            <span>Verify HTTPS/TLS certificates (recommended for public servers)</span>
+                          </label>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Private hospital LAN servers with self-signed certificates connect automatically unless a custom CA certificate is pinned below.
+                          </p>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                              Custom Facility / Institution CA Certificate (PEM, optional)
+                            </label>
+                            <textarea
+                              rows={3}
+                              disabled={!isOperator}
+                              value={c.ca_cert_pem || ''}
+                              onChange={(e) => handleChange(c.system, 'ca_cert_pem', e.target.value)}
+                              placeholder={
+                                c.has_ca_cert
+                                  ? 'Custom CA PEM saved in vault (paste new PEM to replace, or leave empty to keep)'
+                                  : '-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'
+                              }
+                              className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                            />
                           </div>
                         </div>
                       )}

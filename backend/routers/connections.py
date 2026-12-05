@@ -12,6 +12,8 @@ class TestConnectionRequest(BaseModel):
     base_url: Optional[str] = ""
     username: Optional[str] = ""
     secret: Optional[str] = ""
+    tls_verify: Optional[bool] = None
+    ca_cert_pem: Optional[str] = None
 
 def _get_env_url(system: str) -> str:
     s = system.lower()
@@ -155,7 +157,7 @@ def test_single_connection(req: TestConnectionRequest):
         base_url=base_url_to_use,
         username=username_to_use,
         secret=secret_to_use,
-        tls_verify=saved.get("tls_verify") if saved else None,
-        ca_cert_pem=saved.get("ca_cert_pem") if saved else None,
+        tls_verify=req.tls_verify if req.tls_verify is not None else (saved.get("tls_verify") if saved else None),
+        ca_cert_pem=req.ca_cert_pem if req.ca_cert_pem is not None else (saved.get("ca_cert_pem") if saved else None),
     )
     return res

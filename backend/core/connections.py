@@ -7,7 +7,7 @@ import re
 from typing import Dict, Any, Optional, Union
 import socket
 
-from backend.core.tls import resolve_tls_verify
+from backend.core.tls import request_with_tls_fallback, resolve_tls_verify
 
 def is_running_in_docker() -> bool:
     """
@@ -90,6 +90,27 @@ def normalize_container_url(url: str) -> str:
 
     return url
 
+def _normalize_dhis2_info_url(norm_base: str) -> str:
+    clean = norm_base.rstrip("/")
+    if clean.lower().endswith("/api"):
+        return f"{clean}/system/info"
+    return f"{clean}/api/system/info"
+
+
+def _normalize_openmrs_session_url(norm_base: str) -> str:
+    clean = norm_base.rstrip("/")
+    lower = clean.lower()
+    if lower.endswith("/ws/rest/v1/session"):
+        return clean
+    if lower.endswith("/ws/rest/v1"):
+        return f"{clean}/session"
+    if "/ws/rest/" in lower:
+        return f"{clean}/session"
+    if lower.endswith("/openmrs"):
+        return f"{clean}/ws/rest/v1/session"
+    return f"{clean}/openmrs/ws/rest/v1/session"
+
+
 def test_dhis2(
     base_url: str,
     username: Optional[str],
@@ -99,14 +120,19 @@ def test_dhis2(
     ca_cert_pem: Optional[str] = None,
 ) -> Dict[str, Any]:
     norm_base = normalize_container_url(base_url)
-    url = f"{norm_base.rstrip('/')}/api/system/info"
+    url = _normalize_dhis2_info_url(norm_base)
     start = time.time()
     verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
         verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="dhis2"
     )
     try:
         auth = (username, password) if username and password else None
-        res = requests.get(url, auth=auth, timeout=8, headers={"Accept": "application/json"}, verify=verify_arg)
+        res, used_self_signed = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, timeout=8, headers={"Accept": "application/json"}, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=ca_cert_pem,
+        )
         elapsed = round((time.time() - start) * 1000, 1)
         if res.status_code == 200:
             if "application/json" in res.headers.get("content-type", "").lower():
@@ -119,7 +145,8 @@ def test_dhis2(
                         "details": {
                             "version": data.get("version", "OK"),
                             "buildTime": data.get("buildTime", ""),
-                            "systemName": data.get("systemName", "DHIS2")
+                            "systemName": data.get("systemName", "DHIS2"),
+                            "tls": "self_signed_lan" if used_self_signed else "verified",
                         }
                     }
                 except Exception:
@@ -144,6 +171,8 @@ def test_dhis2(
                 "error": f"DHIS2 HTTP {res.status_code}",
                 "response_body": body_snippet
             }
+    except requests.exceptions.SSLError as e:
+        return {"ok": False, "status": "tls_error", "latency_ms": 0, "error": f"TLS certificate verification failed: {e}"}
     except requests.exceptions.ConnectionError:
         return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": "Connection refused or server host unreachable"}
     except Exception as e:
@@ -158,17 +187,30 @@ def test_openmrs(
     ca_cert_pem: Optional[str] = None,
 ) -> Dict[str, Any]:
     norm_base = normalize_container_url(base_url)
-    url = f"{norm_base.rstrip('/')}/ws/rest/v1/session"
+    url = _normalize_openmrs_session_url(norm_base)
     start = time.time()
     verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
         verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="openmrs"
     )
     try:
         auth = (username, password) if username and password else None
-        res = requests.get(url, auth=auth, timeout=8, verify=verify_arg)
+        res, used_self_signed = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, timeout=8, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=ca_cert_pem,
+        )
         elapsed = round((time.time() - start) * 1000, 1)
         if res.status_code == 200:
-            data = res.json()
+            try:
+                data = res.json()
+            except ValueError:
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "latency_ms": elapsed,
+                    "error": "Server returned HTML or non-JSON instead of OpenMRS REST API. Verify the OpenMRS URL and port.",
+                }
             if data.get("authenticated") is True:
                 user_obj = data.get("user", {})
                 return {
@@ -177,7 +219,8 @@ def test_openmrs(
                     "latency_ms": elapsed,
                     "details": {
                         "user": user_obj.get("display", user_obj.get("username", "Authenticated")),
-                        "sessionId": data.get("sessionId", "")
+                        "sessionId": data.get("sessionId", ""),
+                        "tls": "self_signed_lan" if used_self_signed else "verified",
                     }
                 }
             else:
@@ -186,6 +229,8 @@ def test_openmrs(
             return {"ok": False, "status": "unauthorized", "latency_ms": elapsed, "error": "Invalid OpenMRS credentials (401)"}
         else:
             return {"ok": False, "status": "error", "latency_ms": elapsed, "error": f"OpenMRS HTTP {res.status_code}"}
+    except requests.exceptions.SSLError as e:
+        return {"ok": False, "status": "tls_error", "latency_ms": 0, "error": f"TLS certificate verification failed: {e}"}
     except requests.exceptions.ConnectionError:
         return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": "Connection refused or server host unreachable"}
     except Exception as e:
@@ -297,7 +342,12 @@ def test_redcap(
             "content": "version",
             "format": "json"
         }
-        res = requests.post(norm_base, data=payload, timeout=8, verify=verify_arg)
+        res, _ = request_with_tls_fallback(
+            lambda v: requests.post(norm_base, data=payload, timeout=8, verify=v),
+            norm_base,
+            verify_arg=verify_arg,
+            ca_cert_pem=ca_cert_pem,
+        )
         elapsed = round((time.time() - start) * 1000, 1)
         if res.status_code == 200 and res.text:
             return {
@@ -308,31 +358,65 @@ def test_redcap(
             }
         else:
             return {"ok": False, "status": "error", "latency_ms": elapsed, "error": f"REDCap response: {res.text[:100]}"}
+    except requests.exceptions.SSLError as e:
+        return {"ok": False, "status": "tls_error", "latency_ms": 0, "error": f"TLS certificate verification failed: {e}"}
     except requests.exceptions.ConnectionError:
         return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": "REDCap server host unreachable"}
     except Exception as e:
         return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
 
-def test_mediator(base_url: str) -> Dict[str, Any]:
-    norm_base = normalize_container_url(base_url)
-    url = f"{norm_base.rstrip('/')}/health"
-    start = time.time()
-    try:
-        res = requests.get(url, timeout=5)
-        elapsed = round((time.time() - start) * 1000, 1)
-        if res.status_code == 200:
-            return {
-                "ok": True,
-                "status": "connected",
-                "latency_ms": elapsed,
-                "details": res.json() if res.headers.get("content-type", "").startswith("application/json") else {"status": "healthy"}
-            }
-        else:
-            return {"ok": False, "status": "error", "latency_ms": elapsed, "error": f"Mediator HTTP {res.status_code}"}
-    except requests.exceptions.ConnectionError:
-        return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": "Mediator service not responding or offline"}
-    except Exception as e:
-        return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
+def test_mediator(
+    base_url: str,
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
+    norm_base = normalize_container_url(base_url).rstrip("/")
+    candidates = [f"{norm_base}/health"]
+    embedded_url = None
+    if not is_running_in_docker():
+        low = norm_base.lower()
+        if "mediator:8000" in low or low in ("http://localhost:8000", "http://127.0.0.1:8000"):
+            from backend.core.config import settings as _app_settings
+            if "mediator:8000" in low:
+                candidates.append("http://127.0.0.1:8000/health")
+            embedded_url = f"http://127.0.0.1:{_app_settings.BACKEND_PORT}/api/health"
+            if embedded_url not in candidates:
+                candidates.append(embedded_url)
+
+    verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
+        verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="mediator"
+    )
+    last_err = "Mediator service not responding or offline"
+    for url in candidates:
+        start = time.time()
+        try:
+            res, _ = request_with_tls_fallback(
+                lambda v: requests.get(url, timeout=4, verify=v),
+                url,
+                verify_arg=verify_arg,
+                ca_cert_pem=ca_cert_pem,
+            )
+            elapsed = round((time.time() - start) * 1000, 1)
+            if res.status_code == 200:
+                details = res.json() if res.headers.get("content-type", "").startswith("application/json") else {"status": "healthy"}
+                if embedded_url and url == embedded_url and isinstance(details, dict):
+                    details = {**details, "mode": "embedded_unified_mediator"}
+                return {
+                    "ok": True,
+                    "status": "connected",
+                    "latency_ms": elapsed,
+                    "details": details,
+                }
+            last_err = f"Mediator HTTP {res.status_code}"
+        except requests.exceptions.SSLError as e:
+            return {"ok": False, "status": "tls_error", "latency_ms": 0, "error": f"TLS certificate verification failed: {e}"}
+        except requests.exceptions.ConnectionError:
+            continue
+        except Exception as e:
+            last_err = str(e)
+            continue
+    return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": last_err}
 
 def test_system_connection(
     system: str,
@@ -356,6 +440,6 @@ def test_system_connection(
     elif sys_lower == "redcap":
         return test_redcap(norm_url, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     elif sys_lower == "mediator":
-        return test_mediator(norm_url)
+        return test_mediator(norm_url, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     else:
         return {"ok": False, "status": "unsupported", "error": f"Unknown system {system}"}

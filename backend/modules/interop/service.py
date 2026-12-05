@@ -257,10 +257,11 @@ def get_visit_types(
         base_url = url or creds["base_url"]
         user = username or creds["username"]
         pw = password or creds["password"]
+        emr_tls = creds.get("tls_verify", True)
         if system.lower() in ("o3", "openmrs3"):
-            api = create_o3_api(base_url, user, pw)
+            api = create_o3_api(base_url, user, pw, tls_verify=emr_tls)
         else:
-            api = create_openmrs_api(base_url, user, pw)
+            api = create_openmrs_api(base_url, user, pw, tls_verify=emr_tls)
         vts = api.get_visit_types()
         results = [{"name": vt.get("name", ""), "uuid": vt.get("uuid", "")} for vt in vts if vt.get("name")]
         return results if results else default_types

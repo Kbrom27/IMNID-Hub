@@ -66,7 +66,11 @@ class OpenMRSClient:
 
     def __init__(self, base_url: str, username: str, password: str):
         self.base_url = base_url.rstrip("/")
-        self.session = requests.Session()
+        try:
+            from backend.core.tls import LanAwareSession
+            self.session = LanAwareSession()
+        except Exception:
+            self.session = requests.Session()
         self.session.auth = (username, password)
         self.session.headers.update(
             {

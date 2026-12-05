@@ -86,7 +86,7 @@ const MediatorPage = () => {
 
   const checkMediatorHealth = async () => {
     try {
-      const res = await fetch('/api/v1/connections/test', {
+      const res = await fetch('/api/connections/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeader() },
         body: JSON.stringify({ system: 'mediator' }),
