@@ -171,6 +171,22 @@ def is_on_or_after_visit(date_val: Optional[str], visit_date: str) -> bool:
     return str(date_val)[:10] >= str(visit_date)[:10]
 
 
+def is_within_visit_window(
+    date_val: Optional[str],
+    visit_start: str,
+    visit_end: Optional[str] = None,
+) -> bool:
+    """Enforce bounded temporal visit window [visit_start, visit_end] for multi-visit longitudinal isolation."""
+    if not date_val:
+        return True
+    day = str(date_val)[:10]
+    if visit_start and day < str(visit_start)[:10]:
+        return False
+    if visit_end and day > str(visit_end)[:10]:
+        return False
+    return True
+
+
 def split_obs_display(obs: Dict) -> Tuple[str, str]:
     display = str(obs.get("display") or "").strip()
     if not display:
@@ -537,8 +553,9 @@ def get_patients_by_visit_type(
     visit_type_uuid: str,
     visit_start_date: Optional[str],
     visit_end_date: Optional[str],
-) -> List[Tuple[str, str, str]]:
-    patients: List[Tuple[str, str, str]] = []
+    include_visit_end: bool = False,
+) -> List[Tuple]:
+    patients: List[Tuple] = []
     seen = set()
 
     for visit in visits:
@@ -548,11 +565,20 @@ def get_patients_by_visit_type(
             continue
         patient = visit.get("patient") or {}
         patient_uuid = patient.get("uuid")
-        if patient_uuid and patient_uuid not in seen:
-            seen.add(patient_uuid)
-            raw_date = visit.get("startDatetime") or visit.get("startDate") or ""
-            visit_date = raw_date[:10] if isinstance(raw_date, str) else ""
-            patients.append((patient_uuid, patient.get("display", ""), visit_date))
+        if not patient_uuid:
+            continue
+        raw_date = visit.get("startDatetime") or visit.get("startDate") or ""
+        visit_date = raw_date[:10] if isinstance(raw_date, str) else ""
+        raw_stop = visit.get("stopDatetime") or visit.get("stopDate") or ""
+        stop_date = raw_stop[:10] if isinstance(raw_stop, str) and raw_stop else (visit_end_date or "")
+        # Support multi-visit longitudinal patients keyed on (patient_uuid, visit_date)
+        visit_key = (patient_uuid, visit_date)
+        if visit_key not in seen:
+            seen.add(visit_key)
+            if include_visit_end:
+                patients.append((patient_uuid, patient.get("display", ""), visit_date, stop_date))
+            else:
+                patients.append((patient_uuid, patient.get("display", ""), visit_date))
 
     return patients
 
@@ -564,6 +590,7 @@ def build_patient_row(
     org_unit_code: str,
     program_value: str,
     visit_date: str = "",
+    visit_end_date: Optional[str] = None,
 ) -> Tuple[List[str], Dict[str, str]]:
     patient_id = clean_mrn_identifier(display.split(" - ", 1)[0].strip())
     record_id = build_record_id(org_unit_code, patient_id)
@@ -582,22 +609,26 @@ def build_patient_row(
     encounters = api.get_patient_encounters(patient_uuid)
     direct_orders = api.get_patient_orders(patient_uuid)
 
-    if visit_date:
+    if visit_date or visit_end_date:
         encounters = [
             enc for enc in encounters
-            if is_on_or_after_visit(enc.get("encounterDatetime") or enc.get("encounterDate"), visit_date)
+            if is_within_visit_window(enc.get("encounterDatetime") or enc.get("encounterDate"), visit_date, visit_end_date)
         ]
         filtered_obs = []
         for obs in obs_list:
             obs_dt = obs.get("obsDatetime")
             if not obs_dt and isinstance(obs.get("encounter"), dict):
                 obs_dt = obs.get("encounter", {}).get("encounterDatetime")
-            if is_on_or_after_visit(obs_dt, visit_date):
+            if is_within_visit_window(obs_dt, visit_date, visit_end_date):
                 filtered_obs.append(obs)
         obs_list = filtered_obs
         direct_orders = [
             ord_item for ord_item in direct_orders
-            if is_on_or_after_visit(ord_item.get("dateActivated") or ord_item.get("dateCreated") or ord_item.get("scheduledDate"), visit_date)
+            if is_within_visit_window(
+                ord_item.get("dateActivated") or ord_item.get("dateCreated") or ord_item.get("scheduledDate"),
+                visit_date,
+                visit_end_date,
+            )
         ]
 
     encounter_obs_entries = flatten_encounter_obs(encounters)
@@ -677,19 +708,25 @@ def build_patient_row(
 
 def write_patients_csv(
     api: ApiClient,
-    patients: Sequence[Tuple[str, str, str]],
+    patients: Sequence[Tuple],
     output_filename: Path,
     org_unit_code: str,
     program_value: str,
     fetch_concurrency: int = 12,
+    cancel_event=None,
 ) -> int:
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
     buffered_rows: List[Tuple[List[str], Dict[str, str]]] = []
 
     with ThreadPoolExecutor(max_workers=max(1, fetch_concurrency)) as executor:
-        futures = {
-            executor.submit(
+        futures = {}
+        for item in patients:
+            patient_uuid = item[0]
+            display = item[1]
+            visit_date = item[2] if len(item) > 2 else ""
+            visit_end_date = item[3] if len(item) > 3 else None
+            fut = executor.submit(
                 build_patient_row,
                 api,
                 patient_uuid,
@@ -697,11 +734,18 @@ def write_patients_csv(
                 org_unit_code,
                 program_value,
                 visit_date,
-            ): (patient_uuid, display)
-            for patient_uuid, display, visit_date in patients
-        }
+                visit_end_date,
+            )
+            futures[fut] = (patient_uuid, display)
 
         for future in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                executor.shutdown(wait=False, cancel_futures=True)
+                try:
+                    from core.context import PipelineCancelledError
+                except ImportError:
+                    from backend.modules.interop.core.context import PipelineCancelledError
+                raise PipelineCancelledError("Extraction cancelled by operator.")
             fixed_row, obs_values = future.result()
             if not fixed_row:
                 continue

@@ -66,6 +66,7 @@ services:
       - "${MEDIATOR_PORT:-8000}:8000"
     volumes:
       - ./mediator:/app
+      - ./backend:/app/backend:ro
       - imnid_checkpoints:/data/checkpoints
       - imnid_exports:/data/exports
     healthcheck:

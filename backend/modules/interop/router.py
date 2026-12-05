@@ -9,8 +9,18 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from backend.core.config import settings
-from backend.routers.auth import get_current_user
+from backend.core.database import list_checkpoints, list_openhim_audit_logs
+from backend.routers.auth import get_current_user, require_admin, require_operator
 from backend.core.jobs.engine import job_engine
+from backend.modules.interop.openhim import build_openhim_mediator_config, register_openhim_mediator
+from backend.modules.interop.scheduler import (
+    create_schedule,
+    delete_schedule,
+    get_schedule,
+    list_schedules,
+    trigger_schedule_now,
+    update_schedule,
+)
 from backend.modules.interop.service import (
     get_dhis2_credentials,
     get_emr_credentials,
@@ -50,6 +60,7 @@ class ExportRequest(BaseModel):
     end_date: str
     output_dir: Optional[str] = None
     filename: Optional[str] = None
+    extraction_mode: str = "auto"  # "auto" (FHIR R4 + REST), "fhir", or "rest"
 
 
 class TransformRequest(BaseModel):
@@ -78,6 +89,9 @@ class ImportRequest(BaseModel):
     input_csv_path: Optional[str] = None
     input_csv: Optional[str] = None
     dry_run: bool = False
+    use_tracker_api: bool = True
+    batch_size: int = 50
+    atomic_mode: str = "OBJECT"
 
 
 class SyncPipelineRequest(BaseModel):
@@ -102,13 +116,58 @@ class SyncPipelineRequest(BaseModel):
     dict_path: Optional[str] = None
     value_mapping_path: Optional[str] = None
     mapping_mode: Optional[str] = "upload"  # "system" or "upload"
-
+    extraction_mode: str = "auto"  # "auto", "fhir", or "rest" (O3)
+    use_tracker_api: bool = True
+    batch_size: int = 50
+    atomic_mode: str = "OBJECT"
 
 
 class ResumeRequest(BaseModel):
     dhis2_url: Optional[str] = None
     dhis2_username: Optional[str] = None
     dhis2_password: Optional[str] = None
+    checkpoint_key: Optional[str] = None
+    use_tracker_api: bool = True
+    batch_size: int = 50
+
+
+class ScheduleCreateRequest(BaseModel):
+    name: str
+    system: str = "bahmni"  # "bahmni" or "o3"
+    extraction_mode: str = "auto"
+    facility_name: str
+    facility_code: Optional[str] = ""
+    visit_type_name: str
+    dhis2_target: str = "online"
+    cron_expr: str = "0 2 * * *"
+    lookback_days: int = 1
+    mapping_mode: str = "upload"
+    dry_run: bool = False
+    use_tracker_api: bool = True
+    enabled: bool = True
+
+
+class ScheduleUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    system: Optional[str] = None
+    extraction_mode: Optional[str] = None
+    facility_name: Optional[str] = None
+    facility_code: Optional[str] = None
+    visit_type_name: Optional[str] = None
+    dhis2_target: Optional[str] = None
+    cron_expr: Optional[str] = None
+    lookback_days: Optional[int] = None
+    mapping_mode: Optional[str] = None
+    dry_run: Optional[bool] = None
+    use_tracker_api: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class OpenHIMRegisterRequest(BaseModel):
+    core_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    verify_tls: Optional[bool] = True
 
 
 class ValueMappingUpdateRequest(BaseModel):
@@ -152,18 +211,23 @@ def fetch_visit_types(
 @router.post("/upload")
 async def upload_interop_file(
     file: UploadFile = File(...),
-    current_user: Dict = Depends(get_current_user),
+    current_user: Dict = Depends(require_operator),
 ):
+    safe_name = Path(file.filename or "upload.bin").name
+    if not safe_name or safe_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid upload filename.")
     upload_dir = settings.uploads_dir
     upload_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = upload_dir / file.filename
+    dest_path = (upload_dir / safe_name).resolve()
+    if dest_path.parent != upload_dir.resolve():
+        raise HTTPException(status_code=400, detail="Upload destination escapes sandbox directory.")
 
     with open(dest_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
     return {
         "status": "success",
-        "filename": file.filename,
+        "filename": safe_name,
         "filepath": str(dest_path),
         "size": dest_path.stat().st_size,
     }
@@ -369,7 +433,7 @@ def sync_status(current_user: Dict = Depends(get_current_user)):
 # Bahmni Workflows: 1. Export, 2. Transform, 3. Import, 4. Sync
 # ==============================================================================
 @router.post("/bahmni/export")
-def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(require_operator)):
     emr_creds = get_emr_credentials("bahmni")
     resolved_emr_url = req.emr_base_url or emr_creds["base_url"]
     resolved_emr_user = req.emr_username or emr_creds["username"]
@@ -402,7 +466,7 @@ def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(get_c
 
 
 @router.post("/bahmni/transform")
-def trigger_bahmni_transform(req: TransformRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_bahmni_transform(req: TransformRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
         raise HTTPException(status_code=400, detail="Input CSV file path is required.")
@@ -467,7 +531,7 @@ def verify_bahmni_system_mappings(current_user: Dict = Depends(get_current_user)
 
 
 @router.post("/bahmni/import")
-def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
         raise HTTPException(status_code=400, detail="Input CSV file path is required.")
@@ -490,6 +554,10 @@ def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(get_c
             "dhis2_password": resolved_dhis2_pass,
             "input_csv_path": input_csv,
             "dry_run": req.dry_run,
+            "use_tracker_api": req.use_tracker_api,
+            "batch_size": req.batch_size,
+            "atomic_mode": req.atomic_mode,
+            "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
         },
         user_id=current_user.get("username", "system"),
     )
@@ -498,7 +566,7 @@ def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(get_c
 
 @router.post("/bahmni/sync")
 @router.post("/sync/bahmni")
-def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(require_operator)):
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
     target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
     dhis2_creds = get_dhis2_credentials(target_key)
@@ -544,6 +612,11 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(g
             "dict_path": req.dict_path,
             "value_mapping_path": req.value_mapping_path,
             "mapping_mode": req.mapping_mode or "upload",
+            "use_tracker_api": req.use_tracker_api,
+            "batch_size": req.batch_size,
+            "atomic_mode": req.atomic_mode,
+            "emr_tls_verify": emr_creds.get("tls_verify", True),
+            "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
         },
         user_id=current_user.get("username", "system"),
     )
@@ -555,7 +628,7 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(g
 # OpenMRS 3 Workflows: 1. Export, 2. Transform, 3. Import, 4. Sync
 # ==============================================================================
 @router.post("/o3/export")
-def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(require_operator)):
     emr_creds = get_emr_credentials("o3")
     resolved_emr_url = req.emr_base_url or emr_creds["base_url"]
     resolved_emr_user = req.emr_username or emr_creds["username"]
@@ -581,6 +654,7 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(get_curre
             "end_date": req.end_date,
             "output_dir": req.output_dir,
             "filename": req.filename,
+            "extraction_mode": req.extraction_mode,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -588,7 +662,7 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(get_curre
 
 
 @router.post("/o3/transform")
-def trigger_o3_transform(req: TransformRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_o3_transform(req: TransformRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
         raise HTTPException(status_code=400, detail="Input CSV file path is required.")
@@ -649,7 +723,7 @@ def verify_o3_mappings(current_user: Dict = Depends(get_current_user)):
 
 
 @router.post("/o3/import")
-def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
         raise HTTPException(status_code=400, detail="Input CSV file path is required.")
@@ -672,6 +746,10 @@ def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(get_curre
             "dhis2_password": resolved_dhis2_pass,
             "input_csv_path": input_csv,
             "dry_run": req.dry_run,
+            "use_tracker_api": req.use_tracker_api,
+            "batch_size": req.batch_size,
+            "atomic_mode": req.atomic_mode,
+            "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
         },
         user_id=current_user.get("username", "system"),
     )
@@ -680,7 +758,7 @@ def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(get_curre
 
 @router.post("/o3/sync")
 @router.post("/sync/o3")
-def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(require_operator)):
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
     target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
     dhis2_creds = get_dhis2_credentials(target_key)
@@ -722,6 +800,12 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(get_c
             "output_dir": req.output_dir,
             "export_filename": req.export_filename,
             "transform_filename": req.transform_filename,
+            "extraction_mode": req.extraction_mode,
+            "use_tracker_api": req.use_tracker_api,
+            "batch_size": req.batch_size,
+            "atomic_mode": req.atomic_mode,
+            "emr_tls_verify": emr_creds.get("tls_verify", True),
+            "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
         },
         user_id=current_user.get("username", "system"),
     )
@@ -730,10 +814,10 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(get_c
 
 
 # ==============================================================================
-# Resume & Mappings Endpoints
+# Resume, Checkpoints, Schedules, OpenHIM Governance & Mappings Endpoints
 # ==============================================================================
 @router.post("/sync/resume")
-def trigger_resume_sync(req: ResumeRequest, current_user: Dict = Depends(get_current_user)):
+def trigger_resume_sync(req: ResumeRequest, current_user: Dict = Depends(require_operator)):
     job_title = "Resume Interrupted Direct Sync"
     job_id = job_engine.submit_job(
         title=job_title,
@@ -743,10 +827,124 @@ def trigger_resume_sync(req: ResumeRequest, current_user: Dict = Depends(get_cur
             "dhis2_url": req.dhis2_url,
             "dhis2_username": req.dhis2_username,
             "dhis2_password": req.dhis2_password,
+            "checkpoint_key": req.checkpoint_key,
+            "use_tracker_api": req.use_tracker_api,
+            "batch_size": req.batch_size,
         },
         user_id=current_user.get("username", "system"),
     )
     return {"job_id": job_id, "title": job_title, "status": "submitted"}
+
+
+@router.get("/checkpoints")
+def get_interop_checkpoints(
+    limit: int = Query(default=25, ge=1, le=200),
+    current_user: Dict = Depends(get_current_user),
+):
+    return {"checkpoints": list_checkpoints("interop", limit=limit)}
+
+
+@router.get("/schedules")
+def get_interop_schedules(current_user: Dict = Depends(get_current_user)):
+    return {"schedules": list_schedules()}
+
+
+@router.post("/schedules")
+def create_interop_schedule(
+    req: ScheduleCreateRequest,
+    current_user: Dict = Depends(require_operator),
+):
+    try:
+        sched = create_schedule(
+            name=req.name,
+            system=req.system,
+            extraction_mode=req.extraction_mode,
+            facility_name=req.facility_name,
+            facility_code=req.facility_code or "",
+            visit_type_name=req.visit_type_name,
+            dhis2_target=req.dhis2_target,
+            cron_expr=req.cron_expr,
+            lookback_days=req.lookback_days,
+            mapping_mode=req.mapping_mode,
+            dry_run=req.dry_run,
+            use_tracker_api=req.use_tracker_api,
+            enabled=req.enabled,
+            created_by=current_user.get("username", "system"),
+        )
+        return {"status": "created", "schedule": sched}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/schedules/{schedule_id}")
+def update_interop_schedule(
+    schedule_id: str,
+    req: ScheduleUpdateRequest,
+    current_user: Dict = Depends(require_operator),
+):
+    try:
+        updated = update_schedule(schedule_id, req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    return {"status": "updated", "schedule": updated}
+
+
+@router.delete("/schedules/{schedule_id}")
+def delete_interop_schedule(
+    schedule_id: str,
+    current_user: Dict = Depends(require_operator),
+):
+    if not delete_schedule(schedule_id):
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    return {"status": "deleted", "schedule_id": schedule_id}
+
+
+@router.post("/schedules/{schedule_id}/run")
+def run_interop_schedule_now(
+    schedule_id: str,
+    current_user: Dict = Depends(require_operator),
+):
+    try:
+        res = trigger_schedule_now(schedule_id, triggered_by=current_user.get("username", "operator"))
+        return {"status": "submitted", **res}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+
+
+@router.get("/openhim/config")
+def get_openhim_descriptor(current_user: Dict = Depends(get_current_user)):
+    return {
+        "mediator": build_openhim_mediator_config(mediator_port=settings.BACKEND_PORT),
+        "tls_verify_default": settings.TLS_VERIFY_DEFAULT,
+        "openhim_core_configured": bool((settings.OPENHIM_CORE_URL or "").strip()),
+        "channel_auth_configured": bool((settings.OPENHIM_SHARED_SECRET or "").strip()),
+    }
+
+
+@router.post("/openhim/register")
+def trigger_openhim_register(
+    req: OpenHIMRegisterRequest,
+    current_user: Dict = Depends(require_admin),
+):
+    try:
+        return register_openhim_mediator(
+            core_url=req.core_url,
+            username=req.username,
+            password=req.password,
+            verify_tls=req.verify_tls,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OpenHIM registration failed: {exc}")
+
+
+@router.get("/openhim/audit")
+def get_openhim_audit_trail(
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: Dict = Depends(get_current_user),
+):
+    return {"logs": list_openhim_audit_logs(limit=limit)}
 
 
 @router.get("/mappings/values")
@@ -762,7 +960,7 @@ def get_values(
 @router.put("/mappings/values")
 def update_values(
     payload: ValueMappingUpdateRequest,
-    current_user: Dict = Depends(get_current_user),
+    current_user: Dict = Depends(require_operator),
 ):
     return save_value_mappings(
         payload.system,
@@ -784,7 +982,7 @@ def get_backups(
 @router.post("/mappings/values/restore")
 def restore_backup(
     payload: RestoreBackupRequest,
-    current_user: Dict = Depends(get_current_user),
+    current_user: Dict = Depends(require_operator),
 ):
     try:
         return restore_value_mapping_backup(payload.system, payload.program, payload.backup_filename)

@@ -4,7 +4,10 @@ import csv
 from collections import OrderedDict
 from itertools import chain
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from backend.modules.interop.core.context import PipelineContext
 
 try:
     from config import (
@@ -40,7 +43,13 @@ try:
         apply_neonatal_investigation_transform,
     )
     from transform.mapping import load_program_fields
-    from transform.matcher import order_mapping_fields, resolve_program_sources, select_mapping_field
+    from transform.matcher import (
+        build_target_field_index,
+        order_mapping_fields,
+        order_mapping_fields_from_index,
+        resolve_program_sources,
+        select_mapping_field,
+    )
     from transform.normalizers import normalize_tracker_value
 except ImportError:
     from backend.modules.interop.transform.investigations import (
@@ -48,7 +57,13 @@ except ImportError:
         apply_neonatal_investigation_transform,
     )
     from backend.modules.interop.transform.mapping import load_program_fields
-    from backend.modules.interop.transform.matcher import order_mapping_fields, resolve_program_sources, select_mapping_field
+    from backend.modules.interop.transform.matcher import (
+        build_target_field_index,
+        order_mapping_fields,
+        order_mapping_fields_from_index,
+        resolve_program_sources,
+        select_mapping_field,
+    )
     from backend.modules.interop.transform.normalizers import normalize_tracker_value
 
 try:
@@ -171,6 +186,7 @@ def transform_rows(
     input_path: Path,
     output_path: Path,
     progress_callback=None,
+    pipeline_ctx: Optional["PipelineContext"] = None,
 ) -> tuple[int, Dict[str, int], Dict[str, List[str]]]:
     try:
         from config import normalize_program_value
@@ -178,6 +194,8 @@ def transform_rows(
         from backend.modules.interop.config import normalize_program_value
 
     raise_csv_field_limit()
+    if pipeline_ctx is not None:
+        pipeline_ctx.check_cancelled()
 
     with input_path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
@@ -204,18 +222,30 @@ def transform_rows(
                 writer.writeheader()
             return 0, {MATERNAL_PROGRAM: 0, NEONATAL_PROGRAM: 0, "skipped": 0}, {}
 
-        selected_program = normalize_program_value(first_row.get("program", ""))
-        if selected_program not in PROGRAM_SPECS:
+        selected_program = (
+            pipeline_ctx.program
+            if pipeline_ctx is not None
+            else normalize_program_value(first_row.get("program", ""))
+        )
+        if pipeline_ctx is None and selected_program not in PROGRAM_SPECS:
             raise RuntimeError(
                 "The first data row has an unknown program value: "
                 f"{first_row.get('program', '')!r}."
             )
-        program_fields = load_program_fields([selected_program])
+        program_fields = load_program_fields([selected_program], pipeline_ctx=pipeline_ctx)
         resolved_fields, missing_fields = resolve_program_sources(
             program_fields,
             input_headers,
             [selected_program],
+            pipeline_ctx=pipeline_ctx,
         )
+        # Pre-index resolved fields by target_header for O(1) per-cell dispatch
+        target_indexes = {
+            prog: build_target_field_index(fields)
+            for prog, fields in resolved_fields.items()
+        }
+        val_map_path = pipeline_ctx.value_mapping_path if pipeline_ctx is not None else None
+
         rows_to_write: List[OrderedDict[str, str]] = []
         counts = {MATERNAL_PROGRAM: 0, NEONATAL_PROGRAM: 0, "skipped": 0}
         ordered_target_headers = deduplicate(
@@ -236,6 +266,8 @@ def transform_rows(
             progress_callback(0, total_input_rows, f"Transforming {total_input_rows} row(s)...")
 
         for row_idx, row in enumerate(all_input_rows, start=1):
+            if pipeline_ctx is not None:
+                pipeline_ctx.check_cancelled()
             program_value = normalize_program_value(row.get("program", ""))
             gender = row.get("gender", "")
             age = row.get("age")
@@ -253,6 +285,7 @@ def transform_rows(
                 continue
 
             row_org_unit = blank_to_empty(row.get("org_unit", ""))
+            prog_target_index = target_indexes[program_value]
 
             transformed_row: OrderedDict[str, str] = OrderedDict()
             for column in SPECIAL_COLUMNS:
@@ -264,8 +297,8 @@ def transform_rows(
                 transformed_row[target_header] = ""
 
             for target_header in ordered_target_headers:
-                source_fields = order_mapping_fields(
-                    resolved_fields[program_value],
+                source_fields = order_mapping_fields_from_index(
+                    prog_target_index,
                     row_org_unit,
                     target_header,
                 )
@@ -289,6 +322,7 @@ def transform_rows(
                     options_text=selected_field.options_text,
                     target_header=selected_field.target_header,
                     program=program_value,
+                    value_mapping_path=val_map_path,
                 )
 
             if program_value == MATERNAL_PROGRAM:

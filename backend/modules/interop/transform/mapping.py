@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from backend.modules.interop.core.context import PipelineContext
 
 try:
     from config import (
@@ -76,6 +80,21 @@ FIELD_SOURCE_ALIASES = {
     "neonate last name": "family_name",
     "neonate mrn": "patient_id",
     "neonate sex": "gender",
+    "mothers first name": "first_name",
+    "mother first name": "first_name",
+    "mothers father name": "middle_name_local",
+    "mother father name": "middle_name_local",
+    "mothers grandfather name": "family_name",
+    "mother grandfather name": "family_name",
+    "mothers adress": "address1",
+    "mother adress": "address1",
+    "mothers address": "address1",
+    "age": "age",
+    "mothers phone number": "primary_contact",
+    "mother phone number": "primary_contact",
+    "mrn": "patient_id",
+    "education level": "education_details",
+    "occupation": "occupation",
 }
 
 _user_mapping_excel_path: Optional[Path] = None
@@ -147,16 +166,131 @@ def source_column_org_unit(header: str) -> str:
     return " ".join(facility_tokens) or header.strip()
 
 
-def read_dictionary_fields(path: Path) -> Dict[Tuple[str, str], DictionaryField]:
+def _normalize_stage_name(stage_name: str, normalize_o3: bool = False) -> str:
+    cleaned = str(stage_name or "").strip()
+    if not normalize_o3 or not cleaned:
+        return cleaned
+    try:
+        from core.context import normalize_stage_name
+    except ImportError:
+        from backend.modules.interop.core.context import normalize_stage_name
+    return normalize_stage_name(cleaned)
+
+
+def read_dictionary_fields(
+    path: Path,
+    program_value: str = "",
+    normalize_o3_stages: bool = False,
+) -> Dict[Tuple[str, str], DictionaryField]:
+    if path.suffix.lower() == ".json":
+        with path.open("r", encoding="utf-8") as f:
+            meta = json.load(f)
+        de_map = {de["id"]: de for de in meta.get("dataElements", [])}
+        stage_map = {ps["id"]: ps for ps in meta.get("programStages", [])}
+        opt_lookup = {o["id"]: o for o in meta.get("options", [])}
+        optset_map = {os_item["id"]: os_item for os_item in meta.get("optionSets", [])}
+
+        allowed_ids = {"aLoraiFNkng", "QYJKpoUeg9F"}
+        allowed_names = {"maternal inpatient data", "neonatal care form"}
+        prog = None
+        target_name = program_value.split("/")[0].strip().lower() if program_value else ""
+        target_id = program_value.split("/")[1].strip() if "/" in program_value else ""
+        for p in meta.get("programs", []):
+            p_id = p.get("id", "")
+            p_name = p.get("name", "").lower()
+            if p_id not in allowed_ids and not any(allowed in p_name for allowed in allowed_names):
+                continue
+            if target_id and p_id == target_id:
+                prog = p
+                break
+            if target_name and (target_name in p_name or p_name in target_name):
+                prog = p
+                break
+        if not prog:
+            return {}
+
+        fields: Dict[Tuple[str, str], DictionaryField] = {}
+        for ps_ref in prog.get("programStages", []):
+            stage = stage_map.get(ps_ref["id"], {})
+            stage_name = _normalize_stage_name(stage.get("name", ""), normalize_o3=True)
+            if not stage_name:
+                continue
+            for ps_de in stage.get("programStageDataElements", []):
+                de_id = ps_de.get("dataElement", {}).get("id")
+                de = de_map.get(de_id, {})
+                data_element_name = de.get("name", "").strip()
+                if not data_element_name:
+                    continue
+                form_name = de.get("formName", "") or data_element_name
+                data_type = de.get("valueType", "")
+                opt_set = de.get("optionSet")
+                options_str = ""
+                if opt_set:
+                    os_obj = optset_map.get(opt_set.get("id"), {})
+                    opt_parts = []
+                    for o_ref in os_obj.get("options", []):
+                        o_obj = opt_lookup.get(o_ref.get("id"), {})
+                        c = str(o_obj.get("code") or "").strip()
+                        n = str(o_obj.get("name") or "").strip()
+                        if c and n and c != n:
+                            opt_parts.append(f"{c}:{n}")
+                        elif c or n:
+                            opt_parts.append(c or n)
+                    options_str = "; ".join(opt_parts)
+                fields[(stage_name, data_element_name)] = DictionaryField(
+                    stage_name=stage_name,
+                    data_element_name=data_element_name,
+                    data_element_id=de_id,
+                    form_name=form_name,
+                    data_type=data_type,
+                    options_text=options_str,
+                )
+        tea_lookup = {tea["id"]: tea for tea in meta.get("trackedEntityAttributes", [])}
+        for p_tea in prog.get("programTrackedEntityAttributes", []):
+            tea_ref = p_tea.get("trackedEntityAttribute", {})
+            t_id = tea_ref.get("id", "")
+            full_tea = tea_lookup.get(t_id, {})
+            t_name = full_tea.get("name") or tea_ref.get("name") or p_tea.get("displayName") or ""
+            for prefix in ("neonatal care form", "maternal inpatient data"):
+                if t_name.lower().startswith(prefix):
+                    t_name = t_name[len(prefix):].strip()
+            if not t_name:
+                continue
+            form_name = full_tea.get("formName") or t_name
+            data_type = full_tea.get("valueType") or tea_ref.get("valueType", "TEXT")
+            opt_set = full_tea.get("optionSet") or tea_ref.get("optionSet")
+            options_str = ""
+            if opt_set:
+                os_obj = optset_map.get(opt_set.get("id"), {})
+                opt_parts = []
+                for o_ref in os_obj.get("options", []):
+                    o_obj = opt_lookup.get(o_ref.get("id"), {})
+                    c = str(o_obj.get("code") or "").strip()
+                    n = str(o_obj.get("name") or "").strip()
+                    if c and n and c != n:
+                        opt_parts.append(f"{c}:{n}")
+                    elif c or n:
+                        opt_parts.append(c or n)
+                options_str = "; ".join(opt_parts)
+            fields[("Tracked Entity Attributes", t_name)] = DictionaryField(
+                stage_name="Tracked Entity Attributes",
+                data_element_name=t_name,
+                data_element_id=t_id,
+                form_name=form_name,
+                data_type=data_type,
+                options_text=options_str,
+            )
+        return fields
+
     rows = read_xlsx_rows(path)
     if not rows:
         raise RuntimeError(f"No rows were found in {path.name}.")
 
     headers = rows[0]
-    fields: Dict[Tuple[str, str], DictionaryField] = {}
+    fields = {}
     for row in rows[1:]:
         item = row_to_dict(row, headers)
-        stage_name = item.get("Stage Name", "").strip()
+        stage_name = _normalize_stage_name(item.get("Stage Name", "").strip(), normalize_o3=normalize_o3_stages)
         data_element_name = item.get("Data Element Name", "").strip()
         if not stage_name or not data_element_name:
             continue
@@ -171,7 +305,12 @@ def read_dictionary_fields(path: Path) -> Dict[Tuple[str, str], DictionaryField]
     return fields
 
 
-def read_mapping_fields(path: Path, dictionary_fields: Dict[Tuple[str, str], DictionaryField]) -> List[MappingField]:
+def read_mapping_fields(
+    path: Path,
+    dictionary_fields: Dict[Tuple[str, str], DictionaryField],
+    *,
+    allow_unlisted_text: bool = False,
+) -> List[MappingField]:
     rows = read_xlsx_rows(path)
     if not rows:
         raise RuntimeError(f"No rows were found in {path.name}.")
@@ -208,7 +347,17 @@ def read_mapping_fields(path: Path, dictionary_fields: Dict[Tuple[str, str], Dic
 
         dictionary_field = dictionary_fields.get((stage_name, data_element_name))
         if dictionary_field is None:
-            continue
+            if allow_unlisted_text:
+                dictionary_field = DictionaryField(
+                    stage_name=stage_name,
+                    data_element_name=data_element_name,
+                    data_element_id="",
+                    form_name=data_element_name,
+                    data_type="TEXT",
+                    options_text="",
+                )
+            else:
+                continue
 
         target_header = f"{stage_name}{HEADER_SEPARATOR}{data_element_name}"
         for source_column in source_headers:
@@ -281,18 +430,38 @@ def add_dictionary_stage_fallbacks(
     return fields
 
 
-def load_program_fields(programs: Optional[Sequence[str]] = None) -> Dict[str, List[MappingField]]:
-    from typing import Sequence
-
+def load_program_fields(
+    programs: Optional[Sequence[str]] = None,
+    pipeline_ctx: Optional["PipelineContext"] = None,
+) -> Dict[str, List[MappingField]]:
     program_fields: Dict[str, List[MappingField]] = {}
-    selected_programs = programs or tuple(PROGRAM_SPECS.keys())
+    if pipeline_ctx is not None:
+        specs = pipeline_ctx.program_specs()
+        selected_programs = [pipeline_ctx.program]
+        is_o3 = pipeline_ctx.is_o3
+    else:
+        specs = PROGRAM_SPECS
+        selected_programs = [programs] if isinstance(programs, str) else (programs or tuple(PROGRAM_SPECS.keys()))
+        is_o3 = False
+
     for program in selected_programs:
-        spec = PROGRAM_SPECS[program]
-        dictionary_fields = read_dictionary_fields(spec["dictionary_path"])
-        mapping_fields = read_mapping_fields(spec["mapping_path"], dictionary_fields)
-        program_fields[program] = add_dictionary_stage_fallbacks(
-            program,
-            mapping_fields,
-            dictionary_fields,
+        spec = specs[program]
+        dictionary_fields = read_dictionary_fields(
+            spec["dictionary_path"],
+            program_value=program,
+            normalize_o3_stages=is_o3,
         )
+        mapping_fields = read_mapping_fields(
+            spec["mapping_path"],
+            dictionary_fields,
+            allow_unlisted_text=is_o3,
+        )
+        if is_o3 and program == NEONATAL_PROGRAM:
+            program_fields[program] = mapping_fields
+        else:
+            program_fields[program] = add_dictionary_stage_fallbacks(
+                program,
+                mapping_fields,
+                dictionary_fields,
+            )
     return program_fields

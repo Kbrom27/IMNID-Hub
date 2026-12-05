@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
+from functools import lru_cache
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 try:
@@ -88,7 +90,8 @@ def _is_configured_option(value: str, options_text: str) -> bool:
     )
 
 
-def parse_options(options_text: str) -> Tuple[Dict[str, str], Dict[str, str], List[Tuple[Tuple[str, ...], str]]]:
+@lru_cache(maxsize=4096)
+def parse_options(options_text: str) -> Tuple[Dict[str, str], Dict[str, str], Tuple[Tuple[Tuple[str, ...], str], ...]]:
     code_map: Dict[str, str] = {}
     label_map: Dict[str, str] = {}
     token_map: List[Tuple[Tuple[str, ...], str]] = []
@@ -122,7 +125,7 @@ def parse_options(options_text: str) -> Tuple[Dict[str, str], Dict[str, str], Li
         if norm_canon:
             label_map.setdefault(norm_canon, canonical)
         token_map.append((token_signature(canonical), canonical))
-    return code_map, label_map, token_map
+    return code_map, label_map, tuple(token_map)
 
 
 def normalize_boolean_token(value: str) -> Optional[str]:
@@ -191,6 +194,7 @@ def normalize_option_value(
     options_text: str,
     target_header: str,
     program: str = "",
+    value_mapping_path: Optional[Path] = None,
 ) -> str:
     code_map, label_map, token_map = parse_options(options_text)
     parts = split_export_values(raw_value)
@@ -203,7 +207,7 @@ def normalize_option_value(
     for part in parts if multi_value else [parts[-1]]:
         if part.casefold() in BLANK_MARKERS and not _is_configured_option(part, options_text):
             continue
-        ext_part = resolve_external_value_mapping(part, target_header, program)
+        ext_part = resolve_external_value_mapping(part, target_header, program, value_mapping_path=value_mapping_path)
         if ext_part:
             mapped_values.append(ext_part)
             continue
@@ -322,6 +326,7 @@ def normalize_tracker_value(
     options_text: str,
     target_header: str = "",
     program: str = "",
+    value_mapping_path: Optional[Path] = None,
 ) -> str:
     value = str(raw_value or "").strip()
     if not value:
@@ -331,7 +336,7 @@ def normalize_tracker_value(
     if should_suppress_value(value, target_header):
         return ""
 
-    external_value = resolve_external_value_mapping(value, target_header, program)
+    external_value = resolve_external_value_mapping(value, target_header, program, value_mapping_path=value_mapping_path)
     if external_value:
         return external_value
 
@@ -339,7 +344,10 @@ def normalize_tracker_value(
     if "mrn" in norm_target:
         return clean_mrn_identifier(value)
 
-    configured_transform = get_external_field_transform(target_header, program) or get_field_transform(target_header)
+    configured_transform = (
+        get_external_field_transform(target_header, program, value_mapping_path=value_mapping_path)
+        or get_field_transform(target_header)
+    )
     if configured_transform == "date":
         return normalize_date(value)
     if configured_transform == "time":
@@ -350,7 +358,14 @@ def normalize_tracker_value(
         return value
 
     if options_text:
-        return normalize_option_value(value, data_type, options_text, target_header, program=program)
+        return normalize_option_value(
+            value,
+            data_type,
+            options_text,
+            target_header,
+            program=program,
+            value_mapping_path=value_mapping_path,
+        )
 
     if data_type in {"BOOLEAN", "TRUE_ONLY"}:
         normalized = normalize_boolean_token(value)

@@ -1,5 +1,7 @@
 import csv
 import re
+import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
@@ -235,6 +237,7 @@ VALUE_MAPPING_PATH = RESOURCES_DIR / "EMR-DHIS2 Tracker Value Mappings.csv"
 _user_value_mapping_path: Optional[Path] = None
 
 SUPPORTED_EXTERNAL_TRANSFORMS = {"date", "time", "datetime", "all_text"}
+_EXTERNAL_CACHE_LOCK = threading.RLock()
 _EXTERNAL_VALUE_RULES_CACHE: Dict[Path, Tuple[Optional[float], List[Dict[str, str]]]] = {}
 _EXTERNAL_VALUE_INDEX_CACHE: Dict[Path, Tuple[Optional[float], Dict[str, List[Dict[str, str]]]]] = {}
 
@@ -310,29 +313,31 @@ def normalize_target_key(value: object) -> str:
     return normalize_rule_text(value)
 
 
-def value_mapping_path_for_program(program: str = "") -> Path:
+def value_mapping_path_for_program(program: str = "", value_mapping_path: Optional[Path] = None) -> Path:
+    if value_mapping_path is not None:
+        return Path(value_mapping_path)
     if _user_value_mapping_path is not None:
         return _user_value_mapping_path
     return VALUE_MAPPING_PATH
 
 
-def load_external_value_rules(program: str = "") -> List[Dict[str, str]]:
-    global _EXTERNAL_VALUE_RULES_CACHE
-
-    value_mapping_path = value_mapping_path_for_program(program)
-    if not value_mapping_path.exists():
-        _EXTERNAL_VALUE_RULES_CACHE[value_mapping_path] = (None, [])
+def load_external_value_rules(program: str = "", value_mapping_path: Optional[Path] = None) -> List[Dict[str, str]]:
+    resolved_path = value_mapping_path_for_program(program, value_mapping_path=value_mapping_path)
+    if not resolved_path.exists():
+        with _EXTERNAL_CACHE_LOCK:
+            _EXTERNAL_VALUE_RULES_CACHE[resolved_path] = (None, [])
         return []
 
-    modified_time = value_mapping_path.stat().st_mtime
-    cached_modified_time, cached_rules = _EXTERNAL_VALUE_RULES_CACHE.get(
-        value_mapping_path,
-        (None, []),
-    )
-    if cached_modified_time == modified_time:
-        return cached_rules
+    modified_time = resolved_path.stat().st_mtime
+    with _EXTERNAL_CACHE_LOCK:
+        cached_modified_time, cached_rules = _EXTERNAL_VALUE_RULES_CACHE.get(
+            resolved_path,
+            (None, []),
+        )
+        if cached_modified_time == modified_time:
+            return cached_rules
 
-    with value_mapping_path.open("r", newline="", encoding="utf-8-sig") as handle:
+    with resolved_path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         rules: List[Dict[str, str]] = []
         for row in reader:
@@ -360,7 +365,8 @@ def load_external_value_rules(program: str = "") -> List[Dict[str, str]]:
                     "transform": transform,
                 }
             )
-    _EXTERNAL_VALUE_RULES_CACHE[value_mapping_path] = (modified_time, rules)
+    with _EXTERNAL_CACHE_LOCK:
+        _EXTERNAL_VALUE_RULES_CACHE[resolved_path] = (modified_time, rules)
     return rules
 
 
@@ -371,20 +377,26 @@ def external_rule_matches(rule: Dict[str, str], target_header: str, program: str
     return normalize_target_key(rule.get("target_header", "")) == normalize_target_key(target_header)
 
 
-def _get_indexed_external_rules(target_header: str, program: str = "") -> List[Dict[str, str]]:
-    value_mapping_path = value_mapping_path_for_program(program)
-    if not value_mapping_path.exists():
+def _get_indexed_external_rules(
+    target_header: str,
+    program: str = "",
+    value_mapping_path: Optional[Path] = None,
+) -> List[Dict[str, str]]:
+    resolved_path = value_mapping_path_for_program(program, value_mapping_path=value_mapping_path)
+    if not resolved_path.exists():
         return []
-    modified_time = value_mapping_path.stat().st_mtime
-    cached_mtime, cached_index = _EXTERNAL_VALUE_INDEX_CACHE.get(value_mapping_path, (None, {}))
+    modified_time = resolved_path.stat().st_mtime
+    with _EXTERNAL_CACHE_LOCK:
+        cached_mtime, cached_index = _EXTERNAL_VALUE_INDEX_CACHE.get(resolved_path, (None, {}))
     if cached_mtime != modified_time:
-        rules = load_external_value_rules(program)
+        rules = load_external_value_rules(program, value_mapping_path=resolved_path)
         index: Dict[str, List[Dict[str, str]]] = {}
         for r in rules:
             tk = normalize_target_key(r.get("target_header", ""))
             if tk:
                 index.setdefault(tk, []).append(r)
-        _EXTERNAL_VALUE_INDEX_CACHE[value_mapping_path] = (modified_time, index)
+        with _EXTERNAL_CACHE_LOCK:
+            _EXTERNAL_VALUE_INDEX_CACHE[resolved_path] = (modified_time, index)
         cached_index = index
     norm_prog = normalize_program_key(program)
     candidates = cached_index.get(normalize_target_key(target_header), [])
@@ -396,8 +408,12 @@ def _get_indexed_external_rules(target_header: str, program: str = "") -> List[D
     ]
 
 
-def get_external_field_transform(target_header: str, program: str = "") -> str:
-    for rule in _get_indexed_external_rules(target_header, program):
+def get_external_field_transform(
+    target_header: str,
+    program: str = "",
+    value_mapping_path: Optional[Path] = None,
+) -> str:
+    for rule in _get_indexed_external_rules(target_header, program, value_mapping_path=value_mapping_path):
         transform = str(rule.get("transform") or "").strip().lower()
         if transform in SUPPORTED_EXTERNAL_TRANSFORMS and not rule.get("source_value"):
             return transform
@@ -433,6 +449,7 @@ def resolve_external_value_mapping(
     raw_value: str,
     target_header: str,
     program: str = "",
+    value_mapping_path: Optional[Path] = None,
 ) -> str:
     raw_trimmed = str(raw_value or "").strip()
     if not raw_trimmed:
@@ -444,7 +461,7 @@ def resolve_external_value_mapping(
 
     matching_rules = [
         rule
-        for rule in _get_indexed_external_rules(target_header, program)
+        for rule in _get_indexed_external_rules(target_header, program, value_mapping_path=value_mapping_path)
         if str(rule.get("source_value") or "").strip()
         and str(rule.get("dhis2_value") or "").strip()
     ]
@@ -471,8 +488,9 @@ def resolve_external_value_mapping(
     return ""
 
 
-def parse_ordered_options(options_text: str) -> List[Dict[str, str]]:
-    options: List[Dict[str, str]] = []
+@lru_cache(maxsize=4096)
+def _parse_ordered_options_cached(options_text: str) -> Tuple[Tuple[str, str], ...]:
+    options: List[Tuple[str, str]] = []
     for raw_option in str(options_text or "").split(";"):
         option = raw_option.strip()
         if not option:
@@ -486,8 +504,12 @@ def parse_ordered_options(options_text: str) -> List[Dict[str, str]]:
         label = label.strip()
         if not code and not label:
             continue
-        options.append({"code": code, "label": label or code})
-    return options
+        options.append((code, label or code))
+    return tuple(options)
+
+
+def parse_ordered_options(options_text: str) -> List[Dict[str, str]]:
+    return [{"code": code, "label": label} for code, label in _parse_ordered_options_cached(str(options_text or ""))]
 
 
 def get_field_rule(target_header: str) -> Dict[str, object]:

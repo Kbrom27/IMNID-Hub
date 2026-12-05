@@ -15,8 +15,9 @@ if interop_dir not in sys.path:
     sys.path.insert(0, interop_dir)
 
 from backend.core.config import settings
-from backend.core.database import get_server_connection
+from backend.core.database import get_checkpoint, get_server_connection, list_checkpoints, save_checkpoint
 from backend.core.jobs.engine import JobContext
+from backend.core.tls import resolve_tls_verify
 
 try:
     from clients.openmrs_client import ApiClient, normalize_base_url
@@ -156,40 +157,56 @@ def resolve_safe_output_dir(
         return default_dir
 
 
-def get_dhis2_credentials(server_key: str = "dhis2") -> Dict[str, str]:
+def get_dhis2_credentials(server_key: str = "dhis2") -> Dict[str, Any]:
     conn = get_server_connection(server_key)
     if conn:
+        tls_v = resolve_tls_verify(
+            verify_tls=conn.get("tls_verify"),
+            ca_cert_pem=conn.get("ca_cert_pem"),
+            system=server_key,
+        )
         return {
             "base_url": conn.get("base_url") or settings.DHIS2_URL,
             "username": conn.get("username") or settings.DHIS2_USERNAME,
             "password": conn.get("secret") or settings.DHIS2_PASSWORD,
+            "tls_verify": tls_v,
         }
     return {
         "base_url": settings.DHIS2_URL,
         "username": settings.DHIS2_USERNAME,
         "password": settings.DHIS2_PASSWORD,
+        "tls_verify": resolve_tls_verify(verify_tls=settings.TLS_VERIFY_DEFAULT, ca_bundle_path=settings.TLS_CA_BUNDLE, system=server_key),
     }
 
 
-def get_emr_credentials(system: str = "bahmni") -> Dict[str, str]:
+def get_emr_credentials(system: str = "bahmni") -> Dict[str, Any]:
     server_key = "openmrs" if system.lower() in ("o3", "openmrs3") else "bahmni"
     conn = get_server_connection(server_key)
     if conn:
+        tls_v = resolve_tls_verify(
+            verify_tls=conn.get("tls_verify"),
+            ca_cert_pem=conn.get("ca_cert_pem"),
+            system=server_key,
+        )
         return {
             "base_url": conn.get("base_url") or (settings.OPENMRS_URL if server_key == "openmrs" else settings.BAHMNI_URL),
             "username": conn.get("username") or (settings.OPENMRS_USERNAME if server_key == "openmrs" else settings.BAHMNI_USERNAME),
             "password": conn.get("secret") or (settings.OPENMRS_PASSWORD if server_key == "openmrs" else settings.BAHMNI_PASSWORD),
+            "tls_verify": tls_v,
         }
+    default_tls = resolve_tls_verify(verify_tls=settings.TLS_VERIFY_DEFAULT, ca_bundle_path=settings.TLS_CA_BUNDLE, system=server_key)
     if server_key == "openmrs":
         return {
             "base_url": settings.OPENMRS_URL,
             "username": settings.OPENMRS_USERNAME,
             "password": settings.OPENMRS_PASSWORD,
+            "tls_verify": default_tls,
         }
     return {
         "base_url": settings.BAHMNI_URL,
         "username": settings.BAHMNI_USERNAME,
         "password": settings.BAHMNI_PASSWORD,
+        "tls_verify": default_tls,
     }
 
 
@@ -299,7 +316,8 @@ def run_bahmni_export_worker(
 
     ctx.log(f"Connecting to OpenMRS (Bahmni) at {emr_base_url}...")
     ctx.update_progress(5, 100, "Connecting to Bahmni EMR...")
-    api = create_openmrs_api(emr_base_url, emr_username, emr_password)
+    emr_tls = get_emr_credentials("bahmni").get("tls_verify", True)
+    api = create_openmrs_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls)
     visit_types = api.get_visit_types()
 
     ctx.update_progress(12, 100, f"Loading '{visit_type_name}' visits...")
@@ -312,6 +330,7 @@ def run_bahmni_export_worker(
         org_unit_code=resolved_code,
         log_callback=lambda msg: ctx.log(msg),
         progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 95, msg),
+        cancel_event=ctx.cancel_event,
     )
 
     ctx.update_progress(96, len(rows), f"Writing {len(rows)} rows to {out_path.name}...", log_update=False)
@@ -397,12 +416,23 @@ def run_bahmni_transform_worker(
     ctx.log(f"Using dictionary: {d_path.name}")
     ctx.log(f"Using value mapping: {v_path.name}")
 
-    set_mapping_files(m_path, d_path, v_path, system_mapping=use_sys, program=program_val)
+    from backend.modules.interop.core.context import build_pipeline_context
+    pipeline_ctx = build_pipeline_context(
+        system="bahmni",
+        program_value=program_val,
+        custom_mapping=m_path,
+        custom_dict=d_path,
+        custom_value=v_path,
+        use_system_mapping=use_sys,
+        job_id=ctx.job_id,
+        cancel_event=ctx.cancel_event,
+    )
     ctx.update_progress(15, 100, "Transforming rows to DHIS2 Tracker schema...")
     row_count, counts, missing_fields = transform_rows(
         in_path,
         out_path,
         progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
+        pipeline_ctx=pipeline_ctx,
     )
 
     ctx.log(f"Transformation complete. {row_count} row(s) transformed.")
@@ -425,6 +455,10 @@ def run_bahmni_import_worker(
     dhis2_password: str,
     input_csv_path: str,
     dry_run: bool = False,
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    dhis2_tls_verify=None,
 ) -> Dict[str, Any]:
     in_path = Path(input_csv_path)
     if not in_path.is_file():
@@ -438,11 +472,12 @@ def run_bahmni_import_worker(
             else:
                 raise FileNotFoundError(f"Input transformed CSV not found: {input_csv_path}")
 
-    ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run})...")
+    ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run}, tracker_api={use_tracker_api})...")
     ctx.update_progress(20, 100, "Importing to DHIS2 Tracker...")
 
-    # Ensure PROGRAM_SPECS dictionary covers all DHIS2 stages present in the transformed CSV
-    # (e.g., CPAP Followup sheet / Medication and Intervention when using System Mapping across restarts).
+    from backend.modules.interop.core.context import build_pipeline_context
+    prog_key = MATERNAL_PROGRAM
+    use_sys_dict = False
     try:
         with in_path.open("r", newline="", encoding="utf-8-sig") as fh:
             rdr = csv.DictReader(fh)
@@ -451,16 +486,26 @@ def run_bahmni_import_worker(
         prog_raw = str(first.get("program") or "")
         is_neo = (prog_raw == NEONATAL_PROGRAM) or ("neonatal" in prog_raw.lower())
         prog_key = NEONATAL_PROGRAM if is_neo else MATERNAL_PROGRAM
-        sys_m, sys_d, sys_v = pick_bahmni_mapping_files(prog_key, use_system_mapping=True)
-        # If CSV contains stages from the complete System Dictionary (e.g. CPAP / Medication and Intervention),
-        # ensure the active dictionary spec for this program points to the System Dictionary.
-        if any(
+        use_sys_dict = any(
             h.startswith(("CPAP Followup sheet :: ", "Medication and Intervention :: "))
             for h in hdrs
-        ):
-            set_mapping_files(sys_m, sys_d, sys_v, system_mapping=True, program=prog_key)
+        )
     except Exception:
         pass
+
+    resolved_tls = dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True)
+    pipeline_ctx = build_pipeline_context(
+        system="bahmni",
+        program_value=prog_key,
+        use_system_mapping=use_sys_dict,
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        atomic_mode=atomic_mode,
+        tls_verify=resolved_tls,
+        dry_run=dry_run,
+        job_id=ctx.job_id,
+        cancel_event=ctx.cancel_event,
+    )
 
     log_path = in_path.with_name(f"dhis2_import_log_{ctx.job_id}.csv")
     ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
@@ -475,6 +520,10 @@ def run_bahmni_import_worker(
         progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
             done, total, 10, 99, msg, success_count=succ, fail_count=errs
         ),
+        pipeline_ctx=pipeline_ctx,
+        checkpoint_file=get_checkpoint_path(),
+        checkpoint_key=ctx.job_id,
+        cancel_event=ctx.cancel_event,
     )
 
     if log_path.is_file() and log_path.stat().st_size > 0:
@@ -522,6 +571,11 @@ def run_bahmni_pipeline_worker(
     dict_path: Optional[str] = None,
     value_mapping_path: Optional[str] = None,
     mapping_mode: str = "upload",
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    emr_tls_verify=None,
+    dhis2_tls_verify=None,
 ) -> Dict[str, Any]:
     use_sys = str(mapping_mode or "").strip().lower() == "system"
     ctx.log(f"Starting Bahmni direct sync for visit type '{visit_type_name}' ({start_date} to {end_date})")
@@ -589,6 +643,13 @@ def run_bahmni_pipeline_worker(
             dry_run=dry_run,
             log_callback=lambda msg: ctx.log(msg),
             progress_callback=_on_bahmni_sync_progress,
+            job_id=ctx.job_id,
+            cancel_event=ctx.cancel_event,
+            use_tracker_api=use_tracker_api,
+            batch_size=batch_size,
+            atomic_mode=atomic_mode,
+            emr_tls_verify=emr_tls_verify if emr_tls_verify is not None else get_emr_credentials("bahmni").get("tls_verify", True),
+            dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
         )
     except Exception as exc:
         chk = load_sync_checkpoint()
@@ -632,6 +693,7 @@ def run_o3_export_worker(
     end_date: str,
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
+    extraction_mode: str = "auto",
 ) -> Dict[str, Any]:
     out_dir = resolve_safe_output_dir(output_dir, settings.exports_dir, ctx=ctx)
     out_fname = filename.strip() if filename and filename.strip() else f"openmrs3_export_{sanitize_filename(visit_type_name)}_{ctx.job_id}.csv"
@@ -639,9 +701,10 @@ def run_o3_export_worker(
         out_fname += ".csv"
     out_path = out_dir / out_fname
 
-    ctx.log(f"Connecting to OpenMRS 3 at {emr_base_url}...")
+    ctx.log(f"Connecting to OpenMRS 3 at {emr_base_url} (mode={extraction_mode})...")
     ctx.update_progress(5, 100, "Connecting to OpenMRS 3...")
-    api = create_o3_api(emr_base_url, emr_username, emr_password)
+    emr_tls = get_emr_credentials("o3").get("tls_verify", True)
+    api = create_o3_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls)
     visit_types = api.get_visit_types()
 
     ctx.update_progress(12, 100, f"Loading O3 patients for '{visit_type_name}'...")
@@ -656,6 +719,8 @@ def run_o3_export_worker(
         output_path=out_path,
         log_callback=lambda msg: ctx.log(msg),
         progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
+        extraction_mode=extraction_mode,
+        cancel_event=ctx.cancel_event,
     )
 
     ctx.log(f"Export complete. {count} O3 patient rows written to {out_path.name}")
@@ -725,6 +790,10 @@ def run_o3_import_worker(
     dhis2_password: str,
     input_csv_path: str,
     dry_run: bool = False,
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    dhis2_tls_verify=None,
 ) -> Dict[str, Any]:
     in_path = Path(input_csv_path)
     if not in_path.is_file():
@@ -738,7 +807,7 @@ def run_o3_import_worker(
             else:
                 raise FileNotFoundError(f"Input transformed CSV not found: {input_csv_path}")
 
-    ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run})...")
+    ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run}, tracker_api={use_tracker_api})...")
     ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
 
     import_stats = run_o3_import(
@@ -751,6 +820,13 @@ def run_o3_import_worker(
         progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
             done, total, 10, 99, msg, success_count=succ, fail_count=errs
         ),
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        atomic_mode=atomic_mode,
+        tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
+        checkpoint_file=get_checkpoint_path(),
+        checkpoint_key=ctx.job_id,
+        cancel_event=ctx.cancel_event,
     )
 
     errs = int(import_stats.get("row_errors", 0) or 0)
@@ -791,6 +867,12 @@ def run_o3_pipeline_worker(
     output_dir: Optional[str] = None,
     export_filename: Optional[str] = None,
     transform_filename: Optional[str] = None,
+    extraction_mode: str = "auto",
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    emr_tls_verify=None,
+    dhis2_tls_verify=None,
 ) -> Dict[str, Any]:
     ctx.log(f"Starting OpenMRS 3 direct sync for visit type '{visit_type_name}' ({start_date} to {end_date})")
     ctx.update_progress(2, 100, "Initializing OpenMRS 3 sync pipeline...")
@@ -848,6 +930,14 @@ def run_o3_pipeline_worker(
             dry_run=dry_run,
             log_callback=lambda msg: ctx.log(msg),
             progress_callback=_on_o3_sync_progress,
+            job_id=ctx.job_id,
+            cancel_event=ctx.cancel_event,
+            extraction_mode=extraction_mode,
+            use_tracker_api=use_tracker_api,
+            batch_size=batch_size,
+            atomic_mode=atomic_mode,
+            emr_tls_verify=emr_tls_verify if emr_tls_verify is not None else get_emr_credentials("o3").get("tls_verify", True),
+            dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
         )
     except Exception as exc:
         chk = load_sync_checkpoint()
@@ -890,12 +980,19 @@ def run_resume_worker(
     dhis2_url: Optional[str] = None,
     dhis2_username: Optional[str] = None,
     dhis2_password: Optional[str] = None,
+    checkpoint_key: Optional[str] = None,
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
 ) -> Dict[str, Any]:
     checkpoint_file = get_checkpoint_path()
-    if not checkpoint_file.is_file():
-        raise RuntimeError("No sync checkpoint found to resume from.")
+    checkpoint: Optional[Dict[str, Any]] = None
+    if checkpoint_key:
+        checkpoint = get_checkpoint("interop", checkpoint_key)
+    if not checkpoint:
+        if not checkpoint_file.is_file():
+            raise RuntimeError("No sync checkpoint found to resume from.")
+        checkpoint = json.loads(checkpoint_file.read_text(encoding="utf-8"))
 
-    checkpoint = json.loads(checkpoint_file.read_text(encoding="utf-8"))
     transformed_csv = checkpoint.get("artifacts", {}).get("transformed_csv")
     if not transformed_csv or not Path(transformed_csv).is_file():
         raise RuntimeError(f"Checkpoint transformed CSV not found: {transformed_csv}")
@@ -908,9 +1005,13 @@ def run_resume_worker(
     target_url = dhis2_url or checkpoint.get("dhis2_url") or creds["base_url"]
     target_user = dhis2_username or checkpoint.get("dhis2_username") or creds["username"]
     target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
+    prior_processed = list((checkpoint.get("cursor") or {}).get("processed_keys") or [])
 
-    ctx.log(f"Resuming sync from {transformed_csv} into DHIS2 ({target_url})...")
-    ctx.update_progress(10, 100, "Resuming DHIS2 Tracker import...")
+    ctx.log(
+        f"Resuming sync from {transformed_csv} into DHIS2 ({target_url}) "
+        f"[skipping {len(prior_processed)} previously committed record(s)]..."
+    )
+    ctx.update_progress(10, 100, "Resuming DHIS2 Tracker import from per-row cursor...")
 
     import_stats = import_rows(
         base_url=target_url,
@@ -922,15 +1023,31 @@ def run_resume_worker(
         progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
             done, total, 10, 99, msg, success_count=succ, fail_count=errs
         ),
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        tls_verify=creds.get("tls_verify", True),
+        checkpoint_file=checkpoint_file,
+        checkpoint_key=checkpoint_key or checkpoint.get("job_id") or ctx.job_id,
+        resume_processed_keys=prior_processed,
+        cancel_event=ctx.cancel_event,
     )
 
     checkpoint["status"] = "completed" if import_stats.get("row_errors", 0) == 0 else "completed_with_errors"
     checkpoint["dhis2_import_stats"] = import_stats
+    checkpoint["cursor"] = {
+        "processed_keys": import_stats.get("cursor_processed_keys", prior_processed),
+        "failed_keys": import_stats.get("cursor_failed_keys", []),
+    }
     checkpoint["can_resume"] = import_stats.get("row_errors", 0) > 0
     checkpoint["updated_at"] = datetime.datetime.now().isoformat()
     checkpoint_file.write_text(json.dumps(checkpoint, indent=2), encoding="utf-8")
+    save_checkpoint("interop", checkpoint_key or checkpoint.get("job_id") or ctx.job_id, checkpoint)
 
-    ctx.update_progress(100, 100, f"Resumption complete: {import_stats.get('processed', 0)} rows processed.")
+    ctx.update_progress(
+        100,
+        100,
+        f"Resumption complete: {import_stats.get('processed', 0)} processed, {import_stats.get('resumed_skipped', 0)} already synced.",
+    )
     return {
         "status": "resumed_success",
         "dhis2_import_stats": import_stats,

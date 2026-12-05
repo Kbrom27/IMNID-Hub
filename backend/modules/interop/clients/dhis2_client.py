@@ -4,12 +4,17 @@ import json
 import re
 import time
 from decimal import Decimal, InvalidOperation
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import requests
-import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+try:
+    from backend.core.tls import resolve_tls_verify
+except ImportError:
+    def resolve_tls_verify(*, verify_tls=None, ca_bundle_path=None, ca_cert_pem=None, system="default"):
+        return True if verify_tls is None else verify_tls
 
 try:
     from config import BLANK_MARKERS
@@ -25,8 +30,6 @@ try:
     from utils import blank_to_empty, normalize_date
 except ImportError:
     from backend.modules.interop.utils import blank_to_empty, normalize_date
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 def _install_connection_retries(session: requests.Session) -> None:
@@ -327,10 +330,27 @@ def add_import_value_issue(
 
 
 class Dhis2Client:
-    def __init__(self, base_url: str, username: str, password: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        username: str,
+        password: str,
+        *,
+        tls_verify: Optional[Union[bool, str]] = None,
+        ca_bundle_path: Optional[str] = None,
+        ca_cert_pem: Optional[str] = None,
+    ) -> None:
         self.base_url = normalize_dhis2_base_url(base_url)
         self.session = requests.Session()
-        self.session.verify = False
+        if isinstance(tls_verify, str):
+            self.session.verify = tls_verify
+        else:
+            self.session.verify = resolve_tls_verify(
+                verify_tls=tls_verify,
+                ca_bundle_path=ca_bundle_path,
+                ca_cert_pem=ca_cert_pem,
+                system="dhis2",
+            )
         self.session.auth = (username, password)
         self.org_unit_cache: Dict[str, str] = {}
         _install_connection_retries(self.session)
@@ -786,6 +806,155 @@ class Dhis2Client:
             f"Enrollment for program {config.program_uid} could not be found after creation."
         )
 
+    @staticmethod
+    def match_existing_event(
+        existing_events: Sequence[Dict],
+        program_stage_id: str,
+        event_date: str,
+        *,
+        repeatable: bool = False,
+    ) -> Optional[Dict]:
+        """
+        Match an existing event in DHIS2:
+        - Non-repeatable stage: match by programStage UID.
+        - Repeatable stage: match strictly by (programStage, eventDate[:10]) so multi-visit
+          or multi-day clinical rounds are preserved as distinct events rather than overwritten.
+        """
+        target_stage = str(program_stage_id or "").strip()
+        target_day = str(event_date or "")[:10]
+        stage_matches = [
+            ev for ev in (existing_events or [])
+            if reference_id(ev.get("programStage")) == target_stage
+        ]
+        if not stage_matches:
+            return None
+        if not repeatable:
+            return stage_matches[-1]
+        for ev in reversed(stage_matches):
+            ev_day = str(ev.get("occurredAt") or ev.get("eventDate") or "")[:10]
+            if ev_day and target_day and ev_day == target_day:
+                return ev
+        return None
+
+    def search_tracked_entities_batch(
+        self,
+        *,
+        record_attribute_id: str,
+        record_ids: Sequence[str],
+        tracked_entity_type: str = "",
+        program_uid: str = "",
+        org_unit_id: str = "",
+    ) -> Dict[str, Dict]:
+        """
+        Batch-resolve existing DHIS2 2.41 tracked entities by Record ID attribute using
+        GET /api/tracker/trackedEntities (falling back to per-record legacy lookup if needed).
+        Returns {record_id: normalized_tei_dict}.
+        """
+        unique_ids = list(dict.fromkeys(str(r).strip() for r in record_ids if str(r).strip()))
+        if not unique_ids:
+            return {}
+
+        found: Dict[str, Dict] = {}
+        # Try DHIS2 2.41 /api/tracker/trackedEntities batch IN filter first
+        try:
+            params: Dict[str, str] = {
+                "ouMode": "ACCESSIBLE",
+                "filter": f"{record_attribute_id}:IN:{';'.join(unique_ids)}",
+                "fields": (
+                    "trackedEntity,orgUnit,trackedEntityType,attributes[attribute,value],"
+                    "enrollments[enrollment,program,status,enrolledAt,events[event,programStage,occurredAt,status,dataValues[dataElement,value]]]"
+                ),
+                "paging": "false",
+            }
+            if program_uid:
+                params["program"] = program_uid
+            elif tracked_entity_type:
+                params["trackedEntityType"] = tracked_entity_type
+            if org_unit_id:
+                params["orgUnit"] = org_unit_id
+
+            payload = self._request("GET", "tracker/trackedEntities", params=params)
+            instances = payload.get("trackedEntities") or payload.get("instances") or []
+            for inst in instances:
+                tei_uid = str(inst.get("trackedEntity") or inst.get("trackedEntityInstance") or "").strip()
+                if not tei_uid:
+                    continue
+                normalized = dict(inst)
+                normalized.setdefault("trackedEntity", tei_uid)
+                normalized.setdefault("trackedEntityInstance", tei_uid)
+                for attr in inst.get("attributes") or []:
+                    if str(attr.get("attribute") or "") == record_attribute_id:
+                        rid = str(attr.get("value") or "").strip()
+                        if rid:
+                            found[rid] = normalized
+                            break
+            return found
+        except Dhis2RequestError as exc:
+            if exc.status_code not in (400, 404, 405, 409):
+                raise
+        except Exception:
+            pass
+
+        # Fallback: legacy per-record lookup
+        for rid in unique_ids:
+            existing = self.search_tracked_entity(
+                record_attribute_id=record_attribute_id,
+                record_id=rid,
+                tracked_entity_type=tracked_entity_type,
+                program_uid=program_uid,
+                org_unit_id=org_unit_id,
+            )
+            if existing:
+                tei_uid = str(existing.get("trackedEntityInstance") or existing.get("trackedEntity") or "").strip()
+                existing.setdefault("trackedEntity", tei_uid)
+                found[rid] = existing
+        return found
+
+    def post_tracker_bundle(
+        self,
+        tracked_entities: Sequence[Dict[str, Any]],
+        *,
+        import_strategy: str = "CREATE_AND_UPDATE",
+        atomic_mode: str = "OBJECT",
+        verify=None,
+    ) -> Dict[str, Any]:
+        """
+        Submit a batched DHIS2 2.41 Tracker bundle via
+        POST /api/tracker?async=false&importStrategy=CREATE_AND_UPDATE&atomicMode=OBJECT.
+        """
+        params = {
+            "async": "false",
+            "importStrategy": import_strategy,
+            "atomicMode": atomic_mode,
+        }
+        body = {"trackedEntities": list(tracked_entities)}
+        if verify is not None:
+            result = self._request_retry_connection(
+                "POST",
+                "tracker",
+                verify=verify,
+                params=params,
+                json=body,
+            )
+            return result if isinstance(result, dict) else {}
+        return self._request("POST", "tracker", params=params, json=body)
+
+    @staticmethod
+    def extract_tracker_error_reports(payload: Any) -> List[Dict[str, Any]]:
+        """Extract DHIS2 2.41 validationReport.errorReports entries from either a 200 or 4xx Tracker response."""
+        if not isinstance(payload, dict):
+            return []
+        reports: List[Dict[str, Any]] = []
+        vr = payload.get("validationReport")
+        if isinstance(vr, dict) and isinstance(vr.get("errorReports"), list):
+            reports.extend(r for r in vr["errorReports"] if isinstance(r, dict))
+        resp = payload.get("response")
+        if isinstance(resp, dict):
+            vr2 = resp.get("validationReport")
+            if isinstance(vr2, dict) and isinstance(vr2.get("errorReports"), list):
+                reports.extend(r for r in vr2["errorReports"] if isinstance(r, dict))
+        return reports
+
     def upsert_event(
         self,
         tei_id: str,
@@ -799,20 +968,26 @@ class Dhis2Client:
         issues: Optional[List[ImportValueIssue]] = None,
     ) -> bool:
         existing_events = existing_enrollment.get("events") or []
-        matching_events = [
-            event
-            for event in existing_events
-            if reference_id(event.get("programStage")) == str(event_payload["programStage"])
-        ]
-        existing_event = matching_events[-1] if matching_events else None
+        is_repeatable = bool(event_payload.get("repeatable", False))
+        existing_event = self.match_existing_event(
+            existing_events,
+            str(event_payload["programStage"]),
+            str(event_payload.get("eventDate") or ""),
+            repeatable=is_repeatable,
+        )
 
         def _event_applied() -> bool:
             current = self.get_tracked_entity(tei_id)
             for enrollment in current.get("enrollments") or []:
                 if reference_id(enrollment.get("program")) == program_uid:
-                    for event in enrollment.get("events") or []:
-                        if reference_id(event.get("programStage")) == str(event_payload["programStage"]):
-                            return True
+                    matched = self.match_existing_event(
+                        enrollment.get("events") or [],
+                        str(event_payload["programStage"]),
+                        str(event_payload.get("eventDate") or ""),
+                        repeatable=is_repeatable,
+                    )
+                    if matched is not None:
+                        return True
             return False
 
         base_payload = {

@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from backend.modules.interop.core.context import PipelineContext
 
 try:
     from clients.dhis2_client import (
@@ -38,9 +42,9 @@ except ImportError:
     from backend.modules.interop.export.extractors import clean_mrn_identifier
 
 try:
-    from models import AttributeField, ImportValueIssue, ProgramConfig, StageField
-except ImportError:
     from backend.modules.interop.models import AttributeField, ImportValueIssue, ProgramConfig, StageField
+except ImportError:
+    from models import AttributeField, ImportValueIssue, ProgramConfig, StageField
 
 try:
     from rules.tracker_mapping_rules import (
@@ -77,7 +81,24 @@ def load_metadata(path: Path) -> Dict:
         return json.load(handle)
 
 
-def read_dictionary_rows(path: Path) -> List[Dict[str, str]]:
+def read_dictionary_rows(path: Path, program_label: str = "") -> List[Dict[str, str]]:
+    if path.suffix.lower() == ".json":
+        try:
+            from transform.mapping import read_dictionary_fields
+        except ImportError:
+            from backend.modules.interop.transform.mapping import read_dictionary_fields
+        fields = read_dictionary_fields(path, program_value=program_label, normalize_o3_stages=True)
+        return [
+            {
+                "Stage Name": f.stage_name,
+                "Data Element Name": f.data_element_name,
+                "Data Element ID": f.data_element_id,
+                "Form Name": f.form_name,
+                "Data Type": f.data_type,
+                "Options": f.options_text,
+            }
+            for f in fields.values()
+        ]
     rows = read_xlsx_rows(path)
     if not rows:
         raise RuntimeError(f"No rows were found in {path.name}.")
@@ -85,38 +106,61 @@ def read_dictionary_rows(path: Path) -> List[Dict[str, str]]:
     return [row_to_dict(row, headers) for row in rows[1:]]
 
 
-def build_program_configs() -> Dict[str, ProgramConfig]:
+def build_program_configs(pipeline_ctx: Optional["PipelineContext"] = None) -> Dict[str, ProgramConfig]:
     from collections import defaultdict
 
-    from config import PROGRAM_SPECS
+    try:
+        from config import PROGRAM_SPECS
+    except ImportError:
+        from backend.modules.interop.config import PROGRAM_SPECS
 
-    metadata = load_metadata(METADATA_PATH)
+    try:
+        from core.context import normalize_stage_name
+    except ImportError:
+        from backend.modules.interop.core.context import normalize_stage_name
+
+    meta_path = pipeline_ctx.metadata_path if pipeline_ctx is not None else METADATA_PATH
+    specs = pipeline_ctx.program_specs() if pipeline_ctx is not None else PROGRAM_SPECS
+    normalize_o3 = bool(pipeline_ctx and pipeline_ctx.is_o3)
+
+    metadata = load_metadata(meta_path)
     programs_by_id = {item["id"]: item for item in metadata.get("programs", [])}
     stages_by_program: Dict[str, Dict[str, str]] = defaultdict(dict)
+    stage_repeatable_by_id: Dict[str, bool] = {}
 
     for stage in metadata.get("programStages", []):
         program = stage.get("program") or {}
         program_id = str(program.get("id") or "").strip()
-        stage_name = str(stage.get("name") or "").strip()
+        raw_stage_name = str(stage.get("name") or "").strip()
         stage_id = str(stage.get("id") or "").strip()
-        if program_id and stage_name and stage_id:
-            stages_by_program[program_id][stage_name] = stage_id
+        is_repeatable = bool(stage.get("repeatable", False))
+        if stage_id:
+            stage_repeatable_by_id[stage_id] = is_repeatable
+        if program_id and raw_stage_name and stage_id:
+            stages_by_program[program_id][raw_stage_name] = stage_id
+            norm_name = normalize_stage_name(raw_stage_name)
+            if norm_name and norm_name not in stages_by_program[program_id]:
+                stages_by_program[program_id][norm_name] = stage_id
 
     configs: Dict[str, ProgramConfig] = {}
-    for program_label, spec in PROGRAM_SPECS.items():
+    for program_label, spec in specs.items():
         program_uid = program_label.split("/")[-1]
         program_meta = programs_by_id.get(program_uid)
         if not program_meta:
             raise RuntimeError(f"Program metadata for {program_uid} was not found in metadata.json.")
 
         tracked_entity_type = str(program_meta.get("trackedEntityType", {}).get("id") or "").strip()
-        dictionary_rows = read_dictionary_rows(spec["dictionary_path"])
+        dictionary_rows = read_dictionary_rows(spec["dictionary_path"], program_label=program_label)
         attributes: Dict[str, AttributeField] = {}
         stages: Dict[str, List[StageField]] = defaultdict(list)
+        stage_repeatable: Dict[str, bool] = {}
+        stage_ids: Dict[str, str] = {}
         record_id_attribute_id = ""
 
         for item in dictionary_rows:
             stage_name = str(item.get("Stage Name", "")).strip()
+            if normalize_o3:
+                stage_name = normalize_stage_name(stage_name)
             data_element_name = str(item.get("Data Element Name", "")).strip()
             data_element_id = str(item.get("Data Element ID", "")).strip()
             data_type = str(item.get("Data Type", "")).strip()
@@ -138,9 +182,14 @@ def build_program_configs() -> Dict[str, ProgramConfig]:
                     record_id_attribute_id = data_element_id
                 continue
 
-            stage_id = stages_by_program[program_uid].get(stage_name)
+            stage_id = stages_by_program[program_uid].get(stage_name) or stages_by_program[program_uid].get(
+                normalize_stage_name(stage_name)
+            )
             if not stage_id:
                 continue
+            is_rep = bool(stage_repeatable_by_id.get(stage_id, False))
+            stage_repeatable[stage_id] = is_rep
+            stage_ids[stage_name] = stage_id
             stages[stage_name].append(
                 StageField(
                     header=header,
@@ -150,6 +199,7 @@ def build_program_configs() -> Dict[str, ProgramConfig]:
                     data_element_name=data_element_name,
                     data_type=data_type,
                     options_text=options_text,
+                    repeatable=is_rep,
                 )
             )
 
@@ -165,6 +215,8 @@ def build_program_configs() -> Dict[str, ProgramConfig]:
             record_id_attribute_id=record_id_attribute_id,
             attributes=attributes,
             stages=dict(stages),
+            stage_repeatable=stage_repeatable,
+            stage_ids=stage_ids,
         )
 
     return configs
@@ -174,9 +226,10 @@ def extract_row_value(row: Dict[str, str], header: str) -> str:
     return str(row.get(header, "") or "").strip()
 
 
+@lru_cache(maxsize=4096)
 def parse_option_codes(
     options_text: str,
-) -> tuple[Dict[str, str], Dict[str, str], List[tuple[tuple[str, ...], str]]]:
+) -> tuple[Dict[str, str], Dict[str, str], Tuple[tuple[tuple[str, ...], str], ...]]:
     code_map: Dict[str, str] = {}
     label_map: Dict[str, str] = {}
     token_map: List[tuple[tuple[str, ...], str]] = []
@@ -212,7 +265,7 @@ def parse_option_codes(
             label_map.setdefault(norm_label, canonical_code)
         token_map.append((option_tokens(canonical_label), canonical_code))
 
-    return code_map, label_map, token_map
+    return code_map, label_map, tuple(token_map)
 
 
 def option_tokens(value: str) -> tuple[str, ...]:
@@ -599,10 +652,12 @@ def build_stage_payloads(
             continue
 
         stage_date = infer_stage_date(stage_fields, row, default_date)
+        stage_id = stage_fields[0].stage_id
         payloads.append(
             {
                 "stage_name": stage_name,
-                "programStage": stage_fields[0].stage_id,
+                "programStage": stage_id,
+                "repeatable": bool(config.stage_repeatable.get(stage_id, stage_fields[0].repeatable)),
                 "eventDate": stage_date or default_date,
                 "dataValues": data_values,
                 "data_value_fields": data_value_fields,

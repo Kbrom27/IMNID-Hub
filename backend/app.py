@@ -24,8 +24,13 @@ async def lifespan(app: FastAPI):
     _ = settings.checkpoints_dir
     _ = settings.db_path
     init_db()
+    from backend.modules.interop.scheduler import interop_scheduler
+    interop_scheduler.start()
     logger.info("IMNID Hub backend initialized successfully.")
-    yield
+    try:
+        yield
+    finally:
+        interop_scheduler.stop()
 
 app = FastAPI(
     title="IMNID Hub API",
@@ -41,6 +46,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from backend.modules.interop.openhim import OpenHIMAuditMiddleware
+app.add_middleware(OpenHIMAuditMiddleware)
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):

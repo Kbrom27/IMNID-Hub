@@ -93,7 +93,9 @@ def get_all_connection_statuses():
                     system=sys_key,
                     base_url=eff_url,
                     username=full.get("username"),
-                    secret=secret_val
+                    secret=secret_val,
+                    tls_verify=full.get("tls_verify"),
+                    ca_cert_pem=full.get("ca_cert_pem"),
                 )
                 status_state = "connected" if res.get("ok") else "unreachable"
 
@@ -152,6 +154,8 @@ def test_single_connection(req: TestConnectionRequest):
         system=req.system,
         base_url=base_url_to_use,
         username=username_to_use,
-        secret=secret_to_use
+        secret=secret_to_use,
+        tls_verify=saved.get("tls_verify") if saved else None,
+        ca_cert_pem=saved.get("ca_cert_pem") if saved else None,
     )
     return res

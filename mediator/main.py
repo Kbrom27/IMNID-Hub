@@ -11,17 +11,37 @@ Interactive API Documentation:
 """
 
 import csv
+import hmac
 import json
 import os
+import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, UploadFile, File, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile, File, status
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+
+# Prefer unified IMNID Hub core when available in container or repo root
+_repo_root = Path(__file__).resolve().parent.parent
+if (_repo_root / "backend").is_dir() and str(_repo_root) not in sys.path:
+    sys.path.insert(0, str(_repo_root))
+elif Path("/app/backend").is_dir() and "/app" not in sys.path:
+    sys.path.insert(0, "/app")
+
+_UNIFIED_AVAILABLE = False
+try:
+    from backend.modules.interop.core.adapters import run_unified_sync as _run_unified_sync
+    from backend.modules.interop.import_.importer import import_rows as _unified_import_rows
+    _UNIFIED_AVAILABLE = True
+except Exception:
+    _run_unified_sync = None
+    _unified_import_rows = None
 
 # Core EMR-DHIS2 Utility Modules
 from clients.openmrs_client import ApiClient, normalize_base_url
@@ -70,8 +90,8 @@ tags_metadata = [
 
 app = FastAPI(
     title="EMR-DHIS2 Interoperability Mediator",
-    description="Local & Server Interoperability Mediator for OpenMRS (Bahmni / O3) to DHIS2 Tracker",
-    version="1.2.0",
+    description="Enterprise OpenHIM Interoperability Mediator for OpenMRS (Bahmni / O3 REST v1 + FHIR R4) to DHIS2 2.41 Tracker",
+    version="2.0.0",
     openapi_tags=tags_metadata,
 )
 
@@ -83,6 +103,76 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+AUDIT_LOG_FILE = (
+    Path("/data/checkpoints/mediator_openhim_audit.jsonl")
+    if Path("/data/checkpoints").exists()
+    else Path("mediator_openhim_audit.jsonl")
+)
+
+
+class _MediatorOpenHIMAuditMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        start = time.monotonic()
+        tx_id = request.headers.get("X-OpenHIM-TransactionID") or str(uuid.uuid4())
+        client_id = request.headers.get("X-OpenHIM-ClientID") or "direct"
+        role = request.headers.get("X-OpenHIM-Role") or "operator"
+        response = await call_next(request)
+        duration_ms = round((time.monotonic() - start) * 1000.0, 2)
+        response.headers["X-OpenHIM-TransactionID"] = tx_id
+        response.headers["X-IMNID-Unified-Core"] = "true" if _UNIFIED_AVAILABLE else "standalone"
+        try:
+            AUDIT_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with AUDIT_LOG_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps(
+                        {
+                            "timestamp": datetime.now().isoformat(),
+                            "transaction_id": tx_id,
+                            "client_id": client_id,
+                            "role": role,
+                            "method": request.method,
+                            "path": request.url.path,
+                            "status_code": response.status_code,
+                            "duration_ms": duration_ms,
+                        }
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+        return response
+
+
+app.add_middleware(_MediatorOpenHIMAuditMiddleware)
+
+
+def _require_mediator_role(*allowed_roles: str):
+    allowed = {r.lower() for r in allowed_roles}
+
+    def _dep(
+        x_openhim_clientid: Optional[str] = Header(None, alias="X-OpenHIM-ClientID"),
+        x_openhim_secret: Optional[str] = Header(None, alias="X-OpenHIM-Secret"),
+        x_openhim_role: Optional[str] = Header(None, alias="X-OpenHIM-Role"),
+        authorization: Optional[str] = Header(None),
+    ) -> Dict[str, str]:
+        shared = (os.getenv("OPENHIM_SHARED_SECRET") or "").strip()
+        role = (x_openhim_role or "operator").strip().lower()
+        if shared:
+            provided = (x_openhim_secret or "").strip()
+            if not provided and authorization and authorization.startswith("Bearer "):
+                provided = authorization.split(" ", 1)[1].strip()
+            if not provided or not hmac.compare_digest(provided, shared):
+                raise HTTPException(status_code=401, detail="OpenHIM channel authentication required.")
+        if role not in allowed:
+            raise HTTPException(status_code=403, detail=f"Role '{role}' is not permitted for this operation.")
+        return {"client_id": x_openhim_clientid or "direct", "role": role}
+
+    return _dep
+
+
+_require_operator = _require_mediator_role("admin", "operator")
+_require_viewer = _require_mediator_role("admin", "operator", "viewer")
 
 CHECKPOINT_FILE = Path("/data/checkpoints/sync_checkpoint.json") if Path("/data/checkpoints").exists() else Path("sync_checkpoint.json")
 
@@ -122,7 +212,10 @@ class BahmniSyncRequest(BaseModel):
     mapping_file_path: Optional[str] = Field(default=None, description="Optional custom path to Variable Mapping Excel file")
     value_mapping_file_path: Optional[str] = Field(default=None, description="Optional custom path to Value Mapping CSV file")
     output_dir: Optional[str] = Field(default=None, description="Optional custom directory to store generated CSV files")
-    dry_run: bool = Field(default=False, description="If True, skips DHIS2 Tracker import")
+    dry_run: bool = Field(default=False, description="If True, runs full live pre-flight DHIS2 validation without writing")
+    use_tracker_api: bool = Field(default=True, description="Use DHIS2 2.41 batched POST /api/tracker")
+    batch_size: int = Field(default=50, description="Tracked entities per /api/tracker batch")
+    verify_tls: bool = Field(default=True, description="Enforce CA-verified TLS on EMR and DHIS2 connections")
 
 
 class O3SyncRequest(BaseModel):
@@ -160,7 +253,11 @@ class O3SyncRequest(BaseModel):
     mapping_file_path: Optional[str] = Field(default=None, description="Optional custom path to Variable Mapping Excel file")
     value_mapping_file_path: Optional[str] = Field(default=None, description="Optional custom path to Value Mapping CSV file")
     output_dir: Optional[str] = Field(default=None, description="Optional custom directory to store generated CSV files")
-    dry_run: bool = Field(default=False, description="If True, skips DHIS2 Tracker import")
+    dry_run: bool = Field(default=False, description="If True, runs full live pre-flight DHIS2 validation without writing")
+    extraction_mode: str = Field(default="auto", description="'auto' (FHIR R4 + REST v1), 'fhir', or 'rest'")
+    use_tracker_api: bool = Field(default=True, description="Use DHIS2 2.41 batched POST /api/tracker")
+    batch_size: int = Field(default=50, description="Tracked entities per /api/tracker batch")
+    verify_tls: bool = Field(default=True, description="Enforce CA-verified TLS on EMR and DHIS2 connections")
 
 
 class ResumeSyncRequest(BaseModel):
@@ -530,9 +627,9 @@ def get_sync_status():
 
 
 @app.post("/api/v1/sync/resume", tags=["Sync Status & Resumption"])
-def resume_sync(req: ResumeSyncRequest):
+def resume_sync(req: ResumeSyncRequest, _actor: Dict = Depends(_require_operator)):
     """
-    Resumes an interrupted or incomplete sync from the checkpoint transformed CSV file.
+    Resumes an interrupted or incomplete sync from the per-row cursor checkpoint.
     """
     checkpoint = _load_checkpoint()
     transformed_csv = checkpoint.get("artifacts", {}).get("transformed_csv")
@@ -543,16 +640,28 @@ def resume_sync(req: ResumeSyncRequest):
     dhis2_url = req.dhis2_url or checkpoint.get("dhis2_url")
     dhis2_user = req.dhis2_username or checkpoint.get("dhis2_username")
     dhis2_pass = req.dhis2_password or checkpoint.get("dhis2_password")
+    prior_processed = list((checkpoint.get("cursor") or {}).get("processed_keys") or [])
 
     start_time = time.time()
     try:
-        import_stats = import_rows(
-            base_url=dhis2_url,
-            username=dhis2_user,
-            password=dhis2_pass,
-            input_path=Path(transformed_csv),
-            log_path=Path(resolved_log),
-        )
+        if _UNIFIED_AVAILABLE and _unified_import_rows is not None:
+            import_stats = _unified_import_rows(
+                base_url=dhis2_url,
+                username=dhis2_user,
+                password=dhis2_pass,
+                input_path=Path(transformed_csv),
+                log_path=Path(resolved_log),
+                checkpoint_file=CHECKPOINT_FILE,
+                resume_processed_keys=prior_processed,
+            )
+        else:
+            import_stats = import_rows(
+                base_url=dhis2_url,
+                username=dhis2_user,
+                password=dhis2_pass,
+                input_path=Path(transformed_csv),
+                log_path=Path(resolved_log),
+            )
         elapsed = round(time.time() - start_time, 2)
 
         checkpoint["status"] = "completed" if import_stats.get("row_errors", 0) == 0 else "completed_with_errors"
@@ -576,11 +685,40 @@ def resume_sync(req: ResumeSyncRequest):
 # --- Pipeline Sync Endpoints ---
 
 @app.post("/api/v1/sync/bahmni", tags=["Pipeline Synchronization"])
-def sync_bahmni(req: BahmniSyncRequest):
+def sync_bahmni(req: BahmniSyncRequest, _actor: Dict = Depends(_require_operator)):
     """
-    Executes end-to-end pipeline for OpenMRS 2.x (Bahmni):
-    Extraction -> Demographic Filtering -> Transformation -> DHIS2 Tracker Import
+    Executes end-to-end pipeline for OpenMRS 2.x (Bahmni) via unified ETL core:
+    Extraction -> Demographic Filtering -> Transformation -> DHIS2 2.41 Tracker Import
     """
+    if _UNIFIED_AVAILABLE and _run_unified_sync is not None:
+        default_export_base = Path("/data/exports") if Path("/data/exports").exists() else Path("exports")
+        work_dir = Path(req.output_dir) if req.output_dir else (default_export_base / f"job_mediator_bahmni_{int(time.time() * 1000)}")
+        try:
+            return _run_unified_sync(
+                system="bahmni",
+                emr_base_url=req.emr_base_url,
+                emr_username=req.emr_username,
+                emr_password=req.emr_password,
+                facility_name=req.facility_code,
+                facility_code=req.facility_code,
+                visit_type_name=req.visit_type_name,
+                start_date=req.start_date or "",
+                end_date=req.end_date or "",
+                dhis2_url=req.dhis2_url,
+                dhis2_username=req.dhis2_username,
+                dhis2_password=req.dhis2_password,
+                custom_mapping=Path(req.mapping_file_path) if req.mapping_file_path else None,
+                custom_value=Path(req.value_mapping_file_path) if req.value_mapping_file_path else None,
+                use_tracker_api=req.use_tracker_api,
+                batch_size=req.batch_size,
+                emr_tls_verify=req.verify_tls,
+                dhis2_tls_verify=req.verify_tls,
+                output_dir=work_dir,
+                checkpoint_file=CHECKPOINT_FILE,
+                dry_run=req.dry_run,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
     start_time = time.time()
     default_export_base = Path("/data/exports") if Path("/data/exports").exists() else Path("exports")
     work_dir = Path(req.output_dir) if req.output_dir else (default_export_base / f"job_mediator_bahmni_{int(time.time() * 1000)}")
@@ -704,11 +842,41 @@ def sync_bahmni(req: BahmniSyncRequest):
 
 
 @app.post("/api/v1/sync/o3", tags=["Pipeline Synchronization"])
-def sync_o3(req: O3SyncRequest):
+def sync_o3(req: O3SyncRequest, _actor: Dict = Depends(_require_operator)):
     """
-    Executes end-to-end pipeline for OpenMRS 3 (O3):
-    Schema Extraction -> Demographic Filtering -> O3 Transformation -> DHIS2 Tracker Import
+    Executes end-to-end pipeline for OpenMRS 3 (O3) via unified ETL core (FHIR R4 + REST v1):
+    Extraction -> Demographic Filtering -> Transformation -> DHIS2 2.41 Tracker Import
     """
+    if _UNIFIED_AVAILABLE and _run_unified_sync is not None:
+        default_export_base = Path("/data/exports") if Path("/data/exports").exists() else Path("exports")
+        work_dir = Path(req.output_dir) if req.output_dir else (default_export_base / f"job_mediator_o3_{int(time.time() * 1000)}")
+        try:
+            return _run_unified_sync(
+                system="o3",
+                emr_base_url=req.emr_base_url,
+                emr_username=req.emr_username,
+                emr_password=req.emr_password,
+                facility_name=req.facility_code,
+                facility_code=req.facility_code,
+                visit_type_name=req.visit_type_name,
+                start_date=req.start_date or "",
+                end_date=req.end_date or "",
+                dhis2_url=req.dhis2_url,
+                dhis2_username=req.dhis2_username,
+                dhis2_password=req.dhis2_password,
+                custom_mapping=Path(req.mapping_file_path) if req.mapping_file_path else None,
+                custom_value=Path(req.value_mapping_file_path) if req.value_mapping_file_path else None,
+                extraction_mode=req.extraction_mode,
+                use_tracker_api=req.use_tracker_api,
+                batch_size=req.batch_size,
+                emr_tls_verify=req.verify_tls,
+                dhis2_tls_verify=req.verify_tls,
+                output_dir=work_dir,
+                checkpoint_file=CHECKPOINT_FILE,
+                dry_run=req.dry_run,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
     start_time = time.time()
     default_export_base = Path("/data/exports") if Path("/data/exports").exists() else Path("exports")
     work_dir = Path(req.output_dir) if req.output_dir else (default_export_base / f"job_mediator_o3_{int(time.time() * 1000)}")
@@ -836,4 +1004,4 @@ def sync_o3(req: O3SyncRequest):
 if __name__ == "__main__":
     print("Starting EMR-DHIS2 Interoperability Mediator Server on http://127.0.0.1:8000")
     print("Interactive API Docs available at: http://127.0.0.1:8000/docs")
-    uvicorn.run("mediator:app", host="127.0.0.1", port=8000, reload=True)
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)

@@ -55,10 +55,21 @@ def init_db():
         username TEXT,
         encrypted_secret TEXT,
         is_active INTEGER DEFAULT 1,
+        tls_verify INTEGER DEFAULT 1,
+        ca_cert_pem TEXT DEFAULT '',
         updated_at TEXT NOT NULL
     );
     """
     )
+
+    for _col_ddl in (
+        "ALTER TABLE server_connections ADD COLUMN tls_verify INTEGER DEFAULT 1",
+        "ALTER TABLE server_connections ADD COLUMN ca_cert_pem TEXT DEFAULT ''",
+    ):
+        try:
+            cursor.execute(_col_ddl)
+        except Exception:
+            pass
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS jobs (
@@ -87,6 +98,51 @@ def init_db():
         data_json TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (module, checkpoint_key)
+    );
+    """
+    )
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS interop_schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        system TEXT NOT NULL,
+        extraction_mode TEXT NOT NULL DEFAULT 'auto',
+        facility_name TEXT NOT NULL,
+        facility_code TEXT DEFAULT '',
+        visit_type_name TEXT NOT NULL,
+        dhis2_target TEXT NOT NULL DEFAULT 'online',
+        cron_expr TEXT NOT NULL,
+        lookback_days INTEGER NOT NULL DEFAULT 1,
+        mapping_mode TEXT NOT NULL DEFAULT 'upload',
+        dry_run INTEGER NOT NULL DEFAULT 0,
+        use_tracker_api INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at TEXT,
+        last_job_id TEXT,
+        last_status TEXT,
+        created_by TEXT DEFAULT 'system',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    """
+    )
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS openhim_audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        transaction_id TEXT,
+        client_id TEXT,
+        channel_name TEXT,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        actor TEXT,
+        role TEXT,
+        status_code INTEGER NOT NULL,
+        duration_ms REAL DEFAULT 0.0,
+        remote_addr TEXT,
+        metadata_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL
     );
     """
     )
@@ -214,9 +270,19 @@ def get_server_connection(system: str) -> Optional[Dict[str, Any]]:
     d["secret"] = decrypt_secret(d.get("encrypted_secret", ""))
     d["raw_base_url"] = d.get("base_url", "")
     d["base_url"] = normalize_container_url(d.get("base_url", ""))
+    d["tls_verify"] = bool(d.get("tls_verify", 1)) if d.get("tls_verify") is not None else True
+    d["ca_cert_pem"] = str(d.get("ca_cert_pem") or "")
     return d
 
-def update_server_connection(system: str, base_url: str, username: Optional[str], secret: Optional[str], name: Optional[str] = None):
+def update_server_connection(
+    system: str,
+    base_url: str,
+    username: Optional[str],
+    secret: Optional[str],
+    name: Optional[str] = None,
+    tls_verify: Optional[bool] = None,
+    ca_cert_pem: Optional[str] = None,
+):
     conn = get_db_connection()
     now = datetime.now(timezone.utc).isoformat()
     clean_url = clean_base_url(base_url, system=system)
@@ -225,30 +291,38 @@ def update_server_connection(system: str, base_url: str, username: Optional[str]
         enc = encrypt_secret(secret) if secret is not None else existing["encrypted_secret"]
         u_name = name or existing["name"]
         u_user = username if username is not None else existing["username"]
+        u_tls = int(bool(tls_verify)) if tls_verify is not None else (existing["tls_verify"] if "tls_verify" in existing.keys() and existing["tls_verify"] is not None else 1)
+        u_ca = ca_cert_pem if ca_cert_pem is not None else (existing["ca_cert_pem"] if "ca_cert_pem" in existing.keys() and existing["ca_cert_pem"] is not None else "")
         conn.execute(
             """
             UPDATE server_connections
-            SET base_url = ?, username = ?, encrypted_secret = ?, name = ?, updated_at = ?
+            SET base_url = ?, username = ?, encrypted_secret = ?, name = ?, tls_verify = ?, ca_cert_pem = ?, updated_at = ?
             WHERE system = ?
             """,
-            (clean_url, u_user, enc, u_name, now, system)
+            (clean_url, u_user, enc, u_name, u_tls, u_ca, now, system)
         )
     else:
         conn.execute(
             """
-            INSERT INTO server_connections (system, name, base_url, username, encrypted_secret, is_active, updated_at)
-            VALUES (?, ?, ?, ?, ?, 1, ?)
+            INSERT INTO server_connections (system, name, base_url, username, encrypted_secret, is_active, tls_verify, ca_cert_pem, updated_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
             """,
-            (system, name or system.upper(), clean_url, username or "", encrypt_secret(secret or ""), now)
+            (system, name or system.upper(), clean_url, username or "", encrypt_secret(secret or ""), int(True if tls_verify is None else bool(tls_verify)), ca_cert_pem or "", now)
         )
     conn.commit()
     conn.close()
 
 def list_server_connections() -> List[Dict[str, Any]]:
     conn = get_db_connection()
-    rows = conn.execute("SELECT system, name, base_url, username, is_active, updated_at FROM server_connections ORDER BY system").fetchall()
+    rows = conn.execute("SELECT system, name, base_url, username, is_active, tls_verify, ca_cert_pem, updated_at FROM server_connections ORDER BY system").fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["tls_verify"] = bool(d.get("tls_verify", 1)) if d.get("tls_verify") is not None else True
+        d["has_custom_ca"] = bool((d.get("ca_cert_pem") or "").strip())
+        out.append(d)
+    return out
 
 def save_checkpoint(module: str, checkpoint_key: str, data: Dict[str, Any]):
     conn = get_db_connection()
@@ -283,4 +357,85 @@ def update_user_password(user_id: int, new_password: str):
     )
     conn.commit()
     conn.close()
+
+
+def list_checkpoints(module: str, limit: int = 25) -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    rows = conn.execute(
+        "SELECT checkpoint_key, data_json, updated_at FROM checkpoints WHERE module = ? ORDER BY updated_at DESC LIMIT ?",
+        (module, limit),
+    ).fetchall()
+    conn.close()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            payload = json.loads(r["data_json"])
+        except Exception:
+            payload = {}
+        out.append({"checkpoint_key": r["checkpoint_key"], "updated_at": r["updated_at"], **payload})
+    return out
+
+
+def record_openhim_audit(
+    *,
+    method: str,
+    path: str,
+    status_code: int,
+    duration_ms: float = 0.0,
+    transaction_id: str = "",
+    client_id: str = "",
+    channel_name: str = "",
+    actor: str = "",
+    role: str = "",
+    remote_addr: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> None:
+    try:
+        conn = get_db_connection()
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO openhim_audit_logs (
+                transaction_id, client_id, channel_name, method, path,
+                actor, role, status_code, duration_ms, remote_addr, metadata_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                transaction_id or "",
+                client_id or "",
+                channel_name or "",
+                method,
+                path,
+                actor or "",
+                role or "",
+                int(status_code),
+                round(float(duration_ms), 2),
+                remote_addr or "",
+                json.dumps(metadata or {}),
+                now,
+            ),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def list_openhim_audit_logs(limit: int = 100) -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    rows = conn.execute(
+        "SELECT * FROM openhim_audit_logs ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["metadata"] = json.loads(d.pop("metadata_json", "{}") or "{}")
+        except Exception:
+            d["metadata"] = {}
+        out.append(d)
+    return out
 

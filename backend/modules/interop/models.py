@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
@@ -22,6 +22,7 @@ class StageField:
     data_element_name: str
     data_type: str
     options_text: str
+    repeatable: bool = False
 
 
 @dataclass
@@ -32,6 +33,8 @@ class ProgramConfig:
     record_id_attribute_id: str
     attributes: Dict[str, AttributeField]
     stages: Dict[str, List[StageField]]
+    stage_repeatable: Dict[str, bool] = field(default_factory=dict)
+    stage_ids: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

@@ -4,11 +4,10 @@ import time
 import requests
 import urllib3
 import re
-from typing import Dict, Any, Optional
-
+from typing import Dict, Any, Optional, Union
 import socket
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from backend.core.tls import resolve_tls_verify
 
 def is_running_in_docker() -> bool:
     """
@@ -91,13 +90,23 @@ def normalize_container_url(url: str) -> str:
 
     return url
 
-def test_dhis2(base_url: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
+def test_dhis2(
+    base_url: str,
+    username: Optional[str],
+    password: Optional[str],
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
     norm_base = normalize_container_url(base_url)
     url = f"{norm_base.rstrip('/')}/api/system/info"
     start = time.time()
+    verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
+        verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="dhis2"
+    )
     try:
         auth = (username, password) if username and password else None
-        res = requests.get(url, auth=auth, timeout=8, headers={"Accept": "application/json"}, verify=False)
+        res = requests.get(url, auth=auth, timeout=8, headers={"Accept": "application/json"}, verify=verify_arg)
         elapsed = round((time.time() - start) * 1000, 1)
         if res.status_code == 200:
             if "application/json" in res.headers.get("content-type", "").lower():
@@ -140,13 +149,23 @@ def test_dhis2(base_url: str, username: Optional[str], password: Optional[str]) 
     except Exception as e:
         return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
 
-def test_openmrs(base_url: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
+def test_openmrs(
+    base_url: str,
+    username: Optional[str],
+    password: Optional[str],
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
     norm_base = normalize_container_url(base_url)
     url = f"{norm_base.rstrip('/')}/ws/rest/v1/session"
     start = time.time()
+    verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
+        verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="openmrs"
+    )
     try:
         auth = (username, password) if username and password else None
-        res = requests.get(url, auth=auth, timeout=8, verify=False)
+        res = requests.get(url, auth=auth, timeout=8, verify=verify_arg)
         elapsed = round((time.time() - start) * 1000, 1)
         if res.status_code == 200:
             data = res.json()
@@ -172,9 +191,16 @@ def test_openmrs(base_url: str, username: Optional[str], password: Optional[str]
     except Exception as e:
         return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
 
-def test_bahmni(base_url: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
+def test_bahmni(
+    base_url: str,
+    username: Optional[str],
+    password: Optional[str],
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
     # Bahmni shares OpenMRS REST session endpoint
-    return test_openmrs(base_url, username, password)
+    return test_openmrs(base_url, username, password, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
 
 def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
     from backend.modules.concepts.bahmni_ssh_deployer import (
@@ -251,9 +277,18 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
     except Exception as e:
         return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": str(e)}
 
-def test_redcap(base_url: str, token: Optional[str]) -> Dict[str, Any]:
+def test_redcap(
+    base_url: str,
+    token: Optional[str],
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
     norm_base = normalize_container_url(base_url)
     start = time.time()
+    verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
+        verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="redcap"
+    )
     try:
         if not token:
             return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "REDCap API token not configured"}
@@ -262,7 +297,7 @@ def test_redcap(base_url: str, token: Optional[str]) -> Dict[str, Any]:
             "content": "version",
             "format": "json"
         }
-        res = requests.post(norm_base, data=payload, timeout=8, verify=False)
+        res = requests.post(norm_base, data=payload, timeout=8, verify=verify_arg)
         elapsed = round((time.time() - start) * 1000, 1)
         if res.status_code == 200 and res.text:
             return {
@@ -299,19 +334,27 @@ def test_mediator(base_url: str) -> Dict[str, Any]:
     except Exception as e:
         return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
 
-def test_system_connection(system: str, base_url: str, username: Optional[str] = None, secret: Optional[str] = None) -> Dict[str, Any]:
+def test_system_connection(
+    system: str,
+    base_url: str,
+    username: Optional[str] = None,
+    secret: Optional[str] = None,
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
     norm_url = normalize_container_url(base_url)
     sys_lower = system.lower()
     if sys_lower in ("dhis2", "dhis2_online", "dhis2_offline", "dhis2_moh", "moh", "moh_dhis2"):
-        return test_dhis2(norm_url, username, secret)
+        return test_dhis2(norm_url, username, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     elif sys_lower in ("openmrs", "openmrs3"):
-        return test_openmrs(norm_url, username, secret)
+        return test_openmrs(norm_url, username, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     elif sys_lower == "bahmni":
-        return test_bahmni(norm_url, username, secret)
+        return test_bahmni(norm_url, username, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     elif sys_lower == "bahmni_ssh":
         return test_bahmni_ssh(base_url, username, secret)
     elif sys_lower == "redcap":
-        return test_redcap(norm_url, secret)
+        return test_redcap(norm_url, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     elif sys_lower == "mediator":
         return test_mediator(norm_url)
     else:

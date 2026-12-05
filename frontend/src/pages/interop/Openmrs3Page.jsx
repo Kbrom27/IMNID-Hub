@@ -81,6 +81,7 @@ const Openmrs3Page = () => {
     end_date: new Date().toISOString().split('T')[0],
     output_dir: '/data/exports',
     filename: 'openmrs3_export.csv',
+    extraction_mode: 'auto',
   });
 
   const [transformForm, setTransformForm] = useState({
@@ -92,6 +93,8 @@ const Openmrs3Page = () => {
   const [importForm, setImportForm] = useState({
     input_csv: '/data/exports/dhis2_tracker_import.csv',
     dry_run: false,
+    use_tracker_api: true,
+    batch_size: 50,
   });
 
   const [syncForm, setSyncForm] = useState({
@@ -101,6 +104,9 @@ const Openmrs3Page = () => {
     start_date: '2026-01-01',
     end_date: new Date().toISOString().split('T')[0],
     output_dir: '/data/exports',
+    extraction_mode: 'auto',
+    use_tracker_api: true,
+    batch_size: 50,
   });
 
   // Quick Date Range Presets
@@ -663,6 +669,23 @@ const Openmrs3Page = () => {
                 value={syncForm.end_date}
                 onChange={(e) => setSyncForm({ ...syncForm, end_date: e.target.value })}
               />
+              <Select
+                label="Extraction Protocol"
+                value={syncForm.extraction_mode}
+                onChange={(e) => setSyncForm({ ...syncForm, extraction_mode: e.target.value })}
+                options={[
+                  { value: 'auto', label: 'Auto (FHIR R4 + OpenMRS REST v1)' },
+                  { value: 'fhir', label: 'FHIR R4 Only (/ws/fhir2/R4)' },
+                  { value: 'rest', label: 'OpenMRS REST v1 Only' },
+                ]}
+              />
+              <div className="flex items-end pb-2">
+                <Checkbox
+                  label="Use DHIS2 2.41 Batched Tracker API (POST /api/tracker)"
+                  checked={syncForm.use_tracker_api}
+                  onChange={(e) => setSyncForm({ ...syncForm, use_tracker_api: e.target.checked })}
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">

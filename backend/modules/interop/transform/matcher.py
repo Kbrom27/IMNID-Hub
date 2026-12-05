@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from backend.modules.interop.core.context import PipelineContext
 
 try:
     from config import HEADER_SEPARATOR
@@ -60,7 +63,46 @@ FIELD_SOURCE_ALIASES = {
     "neonate last name": "family_name",
     "neonate mrn": "patient_id",
     "neonate sex": "gender",
+    "mothers first name": "first_name",
+    "mother first name": "first_name",
+    "mothers father name": "middle_name_local",
+    "mother father name": "middle_name_local",
+    "mothers grandfather name": "family_name",
+    "mother grandfather name": "family_name",
+    "mothers adress": "address1",
+    "mother adress": "address1",
+    "mothers address": "address1",
+    "age": "age",
+    "mothers phone number": "primary_contact",
+    "mother phone number": "primary_contact",
+    "mrn": "patient_id",
+    "education level": "education_details",
+    "occupation": "occupation",
 }
+
+
+def canonical_stage_label(label: str) -> str:
+    try:
+        from core.context import canonical_stage_label as _canon
+    except ImportError:
+        from backend.modules.interop.core.context import canonical_stage_label as _canon
+    return _canon(label)
+
+
+def in_same_stage(source_label: str, header: HeaderInfo) -> bool:
+    if not header.source_label:
+        return False
+    normalized_source = normalize_label(source_label)
+    normalized_header = normalize_label(header.source_label)
+    if not normalized_source or not normalized_header:
+        return False
+    if normalized_source == normalized_header:
+        return True
+    c_source = canonical_stage_label(source_label)
+    c_header = canonical_stage_label(header.source_label)
+    if c_source and c_source == c_header:
+        return True
+    return SequenceMatcher(None, c_source or normalized_source, c_header or normalized_header).ratio() >= 0.80
 
 
 def score_header_match(
@@ -108,12 +150,17 @@ def resolve_alias_source_header(field: MappingField, header_info: Sequence[Heade
     return find_exact_header(alias, header_info)
 
 
-def resolve_source_header(field: MappingField, header_info: Sequence[HeaderInfo]) -> str:
+def resolve_source_header(
+    field: MappingField,
+    header_info: Sequence[HeaderInfo],
+    *,
+    system_mapping: Optional[bool] = None,
+    stage_scoped: bool = False,
+) -> str:
+    use_sys = is_system_mapping_active() if system_mapping is None else bool(system_mapping)
     # In System Mapping mode (IMNID Bahmni standard forms), match strictly by exact /
-    # CM-13 suffix-normalized concept & form name (handling '?', '??', '.', '..' and
-    # 'form' / 'form form' / 'Section' suffixes, plus vital-sign server concepts) without
-    # un-scoped cross-form fuzzy guessing or legacy Axum/Tula FIELD_RULES overrides.
-    if is_system_mapping_active():
+    # CM-13 suffix-normalized concept & form name without un-scoped cross-form fuzzy guessing.
+    if use_sys:
         if field.source_name:
             exact_sys = find_exact_header(field.source_name, header_info)
             if exact_sys:
@@ -143,6 +190,89 @@ def resolve_source_header(field: MappingField, header_info: Sequence[HeaderInfo]
             return exact
     if strict_preferred_sources:
         return ""
+
+    # Stage-scoped resolution (used by OpenMRS 3.x Form Engine schemas)
+    if stage_scoped:
+        if field.source_name:
+            exact_source = find_exact_header(field.source_name, header_info)
+            if exact_source:
+                return exact_source
+
+        source_label = extract_bracket_label(field.source_name)
+        if not source_label:
+            alias = resolve_alias_source_header(field, header_info)
+            if alias:
+                return alias
+            for candidate in deduplicate(
+                v for v in (field.source_name, field.form_name, field.data_element_name) if v
+            ):
+                exact = find_exact_header(candidate, header_info)
+                if exact:
+                    return exact
+            return ""
+
+        c_stage = canonical_stage_label(field.stage_name)
+        eligible_headers = [
+            header
+            for header in header_info
+            if in_same_stage(source_label, header)
+            or (
+                field.stage_name
+                and header.source_label
+                and (
+                    normalize_label(field.stage_name) == normalize_label(header.source_label)
+                    or (c_stage and canonical_stage_label(header.source_label) == c_stage)
+                )
+            )
+        ]
+        if not eligible_headers:
+            return ""
+
+        candidates = deduplicate(
+            v for v in (field.source_name, field.form_name, field.data_element_name) if v
+        )
+        for candidate in candidates:
+            exact = find_exact_header(candidate, eligible_headers)
+            if exact:
+                return exact
+
+        preferred_best_header = ""
+        preferred_best_score = 0.0
+        for candidate in preferred_candidates:
+            for header in eligible_headers:
+                score = score_header_match(
+                    candidate=candidate,
+                    header=header,
+                    stage_name=field.stage_name,
+                    form_name=field.form_name,
+                    has_explicit_source=True,
+                )
+                if score > preferred_best_score:
+                    preferred_best_score = score
+                    preferred_best_header = header.header
+        if preferred_best_score >= 0.82:
+            return preferred_best_header
+
+        alias_header = resolve_alias_source_header(field, header_info)
+        if alias_header:
+            return alias_header
+
+        best_header = ""
+        best_score = 0.0
+        for candidate in candidates:
+            for header in eligible_headers:
+                score = score_header_match(
+                    candidate=candidate,
+                    header=header,
+                    stage_name=field.stage_name,
+                    form_name=field.form_name,
+                    has_explicit_source=bool(field.source_name),
+                )
+                if score > best_score:
+                    best_score = score
+                    best_header = header.header
+        threshold = 0.80 if field.source_name else 0.90
+        return best_header if best_score >= threshold else ""
 
     preferred_best_header = ""
     preferred_best_score = 0.0
@@ -199,6 +329,42 @@ def resolve_source_header(field: MappingField, header_info: Sequence[HeaderInfo]
     return best_header if best_score >= threshold else ""
 
 
+def build_target_field_index(fields: Sequence[MappingField]) -> Dict[str, List[MappingField]]:
+    """Pre-group resolved MappingFields by target_header for O(1) hash-indexed dispatch."""
+    index: Dict[str, List[MappingField]] = {}
+    for field in fields:
+        if field.source_header:
+            index.setdefault(field.target_header, []).append(field)
+    return index
+
+
+def order_mapping_fields_from_index(
+    target_index: Dict[str, List[MappingField]],
+    org_unit: str,
+    target_header: str,
+) -> List[MappingField]:
+    candidates = target_index.get(target_header)
+    if not candidates:
+        return []
+    if len(candidates) == 1:
+        return candidates
+
+    normalized_org = str(org_unit or "").strip().casefold()
+    normalized_org_label = normalize_label(org_unit)
+
+    def org_rank(field: MappingField) -> int:
+        if normalized_org and (
+            field.org_unit.casefold() == normalized_org
+            or normalize_label(field.org_unit) == normalized_org_label
+        ):
+            return 0
+        if not field.org_unit:
+            return 1
+        return 2
+
+    return sorted(candidates, key=org_rank)
+
+
 def order_mapping_fields(
     fields: Sequence[MappingField],
     org_unit: str,
@@ -239,10 +405,14 @@ def resolve_program_sources(
     program_fields: Dict[str, List[MappingField]],
     export_headers: Sequence[str],
     programs: Optional[Sequence[str]] = None,
+    pipeline_ctx: Optional["PipelineContext"] = None,
 ) -> Tuple[Dict[str, List[MappingField]], Dict[str, List[str]]]:
     header_info = build_header_info(export_headers)
     resolved_fields: Dict[str, List[MappingField]] = {}
     missing_fields: Dict[str, List[str]] = {}
+
+    use_sys = pipeline_ctx.system_mapping if pipeline_ctx is not None else None
+    stage_scoped = pipeline_ctx.stage_scoped if pipeline_ctx is not None else False
 
     selected_programs = programs or tuple(program_fields.keys())
     for program in selected_programs:
@@ -250,7 +420,12 @@ def resolve_program_sources(
         resolved: List[MappingField] = []
         missing: List[str] = []
         for field in fields:
-            source_header = resolve_source_header(field, header_info)
+            source_header = resolve_source_header(
+                field,
+                header_info,
+                system_mapping=use_sys,
+                stage_scoped=stage_scoped,
+            )
             resolved_field = MappingField(
                 stage_name=field.stage_name,
                 data_element_name=field.data_element_name,

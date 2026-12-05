@@ -14,9 +14,17 @@ if _interop_dir not in sys.path:
     sys.path.insert(0, _interop_dir)
 
 try:
-    from o3app.clients.openmrs_client import ApiClient, normalize_base_url
+    from backend.modules.interop.clients.fhir_client import FhirR4Client
+    from backend.modules.interop.clients.openmrs_client import ApiClient, normalize_base_url
+    from backend.modules.interop.core.context import build_pipeline_context
+    from backend.modules.interop.import_.importer import import_rows
+    from backend.modules.interop.transform.pipeline import transform_rows
 except ImportError:
-    from backend.modules.interop.o3app.clients.openmrs_client import ApiClient, normalize_base_url
+    from clients.fhir_client import FhirR4Client
+    from clients.openmrs_client import ApiClient, normalize_base_url
+    from core.context import build_pipeline_context
+    from import_.importer import import_rows
+    from transform.pipeline import transform_rows
 
 try:
     from o3app.config import (
@@ -42,7 +50,6 @@ except ImportError:
     )
 
 try:
-    from o3app.import_.importer import import_rows
     from o3app.export.extractors import sanitize_filename
     from o3app.extract import (
         determine_program_from_visit_type,
@@ -53,11 +60,8 @@ try:
     )
     from o3app.mappings import DEFAULT_MATERNAL_DICTIONARY, DEFAULT_NEONATAL_DICTIONARY
     from o3app.schemas import FormRegistry, load_default_forms
-    from o3app.transform.mapping import set_mapping_files
-    from o3app.transform.pipeline import transform_rows
     from o3app.utils import read_xlsx_rows
 except ImportError:
-    from backend.modules.interop.o3app.import_.importer import import_rows
     from backend.modules.interop.o3app.export.extractors import sanitize_filename
     from backend.modules.interop.o3app.extract import (
         determine_program_from_visit_type,
@@ -68,8 +72,6 @@ except ImportError:
     )
     from backend.modules.interop.o3app.mappings import DEFAULT_MATERNAL_DICTIONARY, DEFAULT_NEONATAL_DICTIONARY
     from backend.modules.interop.o3app.schemas import FormRegistry, load_default_forms
-    from backend.modules.interop.o3app.transform.mapping import set_mapping_files
-    from backend.modules.interop.o3app.transform.pipeline import transform_rows
     from backend.modules.interop.o3app.utils import read_xlsx_rows
 
 
@@ -79,8 +81,19 @@ def _save_chk(path: Path, data: Dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def create_o3_api(base_url: str, username: str, password: str) -> ApiClient:
-    api = ApiClient(base_url=normalize_base_url(base_url), username=username, password=password)
+def create_o3_api(
+    base_url: str,
+    username: str,
+    password: str,
+    *,
+    tls_verify=None,
+) -> ApiClient:
+    api = ApiClient(
+        base_url=normalize_base_url(base_url),
+        username=username,
+        password=password,
+        tls_verify=tls_verify,
+    )
     try:
         api.session_ok = api.login_session()
     except Exception:
@@ -158,6 +171,10 @@ def run_o3_export(
     schema_root: Optional[Path] = None,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[..., None]] = None,
+    *,
+    extraction_mode: str = "auto",
+    fhir_client: Optional[FhirR4Client] = None,
+    cancel_event=None,
 ) -> Tuple[Path, str, int]:
     norm_start = normalize_date_filter(start_date)
     norm_end = normalize_date_filter(end_date)
@@ -175,6 +192,25 @@ def run_o3_export(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     registry = load_form_registry(schema_root=schema_root, log_callback=log_callback)
+
+    mode = (extraction_mode or "auto").strip().lower()
+    active_fhir = fhir_client
+    if active_fhir is None and mode in ("auto", "fhir"):
+        candidate_fhir = FhirR4Client(
+            base_url=api.base_url,
+            username=api.username,
+            password=api.password,
+            tls_verify=api.session.verify,
+        )
+        reachable, res_types = candidate_fhir.probe_capability()
+        if reachable:
+            active_fhir = candidate_fhir
+            if log_callback:
+                log_callback(
+                    f"FHIR R4 endpoint active ({len(res_types)} resource types); extracting with mode='{mode}'."
+                )
+        elif mode == "fhir":
+            active_fhir = candidate_fhir
 
     visits = api.get_visits(
         visit_start_date=norm_start,
@@ -201,7 +237,7 @@ def run_o3_export(
         return output_path, program_value, 0
 
     if log_callback:
-        log_callback(f"Matched {len(patients)} patients for '{visit_type_name}'.")
+        log_callback(f"Matched {len(patients)} bounded visit(s) for '{visit_type_name}'.")
 
     count = write_o3_patients_csv(
         api=api,
@@ -212,6 +248,9 @@ def run_o3_export(
         program_value=program_value,
         fetch_concurrency=4,
         progress_callback=progress_callback,
+        fhir_client=active_fhir,
+        extraction_mode=mode,
+        cancel_event=cancel_event,
     )
     return output_path, program_value, count
 
@@ -224,6 +263,9 @@ def run_o3_transform(
     custom_value: Optional[Path] = None,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[..., None]] = None,
+    *,
+    job_id: Optional[str] = None,
+    cancel_event=None,
 ) -> Tuple[Path, int, Dict[str, int], Dict[str, List[str]]]:
     with input_path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
@@ -234,22 +276,28 @@ def run_o3_transform(
             raise RuntimeError("The O3 export has no data rows.")
         program_value = normalize_program_value(row.get("program", ""))
 
-    mapping_path, dictionary_path, value_path = pick_o3_mapping_files(
-        program_value, custom_mapping, custom_dict, custom_value
+    pipeline_ctx = build_pipeline_context(
+        system="o3",
+        program_value=program_value,
+        custom_mapping=custom_mapping,
+        custom_dict=custom_dict,
+        custom_value=custom_value,
+        job_id=job_id,
+        cancel_event=cancel_event,
     )
 
     out_path = output_path or input_path.with_name("dhis2_tracker_import.csv")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    set_mapping_files(mapping_path, dictionary_path, value_path)
     row_count, counts, missing = transform_rows(
         input_path,
         out_path,
         progress_callback=progress_callback,
+        pipeline_ctx=pipeline_ctx,
     )
 
     if log_callback:
-        log_callback(f"Transformed {row_count} row(s) to {out_path.name}")
+        log_callback(f"Transformed {row_count} row(s) via unified PipelineContext ({pipeline_ctx.job_id}) to {out_path.name}")
         for prog, fields in missing.items():
             if fields:
                 log_callback(f"  {prog}: {len(fields)} mapped field(s) could not be matched.")
@@ -266,8 +314,35 @@ def run_o3_import(
     log_callback: Optional[Callable[[str], None]] = None,
     dry_run: bool = False,
     progress_callback: Optional[Callable[..., None]] = None,
+    *,
+    pipeline_ctx=None,
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    tls_verify=None,
+    checkpoint_file: Optional[Path] = None,
+    checkpoint_key: Optional[str] = None,
+    cancel_event=None,
 ) -> Dict[str, Any]:
     resolved_log = log_path or (input_path.parent / "dhis2_import_value_issues.csv")
+    if pipeline_ctx is None:
+        prog_val = MATERNAL_PROGRAM
+        try:
+            with input_path.open("r", newline="", encoding="utf-8-sig") as fh:
+                first = next(csv.DictReader(fh), {}) or {}
+                prog_val = normalize_program_value(first.get("program", "")) or MATERNAL_PROGRAM
+        except Exception:
+            pass
+        pipeline_ctx = build_pipeline_context(
+            system="o3",
+            program_value=prog_val,
+            use_tracker_api=use_tracker_api,
+            batch_size=batch_size,
+            atomic_mode=atomic_mode,
+            tls_verify=True if tls_verify is None else tls_verify,
+            dry_run=dry_run,
+            cancel_event=cancel_event,
+        )
     if log_callback:
         log_callback(f"{'[DRY RUN] ' if dry_run else ''}Importing {input_path.name} to DHIS2...")
     counts = import_rows(
@@ -279,6 +354,14 @@ def run_o3_import(
         dry_run=dry_run,
         log_callback=log_callback,
         progress_callback=progress_callback,
+        pipeline_ctx=pipeline_ctx,
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        atomic_mode=atomic_mode,
+        tls_verify=tls_verify,
+        checkpoint_file=checkpoint_file,
+        checkpoint_key=checkpoint_key,
+        cancel_event=cancel_event,
     )
     if log_callback:
         log_callback(f"{'[DRY RUN] ' if dry_run else ''}Import complete: {counts.get('processed', 0)} processed, errors: {counts.get('row_errors', 0)}")
@@ -305,6 +388,15 @@ def run_o3_sync(
     dry_run: bool = False,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[..., None]] = None,
+    *,
+    job_id: Optional[str] = None,
+    cancel_event=None,
+    extraction_mode: str = "auto",
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    emr_tls_verify=None,
+    dhis2_tls_verify=None,
 ) -> Dict[str, Any]:
     start_time = time.time()
     try:
@@ -319,8 +411,8 @@ def run_o3_sync(
     if progress_callback:
         progress_callback(5, 100, f"Step 1/3: Connecting to OpenMRS 3 and loading '{visit_type_name}' visits...")
     if log_callback:
-        log_callback("Step 1/3: Connecting to OpenMRS 3 and exporting patients...")
-    api = create_o3_api(emr_base_url, emr_username, emr_password)
+        log_callback(f"Step 1/3: Connecting to OpenMRS 3 (mode={extraction_mode}) and exporting patients...")
+    api = create_o3_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls_verify)
     visit_types = api.get_visit_types()
 
     def _on_o3_extract(done, total, msg):
@@ -340,6 +432,8 @@ def run_o3_sync(
         output_path=export_path,
         log_callback=log_callback,
         progress_callback=_on_o3_extract,
+        extraction_mode=extraction_mode,
+        cancel_event=cancel_event,
     )
 
     if count == 0:
@@ -347,6 +441,7 @@ def run_o3_sync(
             _save_chk(
                 checkpoint_file,
                 {
+                    "job_id": job_id or "",
                     "status": "no_patients_found",
                     "system": "OpenMRS 3.x (O3)",
                     "facility_code": resolved_code,
@@ -367,10 +462,26 @@ def run_o3_sync(
             "artifacts": {},
         }
 
+    pipeline_ctx = build_pipeline_context(
+        system="o3",
+        program_value=program_value,
+        custom_mapping=custom_mapping,
+        custom_dict=custom_dict,
+        custom_value=custom_value,
+        extraction_mode=extraction_mode,
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        atomic_mode=atomic_mode,
+        tls_verify=True if dhis2_tls_verify is None else dhis2_tls_verify,
+        dry_run=dry_run,
+        job_id=job_id,
+        cancel_event=cancel_event,
+    )
+
     if progress_callback:
         progress_callback(42, count, f"Step 2/3: Transforming {count} exported O3 patient(s)...")
     if log_callback:
-        log_callback("Step 2/3: Transforming exported patients...")
+        log_callback(f"Step 2/3: Transforming exported patients via unified PipelineContext ({pipeline_ctx.job_id})...")
 
     def _on_o3_transform(done, total, msg):
         if progress_callback:
@@ -378,14 +489,11 @@ def run_o3_sync(
             progress_callback(min(pct, 55), total, f"Step 2/3: {msg}")
 
     transformed_path = work_dir / "dhis2_tracker_import.csv"
-    transformed_path, row_count, transform_counts, missing = run_o3_transform(
-        input_path=export_path,
-        output_path=transformed_path,
-        custom_mapping=custom_mapping,
-        custom_dict=custom_dict,
-        custom_value=custom_value,
-        log_callback=log_callback,
+    row_count, transform_counts, missing = transform_rows(
+        export_path,
+        transformed_path,
         progress_callback=_on_o3_transform,
+        pipeline_ctx=pipeline_ctx,
     )
 
     counts: Dict[str, Any] = {
@@ -404,6 +512,7 @@ def run_o3_sync(
     if checkpoint_file:
         try:
             intermediate_checkpoint = {
+                "job_id": pipeline_ctx.job_id,
                 "status": "in_progress",
                 "system": "OpenMRS 3.x (O3)",
                 "facility_name": facility_name,
@@ -427,36 +536,47 @@ def run_o3_sync(
         except Exception:
             pass
 
-    if not dry_run:
-        if progress_callback:
-            progress_callback(56, max(row_count, 1), f"Step 3/3: Importing {row_count} O3 patient(s) to DHIS2...")
-        if log_callback:
-            log_callback("Step 3/3: Importing transformed records to DHIS2...")
-
-        def _on_o3_import(done, total, msg, succ=0, errs=0):
-            if progress_callback:
-                pct = 56 + int(round((float(done) / max(float(total), 1.0)) * 43))
-                progress_callback(min(pct, 99), int(total), f"Step 3/3: {msg}", succ, errs)
-
-        counts = run_o3_import(
-            dhis2_url=dhis2_url,
-            dhis2_username=dhis2_username,
-            dhis2_password=dhis2_password,
-            input_path=transformed_path,
-            log_path=Path(counts["log_file"]),
-            log_callback=log_callback,
-            progress_callback=_on_o3_import,
+    # Cross-generation dry-run parity: execute full pre-flight DHIS2 validation even when dry_run=True!
+    if progress_callback:
+        progress_callback(
+            56,
+            max(row_count, 1),
+            f"Step 3/3: {'[DRY RUN] Validating' if dry_run else 'Importing'} {row_count} O3 patient(s) against DHIS2...",
         )
-    else:
+    if log_callback:
+        log_callback(
+            f"Step 3/3: {'[DRY RUN] Running live pre-flight DHIS2 validation (no writes)' if dry_run else 'Importing transformed records via DHIS2 2.41 Tracker API'}..."
+        )
+
+    def _on_o3_import(done, total, msg, succ=0, errs=0):
         if progress_callback:
-            progress_callback(95, max(row_count, 1), f"[DRY-RUN] Preview complete for {row_count} row(s).")
-        if log_callback:
-            log_callback(f"[DRY-RUN] Preview complete for {row_count} rows. No writes to DHIS2.")
+            pct = 56 + int(round((float(done) / max(float(total), 1.0)) * 43))
+            progress_callback(min(pct, 99), int(total), f"Step 3/3: {msg}", succ, errs)
+
+    counts = run_o3_import(
+        dhis2_url=dhis2_url,
+        dhis2_username=dhis2_username,
+        dhis2_password=dhis2_password,
+        input_path=transformed_path,
+        log_path=Path(counts["log_file"]),
+        dry_run=dry_run,
+        log_callback=log_callback,
+        progress_callback=_on_o3_import,
+        pipeline_ctx=pipeline_ctx,
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        atomic_mode=atomic_mode,
+        tls_verify=dhis2_tls_verify,
+        checkpoint_file=checkpoint_file,
+        checkpoint_key=pipeline_ctx.job_id,
+        cancel_event=cancel_event,
+    )
 
     elapsed = round(time.time() - start_time, 2)
     resolved_fac_code = facility_code.strip() or FACILITY_CODES.get(facility_name.strip(), facility_name.strip())
 
     checkpoint_data = {
+        "job_id": pipeline_ctx.job_id,
         "status": "completed" if counts.get("row_errors", 0) == 0 else "completed_with_errors",
         "system": "OpenMRS 3.x (O3)",
         "facility_name": facility_name,
@@ -464,7 +584,14 @@ def run_o3_sync(
         "program": program_value,
         "visit_type": visit_type_name,
         "patients_extracted": count,
+        "transformed_rows": row_count,
         "dhis2_import_stats": counts,
+        "cursor": {
+            "last_row_index": row_count,
+            "total_rows": row_count,
+            "processed_keys": counts.get("cursor_processed_keys", []),
+            "failed_keys": counts.get("cursor_failed_keys", []),
+        },
         "artifacts": {
             "work_dir": str(work_dir),
             "export_csv": str(export_path),
@@ -484,6 +611,7 @@ def run_o3_sync(
                 log_callback(f"Warning saving checkpoint: {e}")
 
     return {
+        "job_id": pipeline_ctx.job_id,
         "status": checkpoint_data["status"],
         "execution_time_seconds": elapsed,
         "patients_extracted": count,

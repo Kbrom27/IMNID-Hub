@@ -1,5 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Activity, RotateCcw, AlertTriangle, RefreshCw, CheckCircle2, ExternalLink } from 'lucide-react';
+import {
+  Activity,
+  RotateCcw,
+  AlertTriangle,
+  RefreshCw,
+  ExternalLink,
+  Clock,
+  Play,
+  Trash2,
+  ShieldCheck,
+  Plus,
+} from 'lucide-react';
 import {
   PageHeader,
   Card,
@@ -12,8 +23,12 @@ import {
   JobPanel,
   ConfirmDialog,
   MetricCard,
+  Select,
+  TextInput,
+  Checkbox,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../ui/ToastProvider';
 import { useInteropJob } from './useInteropJob';
 
 /**
@@ -22,7 +37,9 @@ import { useInteropJob } from './useInteropJob';
  */
 const MediatorPage = () => {
   const { authHeader, isViewer } = useAuth();
+  const { showToast } = useToast();
   const {
+    facilities,
     activeJobId,
     jobState,
     liveLogs,
@@ -36,6 +53,21 @@ const MediatorPage = () => {
   const [mediatorHealth, setMediatorHealth] = useState('checking');
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [schedules, setSchedules] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [newSched, setNewSched] = useState({
+    name: 'Nightly Facility Sync',
+    system: 'o3',
+    extraction_mode: 'auto',
+    facility_name: 'Adama Teaching Hospital',
+    visit_type_name: 'Delivery',
+    dhis2_target: 'online',
+    cron_expr: '0 2 * * *',
+    lookback_days: 1,
+    dry_run: false,
+    use_tracker_api: true,
+    enabled: true,
+  });
 
   const fetchStatus = async () => {
     setLoadingStatus(true);
@@ -81,9 +113,88 @@ const MediatorPage = () => {
     }
   };
 
+  const fetchSchedulesAndAudit = async () => {
+    try {
+      const [sRes, aRes] = await Promise.all([
+        fetch('/api/v1/interop/schedules', { headers: authHeader() }),
+        fetch('/api/v1/interop/openhim/audit?limit=30', { headers: authHeader() }),
+      ]);
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        setSchedules(sData.schedules || []);
+      }
+      if (aRes.ok) {
+        const aData = await aRes.json();
+        setAuditLogs(aData.logs || []);
+      }
+    } catch (err) {
+      console.error('Failed to load schedules or OpenHIM audit logs:', err);
+    }
+  };
+
+  const handleCreateSchedule = async () => {
+    try {
+      const res = await fetch('/api/v1/interop/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify(newSched),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Failed to create schedule');
+      showToast('Cron schedule created.', 'success');
+      fetchSchedulesAndAudit();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleToggleSchedule = async (sched) => {
+    try {
+      const res = await fetch(`/api/v1/interop/schedules/${sched.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({ enabled: !sched.enabled }),
+      });
+      if (res.ok) fetchSchedulesAndAudit();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleRunScheduleNow = async (schedId) => {
+    try {
+      const res = await fetch(`/api/v1/interop/schedules/${schedId}/run`, {
+        method: 'POST',
+        headers: authHeader(),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Failed to run schedule');
+      showToast(`Dispatched scheduled job ${data.job_id}`, 'success');
+      fetchSchedulesAndAudit();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDeleteSchedule = async (schedId) => {
+    try {
+      const res = await fetch(`/api/v1/interop/schedules/${schedId}`, {
+        method: 'DELETE',
+        headers: authHeader(),
+      });
+      if (res.ok) {
+        showToast('Schedule deleted.', 'success');
+        fetchSchedulesAndAudit();
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   useEffect(() => {
     fetchStatus();
     checkMediatorHealth();
+    fetchSchedulesAndAudit();
   }, []);
 
   const handleResumeSync = () => {
@@ -253,6 +364,187 @@ const MediatorPage = () => {
         onReset={resetJob}
         title="Resumption Job Progress"
       />
+
+      {/* Scheduled Cron Synchronization Card */}
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              Scheduled Cron Synchronizations
+            </CardTitle>
+            <CardDescription>
+              Automated recurring syncs across Bahmni (OpenMRS 2.x) and OpenMRS 3.x (FHIR R4 / REST v1) into DHIS2 2.41 Tracker.
+            </CardDescription>
+          </div>
+          <Button variant="secondary" size="sm" onClick={fetchSchedulesAndAudit}>
+            Refresh
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {!isViewer && (
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 p-3.5 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+              <TextInput
+                label="Schedule Name"
+                value={newSched.name}
+                onChange={(e) => setNewSched({ ...newSched, name: e.target.value })}
+              />
+              <Select
+                label="EMR Generation"
+                value={newSched.system}
+                onChange={(e) => setNewSched({ ...newSched, system: e.target.value })}
+                options={[
+                  { value: 'bahmni', label: 'Bahmni (OpenMRS 2.x)' },
+                  { value: 'o3', label: 'OpenMRS 3.x (FHIR R4 / REST)' },
+                ]}
+              />
+              <Select
+                label="Facility"
+                value={newSched.facility_name}
+                onChange={(e) => setNewSched({ ...newSched, facility_name: e.target.value })}
+                options={(facilities || []).map((f) => ({ value: f.name, label: `${f.name} (${f.code})` }))}
+              />
+              <TextInput
+                label="Visit Type"
+                value={newSched.visit_type_name}
+                onChange={(e) => setNewSched({ ...newSched, visit_type_name: e.target.value })}
+              />
+              <TextInput
+                label="Cron Expression (5-field)"
+                value={newSched.cron_expr}
+                onChange={(e) => setNewSched({ ...newSched, cron_expr: e.target.value })}
+                placeholder="0 2 * * *"
+              />
+              <TextInput
+                label="Lookback Days"
+                type="number"
+                value={String(newSched.lookback_days)}
+                onChange={(e) => setNewSched({ ...newSched, lookback_days: Number(e.target.value) || 1 })}
+              />
+              <div className="flex items-end pb-2">
+                <Checkbox
+                  label="Dry-Run Validation Only"
+                  checked={newSched.dry_run}
+                  onChange={(e) => setNewSched({ ...newSched, dry_run: e.target.checked })}
+                />
+              </div>
+              <div className="flex items-end">
+                <Button variant="primary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={handleCreateSchedule}>
+                  Add Schedule
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                <tr>
+                  <th className="p-2.5">Name</th>
+                  <th className="p-2.5">System</th>
+                  <th className="p-2.5">Facility / Visit</th>
+                  <th className="p-2.5">Cron</th>
+                  <th className="p-2.5">Status</th>
+                  <th className="p-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {schedules.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-4 text-center text-slate-500">
+                      No cron schedules configured yet.
+                    </td>
+                  </tr>
+                ) : (
+                  schedules.map((s) => (
+                    <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-200">{s.name}</td>
+                      <td className="p-2.5 uppercase font-mono text-[11px]">{s.system}</td>
+                      <td className="p-2.5 text-slate-600 dark:text-slate-400">
+                        {s.facility_name} — {s.visit_type_name}
+                      </td>
+                      <td className="p-2.5 font-mono text-teal-700 dark:text-teal-400">{s.cron_expr}</td>
+                      <td className="p-2.5">
+                        <Badge variant={s.enabled ? 'success' : 'neutral'}>
+                          {s.enabled ? 'Active' : 'Paused'}
+                        </Badge>
+                      </td>
+                      <td className="p-2.5 text-right space-x-2">
+                        {!isViewer && (
+                          <>
+                            <Button variant="secondary" size="sm" onClick={() => handleToggleSchedule(s)}>
+                              {s.enabled ? 'Pause' : 'Enable'}
+                            </Button>
+                            <Button variant="primary" size="sm" icon={<Play className="w-3 h-3" />} onClick={() => handleRunScheduleNow(s.id)}>
+                              Run Now
+                            </Button>
+                            <Button variant="secondary" size="sm" icon={<Trash2 className="w-3 h-3" />} onClick={() => handleDeleteSchedule(s.id)} />
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* OpenHIM Channel Transaction Audit Trail */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            OpenHIM Channel Transaction Audit Trail
+          </CardTitle>
+          <CardDescription>
+            Immutable audit log capturing OpenHIM transaction IDs, authenticated actors/roles, HTTP status, and latency.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[280px]">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px] sticky top-0">
+                <tr>
+                  <th className="p-2.5">Time</th>
+                  <th className="p-2.5">Tx ID</th>
+                  <th className="p-2.5">Client / Actor</th>
+                  <th className="p-2.5">Request</th>
+                  <th className="p-2.5">Status</th>
+                  <th className="p-2.5">Latency</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-4 text-center text-slate-500 font-sans">
+                      No OpenHIM transactions recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  auditLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="p-2 text-slate-500">{new Date(log.created_at).toLocaleTimeString()}</td>
+                      <td className="p-2 text-slate-700 dark:text-slate-300">{String(log.transaction_id || '').slice(0, 12)}</td>
+                      <td className="p-2 text-slate-600 dark:text-slate-400">
+                        {log.actor || log.client_id} {log.role ? `(${log.role})` : ''}
+                      </td>
+                      <td className="p-2 text-slate-800 dark:text-slate-200">
+                        {log.method} {log.path}
+                      </td>
+                      <td className="p-2">
+                        <Badge variant={log.status_code < 400 ? 'success' : 'danger'}>{log.status_code}</Badge>
+                      </td>
+                      <td className="p-2 text-slate-500">{log.duration_ms} ms</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
 
       <ConfirmDialog
         open={showConfirm}

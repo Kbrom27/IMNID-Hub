@@ -14,6 +14,8 @@ class ConnectionUpdate(BaseModel):
     base_url: str
     username: Optional[str] = ""
     secret: Optional[str] = None
+    tls_verify: Optional[bool] = None
+    ca_cert_pem: Optional[str] = None
 
 def _get_env_url(system: str) -> str:
     s = system.lower()
@@ -84,6 +86,8 @@ def get_settings_connections():
             "username": c.get("username", ""),
             "has_secret": has_secret,
             "secret_masked": mask_secret(secret_val) if has_secret else "",
+            "tls_verify": bool(c.get("tls_verify", True)),
+            "has_custom_ca": bool(c.get("has_custom_ca", False)),
             "updated_at": c["updated_at"],
             # Additive fields per UI specification
             "configured_url": raw_url,
@@ -113,6 +117,8 @@ def save_connection_settings(system: str, update: ConnectionUpdate, user: Dict[s
         base_url=update.base_url,
         username=update.username,
         secret=secret_val,
-        name=update.name
+        name=update.name,
+        tls_verify=update.tls_verify,
+        ca_cert_pem=update.ca_cert_pem,
     )
     return {"ok": True, "message": f"Saved connection settings for {system}"}

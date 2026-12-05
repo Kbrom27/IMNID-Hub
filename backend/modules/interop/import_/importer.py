@@ -1,40 +1,28 @@
 from __future__ import annotations
 
 import csv
+import json
+import random
+import re
+import string
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
+
+if TYPE_CHECKING:
+    from backend.modules.interop.core.context import PipelineContext
 
 try:
-    from clients.dhis2_client import (
-        Dhis2Client,
-        add_import_value_issue,
-        format_dhis2_error,
-        reference_id,
-        today_date,
-    )
-except ImportError:
     from backend.modules.interop.clients.dhis2_client import (
         Dhis2Client,
+        Dhis2RequestError,
         add_import_value_issue,
         format_dhis2_error,
+        looks_like_uid,
         reference_id,
         today_date,
     )
-
-try:
-    from config import SPECIAL_COLUMNS, normalize_program_value
-except ImportError:
     from backend.modules.interop.config import SPECIAL_COLUMNS, normalize_program_value
-try:
-    from import_.payload_builder import (
-        build_attribute_payload,
-        build_program_configs,
-        build_stage_payloads,
-        extract_row_value,
-        infer_enrollment_date,
-    )
-except ImportError:
     from backend.modules.interop.import_.payload_builder import (
         build_attribute_payload,
         build_program_configs,
@@ -42,16 +30,37 @@ except ImportError:
         extract_row_value,
         infer_enrollment_date,
     )
-
-try:
-    from models import ImportValueIssue
-except ImportError:
-    from backend.modules.interop.models import ImportValueIssue
-
-try:
-    from utils import raise_csv_field_limit
-except ImportError:
+    from backend.modules.interop.models import ImportValueIssue, ProgramConfig
     from backend.modules.interop.utils import raise_csv_field_limit
+except ImportError:
+    from clients.dhis2_client import (
+        Dhis2Client,
+        Dhis2RequestError,
+        add_import_value_issue,
+        format_dhis2_error,
+        looks_like_uid,
+        reference_id,
+        today_date,
+    )
+    from config import SPECIAL_COLUMNS, normalize_program_value
+    from import_.payload_builder import (
+        build_attribute_payload,
+        build_program_configs,
+        build_stage_payloads,
+        extract_row_value,
+        infer_enrollment_date,
+    )
+    from models import ImportValueIssue, ProgramConfig
+    from utils import raise_csv_field_limit
+
+
+_UID_FIRST = string.ascii_letters
+_UID_REST = string.ascii_letters + string.digits
+
+
+def generate_dhis2_uid() -> str:
+    """Generate a valid DHIS2 11-character UID (starts with ASCII letter, followed by 10 alphanumerics)."""
+    return random.choice(_UID_FIRST) + "".join(random.choices(_UID_REST, k=10))
 
 
 def default_import_log_path(input_path: Optional[Path] = None) -> Path:
@@ -62,6 +71,7 @@ def default_import_log_path(input_path: Optional[Path] = None) -> Path:
 
 
 def write_import_value_log(path: Path, issues: Sequence[ImportValueIssue]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
         "record_id",
         "patient",
@@ -92,6 +102,481 @@ def write_import_value_log(path: Path, issues: Sequence[ImportValueIssue]) -> No
             )
 
 
+def _row_cursor_key(row: Dict[str, str], record_id: str) -> str:
+    visit_date = extract_row_value(row, "visit_date")
+    return f"{record_id}|{visit_date}" if visit_date else record_id
+
+
+def _persist_cursor_checkpoint(
+    *,
+    checkpoint_file: Optional[Path],
+    checkpoint_key: Optional[str],
+    job_id: str,
+    status: str,
+    input_path: Path,
+    log_path: Path,
+    last_row_index: int,
+    total_rows: int,
+    processed_keys: Set[str],
+    failed_keys: Set[str],
+    counts: Dict[str, Any],
+) -> None:
+    now_iso = datetime.now().isoformat()
+    existing: Dict[str, Any] = {}
+    if checkpoint_file and checkpoint_file.is_file():
+        try:
+            existing = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+
+    artifacts = dict(existing.get("artifacts") or {})
+    artifacts["transformed_csv"] = str(input_path)
+    artifacts["import_log_csv"] = str(log_path)
+
+    payload = {
+        **existing,
+        "job_id": job_id or existing.get("job_id") or "",
+        "status": status,
+        "cursor": {
+            "last_row_index": last_row_index,
+            "total_rows": total_rows,
+            "processed_count": len(processed_keys),
+            "failed_count": len(failed_keys),
+            "processed_keys": sorted(processed_keys),
+            "failed_keys": sorted(failed_keys),
+        },
+        "dhis2_import_stats": dict(counts),
+        "artifacts": artifacts,
+        "can_resume": (len(processed_keys) < total_rows) or (len(failed_keys) > 0),
+        "updated_at": now_iso,
+    }
+
+    if checkpoint_file:
+        try:
+            checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = checkpoint_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp.replace(checkpoint_file)
+        except Exception:
+            pass
+
+    if checkpoint_key:
+        try:
+            from backend.core.database import save_checkpoint
+            save_checkpoint("interop", checkpoint_key, payload)
+        except Exception:
+            pass
+
+
+def _build_tracker_tei_entry(
+    *,
+    config: ProgramConfig,
+    row: Dict[str, str],
+    org_unit_id: str,
+    record_id: str,
+    attributes: List[Dict[str, str]],
+    enrollment_date: str,
+    stage_payloads: List[Dict[str, object]],
+    existing_tei: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Assemble a DHIS2 2.41 /api/tracker trackedEntity bundle entry with nested enrollment & events."""
+    is_update = existing_tei is not None
+    tei_uid = (
+        str(existing_tei.get("trackedEntity") or existing_tei.get("trackedEntityInstance") or "").strip()
+        if existing_tei
+        else ""
+    ) or generate_dhis2_uid()
+
+    existing_enrollment = None
+    if existing_tei:
+        for enr in existing_tei.get("enrollments") or []:
+            if reference_id(enr.get("program")) == config.program_uid:
+                existing_enrollment = enr
+                break
+
+    enr_uid = (
+        str(existing_enrollment.get("enrollment") or "").strip() if existing_enrollment else ""
+    ) or generate_dhis2_uid()
+    existing_events = (existing_enrollment.get("events") or []) if existing_enrollment else []
+
+    tracker_events: List[Dict[str, Any]] = []
+    event_meta_by_uid: Dict[str, Dict[str, Any]] = {}
+    for stage_payload in stage_payloads:
+        stage_id = str(stage_payload["programStage"])
+        ev_date = str(stage_payload["eventDate"])
+        is_rep = bool(stage_payload.get("repeatable", False))
+        matched_event = Dhis2Client.match_existing_event(
+            existing_events,
+            stage_id,
+            ev_date,
+            repeatable=is_rep,
+        )
+        ev_uid = (
+            str(matched_event.get("event") or "").strip() if matched_event else ""
+        ) or generate_dhis2_uid()
+
+        ev_obj: Dict[str, Any] = {
+            "event": ev_uid,
+            "program": config.program_uid,
+            "programStage": stage_id,
+            "trackedEntity": tei_uid,
+            "enrollment": enr_uid,
+            "orgUnit": org_unit_id,
+            "occurredAt": ev_date,
+            "status": "ACTIVE",
+            "dataValues": [dict(dv) for dv in stage_payload["dataValues"]],
+        }
+        tracker_events.append(ev_obj)
+        event_meta_by_uid[ev_uid] = {
+            "stage_name": str(stage_payload.get("stage_name") or ""),
+            "data_value_fields": stage_payload.get("data_value_fields") or {},
+        }
+
+    tei_obj: Dict[str, Any] = {
+        "trackedEntity": tei_uid,
+        "trackedEntityType": config.tracked_entity_type,
+        "orgUnit": org_unit_id,
+        "attributes": [dict(a) for a in attributes],
+        "enrollments": [
+            {
+                "enrollment": enr_uid,
+                "trackedEntity": tei_uid,
+                "program": config.program_uid,
+                "orgUnit": org_unit_id,
+                "enrolledAt": enrollment_date,
+                "occurredAt": enrollment_date,
+                "status": "ACTIVE",
+                "events": tracker_events,
+            }
+        ],
+    }
+
+    return {
+        "tei_uid": tei_uid,
+        "enrollment_uid": enr_uid,
+        "is_update": is_update,
+        "had_enrollment": existing_enrollment is not None,
+        "record_id": record_id,
+        "row": row,
+        "config": config,
+        "org_unit_id": org_unit_id,
+        "enrollment_date": enrollment_date,
+        "stage_payloads": stage_payloads,
+        "attributes": attributes,
+        "payload": tei_obj,
+        "event_meta_by_uid": event_meta_by_uid,
+    }
+
+
+def _extract_bad_uids_from_report(report: Dict[str, Any]) -> Set[str]:
+    bad: Set[str] = set()
+    for k in ("dataElement", "attribute", "object"):
+        val = str(report.get(k) or "").strip()
+        if looks_like_uid(val):
+            bad.add(val)
+    msg = str(report.get("message") or report.get("errorMessage") or "")
+    for candidate in re.findall(r"\b[A-Za-z][A-Za-z0-9]{10}\b", msg):
+        if looks_like_uid(candidate):
+            bad.add(candidate)
+    args = report.get("args")
+    if isinstance(args, list):
+        for item in args:
+            s = str(item or "").strip()
+            if looks_like_uid(s):
+                bad.add(s)
+    return bad
+
+
+def _submit_tracker_batch_with_self_healing(
+    *,
+    client: Dhis2Client,
+    batch_entries: List[Dict[str, Any]],
+    atomic_mode: str,
+    value_issues: List[ImportValueIssue],
+    counts: Dict[str, Any],
+    processed_keys: Set[str],
+    failed_keys: Set[str],
+) -> None:
+    """
+    Submit a chunk of tracked entities to DHIS2 2.41 POST /api/tracker?async=false&importStrategy=CREATE_AND_UPDATE&atomicMode=OBJECT.
+    On partial validation failures, isolate ONLY failed entities/events, log & strip offending
+    attribute/dataElement UIDs (never stripping Record ID), and iteratively retry the healed subset.
+    """
+    active = list(batch_entries)
+    max_heal_rounds = 6
+
+    for _round in range(max_heal_rounds):
+        if not active:
+            break
+
+        payloads = [entry["payload"] for entry in active]
+        tei_by_uid = {entry["tei_uid"]: entry for entry in active}
+        enr_to_entry = {entry["enrollment_uid"]: entry for entry in active}
+        ev_to_entry: Dict[str, Dict[str, Any]] = {}
+        for entry in active:
+            for ev_uid in entry["event_meta_by_uid"]:
+                ev_to_entry[ev_uid] = entry
+
+        # Verify-before-retry guard for uncertain network drops during batch POST
+        sample_entry = active[0]
+        def _batch_applied() -> Optional[Dict[str, Any]]:
+            found = client.search_tracked_entities_batch(
+                record_attribute_id=sample_entry["config"].record_id_attribute_id,
+                record_ids=[e["record_id"] for e in active],
+                tracked_entity_type=sample_entry["config"].tracked_entity_type,
+                program_uid=sample_entry["config"].program_uid,
+            )
+            if len(found) == len(active):
+                return {"status": "OK", "verified_after_reconnect": True}
+            return None
+
+        response_payload: Dict[str, Any] = {}
+        try:
+            response_payload = client.post_tracker_bundle(
+                payloads,
+                import_strategy="CREATE_AND_UPDATE",
+                atomic_mode=atomic_mode,
+                verify=_batch_applied,
+            )
+        except Dhis2RequestError as exc:
+            if exc.status_code in (404, 405):
+                raise  # Propagate so caller can fall back to legacy API
+            response_payload = exc.payload if isinstance(exc.payload, dict) else {}
+            if not Dhis2Client.extract_tracker_error_reports(response_payload):
+                # Unstructured 4xx error — mark active entries failed with full diagnostics
+                for entry in active:
+                    counts["row_errors"] += 1
+                    failed_keys.add(_row_cursor_key(entry["row"], entry["record_id"]))
+                    add_import_value_issue(
+                        value_issues,
+                        entry["row"],
+                        entry["config"],
+                        "Row",
+                        "Record ID",
+                        "Record ID",
+                        entry["config"].record_id_attribute_id,
+                        entry["record_id"],
+                        f"DHIS2 Tracker batch rejected: {format_dhis2_error(exc)}",
+                    )
+                return
+
+        error_reports = Dhis2Client.extract_tracker_error_reports(response_payload)
+        if not error_reports:
+            # Entire active batch committed cleanly
+            for entry in active:
+                if entry["is_update"]:
+                    counts["updated_entities"] += 1
+                else:
+                    counts["created_entities"] += 1
+                if not entry["had_enrollment"]:
+                    counts["created_enrollments"] += 1
+                counts["upserted_events"] += len(entry["payload"]["enrollments"][0]["events"])
+                counts["processed"] += 1
+                rk = _row_cursor_key(entry["row"], entry["record_id"])
+                processed_keys.add(rk)
+                failed_keys.discard(rk)
+            return
+
+        # Partition error reports by entry
+        errors_by_tei: Dict[str, List[Dict[str, Any]]] = {}
+        for rep in error_reports:
+            uid = str(rep.get("uid") or "").strip()
+            target_entry = tei_by_uid.get(uid) or enr_to_entry.get(uid) or ev_to_entry.get(uid)
+            if target_entry is not None:
+                errors_by_tei.setdefault(target_entry["tei_uid"], []).append(rep)
+            else:
+                # If report doesn't carry a known UID, attach to all active entries
+                for entry in active:
+                    errors_by_tei.setdefault(entry["tei_uid"], []).append(rep)
+
+        # In atomicMode=OBJECT, entries with ZERO errors already succeeded in DHIS2!
+        if atomic_mode == "OBJECT":
+            for entry in active:
+                if entry["tei_uid"] not in errors_by_tei:
+                    if entry["is_update"]:
+                        counts["updated_entities"] += 1
+                    else:
+                        counts["created_entities"] += 1
+                    if not entry["had_enrollment"]:
+                        counts["created_enrollments"] += 1
+                    counts["upserted_events"] += len(entry["payload"]["enrollments"][0]["events"])
+                    counts["processed"] += 1
+                    rk = _row_cursor_key(entry["row"], entry["record_id"])
+                    processed_keys.add(rk)
+                    failed_keys.discard(rk)
+
+        # Heal only the failed subset by stripping offending attribute/dataElement UIDs
+        next_active: List[Dict[str, Any]] = []
+        for entry in active:
+            reps = errors_by_tei.get(entry["tei_uid"])
+            if not reps:
+                if atomic_mode != "OBJECT":
+                    next_active.append(entry)
+                continue
+
+            bad_uids: Set[str] = set()
+            reason_parts: List[str] = []
+            for rep in reps:
+                bad_uids.update(_extract_bad_uids_from_report(rep))
+                msg = str(rep.get("message") or rep.get("errorMessage") or rep.get("errorCode") or "").strip()
+                if msg and msg not in reason_parts:
+                    reason_parts.append(msg)
+            reason_detail = "; ".join(reason_parts) or "DHIS2 Tracker validation rejected field."
+            bad_uids_cf = {u.casefold() for u in bad_uids}
+            bad_uids_cf.discard(entry["config"].record_id_attribute_id.casefold())
+
+            stripped_any = False
+            # Strip bad TEI attributes
+            attr_fields = {f.attribute_id: f for f in entry["config"].attributes.values()}
+            new_attrs: List[Dict[str, str]] = []
+            for attr in entry["payload"]["attributes"]:
+                aid = str(attr.get("attribute") or "")
+                if aid.casefold() in bad_uids_cf:
+                    stripped_any = True
+                    f = attr_fields.get(aid)
+                    add_import_value_issue(
+                        value_issues,
+                        entry["row"],
+                        entry["config"],
+                        "Tracked Entity Attributes",
+                        f.header if f else aid,
+                        f.attribute_name if f else aid,
+                        aid,
+                        str(attr.get("value") or ""),
+                        f"DHIS2 rejected this attribute value during batched Tracker import; stripped and retried. ({reason_detail})",
+                    )
+                else:
+                    new_attrs.append(attr)
+            entry["payload"]["attributes"] = new_attrs
+
+            # Strip bad event dataValues
+            new_events: List[Dict[str, Any]] = []
+            for ev in entry["payload"]["enrollments"][0]["events"]:
+                ev_meta = entry["event_meta_by_uid"].get(ev["event"], {})
+                dv_fields = ev_meta.get("data_value_fields") or {}
+                new_dvs: List[Dict[str, str]] = []
+                for dv in ev.get("dataValues") or []:
+                    de_id = str(dv.get("dataElement") or "")
+                    if de_id.casefold() in bad_uids_cf:
+                        stripped_any = True
+                        fi = dv_fields.get(de_id) or {}
+                        add_import_value_issue(
+                            value_issues,
+                            entry["row"],
+                            entry["config"],
+                            str(ev_meta.get("stage_name") or ""),
+                            str(fi.get("column") or de_id),
+                            str(fi.get("field_name") or de_id),
+                            de_id,
+                            str(dv.get("value") or ""),
+                            f"DHIS2 rejected this data value during batched Tracker import; stripped and retried. ({reason_detail})",
+                        )
+                    else:
+                        new_dvs.append(dv)
+                if new_dvs:
+                    ev["dataValues"] = new_dvs
+                    new_events.append(ev)
+                elif ev.get("dataValues"):
+                    stripped_any = True
+            entry["payload"]["enrollments"][0]["events"] = new_events
+
+            if stripped_any:
+                next_active.append(entry)
+            else:
+                counts["row_errors"] += 1
+                failed_keys.add(_row_cursor_key(entry["row"], entry["record_id"]))
+                add_import_value_issue(
+                    value_issues,
+                    entry["row"],
+                    entry["config"],
+                    "Row",
+                    "Record ID",
+                    "Record ID",
+                    entry["config"].record_id_attribute_id,
+                    entry["record_id"],
+                    f"Row could not be imported via DHIS2 Tracker API: {reason_detail}",
+                )
+
+        active = next_active
+
+    # Any entries still unhealed after max rounds are recorded as row errors
+    for entry in active:
+        counts["row_errors"] += 1
+        failed_keys.add(_row_cursor_key(entry["row"], entry["record_id"]))
+        add_import_value_issue(
+            value_issues,
+            entry["row"],
+            entry["config"],
+            "Row",
+            "Record ID",
+            "Record ID",
+            entry["config"].record_id_attribute_id,
+            entry["record_id"],
+            "Row exceeded maximum self-healing retry rounds in DHIS2 Tracker API.",
+        )
+
+
+def _import_single_legacy(
+    *,
+    client: Dhis2Client,
+    config: ProgramConfig,
+    row: Dict[str, str],
+    org_unit_id: str,
+    record_id: str,
+    attributes: List[Dict[str, str]],
+    enrollment_date: str,
+    stage_payloads: List[Dict[str, object]],
+    existing: Optional[Dict[str, Any]],
+    value_issues: List[ImportValueIssue],
+    counts: Dict[str, Any],
+) -> None:
+    if existing:
+        tei_id = str(existing.get("trackedEntityInstance") or existing.get("trackedEntity") or "").strip()
+        client.update_tracked_entity(
+            tei_id,
+            config,
+            org_unit_id,
+            attributes,
+            row=row,
+            issues=value_issues,
+        )
+        tei = client.get_tracked_entity(tei_id)
+        counts["updated_entities"] += 1
+    else:
+        tei_id = client.create_tracked_entity(
+            config,
+            org_unit_id,
+            attributes,
+            row=row,
+            issues=value_issues,
+        )
+        tei = client.get_tracked_entity(tei_id)
+        counts["created_entities"] += 1
+
+    had_enrollment = any(
+        reference_id(enrollment.get("program")) == config.program_uid
+        for enrollment in (tei.get("enrollments") or [])
+    )
+    enrollment = client.ensure_enrollment(tei, config, org_unit_id, enrollment_date)
+    if not had_enrollment:
+        counts["created_enrollments"] += 1
+
+    for event_payload in stage_payloads:
+        event_upserted = client.upsert_event(
+            tei_id=tei_id,
+            enrollment_id=reference_id(enrollment.get("enrollment")),
+            org_unit_id=org_unit_id,
+            event_payload=event_payload,
+            existing_enrollment=enrollment,
+            program_uid=config.program_uid,
+            config=config,
+            row=row,
+            issues=value_issues,
+        )
+        if event_upserted:
+            counts["upserted_events"] += 1
+
+
 def import_rows(
     base_url: str,
     username: str,
@@ -101,14 +586,40 @@ def import_rows(
     dry_run: bool = False,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[..., None]] = None,
+    *,
+    pipeline_ctx: Optional["PipelineContext"] = None,
+    use_tracker_api: Optional[bool] = None,
+    batch_size: Optional[int] = None,
+    atomic_mode: Optional[str] = None,
+    tls_verify: Optional[Union[bool, str]] = None,
+    checkpoint_file: Optional[Path] = None,
+    checkpoint_key: Optional[str] = None,
+    resume_processed_keys: Optional[Sequence[str]] = None,
+    cancel_event=None,
 ) -> Dict[str, object]:
     raise_csv_field_limit()
-    configs = build_program_configs()
-    client = Dhis2Client(base_url=base_url, username=username, password=password)
+    configs = build_program_configs(pipeline_ctx=pipeline_ctx)
+    effective_tls = tls_verify if tls_verify is not None else (pipeline_ctx.tls_verify if pipeline_ctx else None)
+    effective_tracker = use_tracker_api if use_tracker_api is not None else (pipeline_ctx.use_tracker_api if pipeline_ctx else True)
+    effective_batch_size = max(1, int(batch_size or (pipeline_ctx.batch_size if pipeline_ctx else 50)))
+    effective_atomic = (atomic_mode or (pipeline_ctx.atomic_mode if pipeline_ctx else "OBJECT")).upper()
+    effective_cancel = cancel_event or (pipeline_ctx.cancel_event if pipeline_ctx else None)
+    job_id = pipeline_ctx.job_id if pipeline_ctx else ""
+
+    client = Dhis2Client(
+        base_url=base_url,
+        username=username,
+        password=password,
+        tls_verify=effective_tls,
+    )
     client.validate_credentials()
     import_date = today_date()
+    resolved_log_path = log_path or default_import_log_path(input_path)
 
-    counts = {
+    processed_keys: Set[str] = set(resume_processed_keys or ())
+    failed_keys: Set[str] = set()
+
+    counts: Dict[str, Any] = {
         "processed": 0,
         "created_entities": 0,
         "updated_entities": 0,
@@ -117,6 +628,9 @@ def import_rows(
         "unsynced_values": 0,
         "row_errors": 0,
         "skipped": 0,
+        "resumed_skipped": 0,
+        "batches_submitted": 0,
+        "tracker_api_used": bool(effective_tracker and not dry_run),
         "dry_run": dry_run,
     }
     value_issues: List[ImportValueIssue] = []
@@ -144,140 +658,235 @@ def import_rows(
                 0,
             )
 
-        for row_idx, row in enumerate(all_rows, start=1):
-            program_value = normalize_program_value(row.get("program", ""))
-            config = configs.get(program_value)
-            if not config:
-                counts["skipped"] += 1
-                if progress_callback:
-                    progress_callback(row_idx, total_rows, f"Skipped row {row_idx}/{total_rows}", counts["processed"], counts["row_errors"])
-                continue
-
-            record_id = extract_row_value(row, "Record ID")
-            if not record_id:
-                counts["skipped"] += 1
-                if progress_callback:
-                    progress_callback(row_idx, total_rows, f"Skipped row {row_idx}/{total_rows}", counts["processed"], counts["row_errors"])
-                continue
-
-            try:
-                org_unit_id = client.resolve_org_unit(extract_row_value(row, "org_unit"))
-                attributes = build_attribute_payload(config, row, issues=value_issues)
-                enrollment_date = infer_enrollment_date(config, row)
-                stage_payloads = build_stage_payloads(
-                    config,
-                    row,
-                    enrollment_date or import_date,
-                    issues=value_issues,
+        def _check_cancel(last_idx: int) -> None:
+            if effective_cancel is not None and effective_cancel.is_set():
+                write_import_value_log(resolved_log_path, value_issues)
+                counts["unsynced_values"] = len(value_issues)
+                counts["log_file"] = str(resolved_log_path)
+                _persist_cursor_checkpoint(
+                    checkpoint_file=checkpoint_file,
+                    checkpoint_key=checkpoint_key,
+                    job_id=job_id,
+                    status="cancelled",
+                    input_path=input_path,
+                    log_path=resolved_log_path,
+                    last_row_index=last_idx,
+                    total_rows=total_rows,
+                    processed_keys=processed_keys,
+                    failed_keys=failed_keys,
+                    counts=counts,
                 )
+                try:
+                    from backend.modules.interop.core.context import PipelineCancelledError
+                except ImportError:
+                    from core.context import PipelineCancelledError
+                raise PipelineCancelledError("DHIS2 import cancelled by operator.")
 
-                existing = client.search_tracked_entity(
-                    record_attribute_id=config.record_id_attribute_id,
-                    record_id=record_id,
-                    tracked_entity_type=config.tracked_entity_type,
+        # Process in chunks for batched Tracker API loading + durable per-batch cursor checkpoints
+        tracker_api_supported = bool(effective_tracker)
+        for chunk_start in range(0, total_rows, effective_batch_size):
+            _check_cancel(chunk_start)
+            chunk = all_rows[chunk_start : chunk_start + effective_batch_size]
+
+            # Stage 1: prepare valid rows in this chunk
+            prepared_by_program: Dict[str, List[Dict[str, Any]]] = {}
+            for offset, row in enumerate(chunk, start=1):
+                row_idx = chunk_start + offset
+                program_value = normalize_program_value(row.get("program", ""))
+                config = configs.get(program_value)
+                record_id = extract_row_value(row, "Record ID")
+                if not config or not record_id:
+                    counts["skipped"] += 1
+                    continue
+
+                rk = _row_cursor_key(row, record_id)
+                if rk in processed_keys:
+                    counts["resumed_skipped"] += 1
+                    continue
+
+                try:
+                    org_unit_id = client.resolve_org_unit(extract_row_value(row, "org_unit"))
+                    attributes = build_attribute_payload(config, row, issues=value_issues)
+                    enrollment_date = infer_enrollment_date(config, row)
+                    stage_payloads = build_stage_payloads(
+                        config,
+                        row,
+                        enrollment_date or import_date,
+                        issues=value_issues,
+                    )
+                    prepared_by_program.setdefault(program_value, []).append(
+                        {
+                            "row_idx": row_idx,
+                            "row": row,
+                            "config": config,
+                            "record_id": record_id,
+                            "org_unit_id": org_unit_id,
+                            "attributes": attributes,
+                            "enrollment_date": enrollment_date or import_date,
+                            "stage_payloads": stage_payloads,
+                        }
+                    )
+                except Exception as exc:
+                    counts["row_errors"] += 1
+                    failed_keys.add(rk)
+                    add_import_value_issue(
+                        value_issues,
+                        row,
+                        config,
+                        "Row",
+                        "Record ID",
+                        "Record ID",
+                        config.record_id_attribute_id,
+                        record_id,
+                        f"Row could not be prepared for DHIS2 import: {format_dhis2_error(exc)}",
+                    )
+
+            # Stage 2: batch lookup + submit per program
+            for prog_key, items in prepared_by_program.items():
+                if not items:
+                    continue
+                cfg = items[0]["config"]
+                existing_map = client.search_tracked_entities_batch(
+                    record_attribute_id=cfg.record_id_attribute_id,
+                    record_ids=[it["record_id"] for it in items],
+                    tracked_entity_type=cfg.tracked_entity_type,
+                    program_uid=cfg.program_uid,
                 )
 
                 if dry_run:
-                    if existing:
-                        counts["updated_entities"] += 1
-                    else:
-                        counts["created_entities"] += 1
-                    counts["created_enrollments"] += 1
-                    counts["upserted_events"] += len(stage_payloads)
-                else:
-                    if existing:
-                        tei_id = str(existing.get("trackedEntityInstance") or "").strip()
-                        client.update_tracked_entity(
-                            tei_id,
-                            config,
-                            org_unit_id,
-                            attributes,
-                            row=row,
-                            issues=value_issues,
-                        )
-                        tei = client.get_tracked_entity(tei_id)
-                        counts["updated_entities"] += 1
-                    else:
-                        tei_id = client.create_tracked_entity(
-                            config,
-                            org_unit_id,
-                            attributes,
-                            row=row,
-                            issues=value_issues,
-                        )
-                        tei = client.get_tracked_entity(tei_id)
-                        counts["created_entities"] += 1
-
-                    had_enrollment = any(
-                        reference_id(enrollment.get("program")) == config.program_uid
-                        for enrollment in (tei.get("enrollments") or [])
-                    )
-                    enrollment = client.ensure_enrollment(tei, config, org_unit_id, enrollment_date)
-                    if not had_enrollment:
+                    for it in items:
+                        if it["record_id"] in existing_map:
+                            counts["updated_entities"] += 1
+                        else:
+                            counts["created_entities"] += 1
                         counts["created_enrollments"] += 1
+                        counts["upserted_events"] += len(it["stage_payloads"])
+                        counts["processed"] += 1
+                    continue
 
-                    total_stages = max(len(stage_payloads), 1)
-                    for st_idx, event_payload in enumerate(stage_payloads, start=1):
-                        event_upserted = client.upsert_event(
-                            tei_id=tei_id,
-                            enrollment_id=reference_id(enrollment.get("enrollment")),
-                            org_unit_id=org_unit_id,
-                            event_payload=event_payload,
-                            existing_enrollment=enrollment,
-                            program_uid=config.program_uid,
-                            config=config,
-                            row=row,
-                            issues=value_issues,
+                if tracker_api_supported:
+                    bundle_entries = [
+                        _build_tracker_tei_entry(
+                            config=it["config"],
+                            row=it["row"],
+                            org_unit_id=it["org_unit_id"],
+                            record_id=it["record_id"],
+                            attributes=it["attributes"],
+                            enrollment_date=it["enrollment_date"],
+                            stage_payloads=it["stage_payloads"],
+                            existing_tei=existing_map.get(it["record_id"]),
                         )
-                        if event_upserted:
-                            counts["upserted_events"] += 1
-                        if progress_callback and total_rows <= 100:
-                            sub_done = (row_idx - 1) + (st_idx / total_stages)
-                            st_label = str(event_payload.get("stage_name") or f"Stage {st_idx}")
-                            progress_callback(
-                                sub_done,
-                                total_rows,
-                                f"Importing patient {row_idx}/{total_rows} ({record_id}) — {st_label} ({st_idx}/{total_stages})",
-                                counts["processed"],
-                                counts["row_errors"],
-                            )
+                        for it in items
+                    ]
+                    try:
+                        _submit_tracker_batch_with_self_healing(
+                            client=client,
+                            batch_entries=bundle_entries,
+                            atomic_mode=effective_atomic,
+                            value_issues=value_issues,
+                            counts=counts,
+                            processed_keys=processed_keys,
+                            failed_keys=failed_keys,
+                        )
+                        counts["batches_submitted"] += 1
+                        continue
+                    except Dhis2RequestError as exc:
+                        if exc.status_code in (404, 405):
+                            tracker_api_supported = False
+                            counts["tracker_api_used"] = False
+                            if log_callback:
+                                log_callback(
+                                    "Notice: DHIS2 server does not expose /api/tracker (HTTP "
+                                    f"{exc.status_code}); falling back to legacy per-record Tracker endpoints."
+                                )
+                        else:
+                            raise
 
-                counts["processed"] += 1
-                if progress_callback:
-                    progress_callback(
-                        row_idx,
-                        total_rows,
-                        f"{'[DRY RUN] ' if dry_run else ''}Imported patient {row_idx}/{total_rows} ({record_id})",
-                        counts["processed"],
-                        counts["row_errors"],
-                    )
-                if log_callback and (counts["processed"] % 10 == 0 or counts["processed"] == 1 or row_idx == total_rows):
-                    log_callback(f"{'[DRY RUN] ' if dry_run else ''}Processed row {counts['processed']}/{total_rows} ({record_id})")
-            except Exception as exc:
-                counts["row_errors"] += 1
-                add_import_value_issue(
-                    value_issues,
-                    row,
-                    config,
-                    "Row",
-                    "Record ID",
-                    "Record ID",
-                    config.record_id_attribute_id,
-                    record_id,
-                    f"Row could not be fully imported: {format_dhis2_error(exc)}",
+                # Legacy per-record fallback path (also supports repeatable-stage matching)
+                for it in items:
+                    _check_cancel(it["row_idx"])
+                    rk = _row_cursor_key(it["row"], it["record_id"])
+                    try:
+                        _import_single_legacy(
+                            client=client,
+                            config=it["config"],
+                            row=it["row"],
+                            org_unit_id=it["org_unit_id"],
+                            record_id=it["record_id"],
+                            attributes=it["attributes"],
+                            enrollment_date=it["enrollment_date"],
+                            stage_payloads=it["stage_payloads"],
+                            existing=existing_map.get(it["record_id"]),
+                            value_issues=value_issues,
+                            counts=counts,
+                        )
+                        counts["processed"] += 1
+                        processed_keys.add(rk)
+                        failed_keys.discard(rk)
+                    except Exception as exc:
+                        counts["row_errors"] += 1
+                        failed_keys.add(rk)
+                        add_import_value_issue(
+                            value_issues,
+                            it["row"],
+                            it["config"],
+                            "Row",
+                            "Record ID",
+                            "Record ID",
+                            it["config"].record_id_attribute_id,
+                            it["record_id"],
+                            f"Row could not be fully imported: {format_dhis2_error(exc)}",
+                        )
+
+            chunk_end = min(chunk_start + effective_batch_size, total_rows)
+            if not dry_run and (checkpoint_file or checkpoint_key):
+                _persist_cursor_checkpoint(
+                    checkpoint_file=checkpoint_file,
+                    checkpoint_key=checkpoint_key,
+                    job_id=job_id,
+                    status="in_progress",
+                    input_path=input_path,
+                    log_path=resolved_log_path,
+                    last_row_index=chunk_end,
+                    total_rows=total_rows,
+                    processed_keys=processed_keys,
+                    failed_keys=failed_keys,
+                    counts=counts,
                 )
-                if progress_callback:
-                    progress_callback(
-                        row_idx,
-                        total_rows,
-                        f"Row {row_idx}/{total_rows} failed ({record_id})",
-                        counts["processed"],
-                        counts["row_errors"],
-                    )
-                continue
 
-    resolved_log_path = log_path or default_import_log_path(input_path)
+            if progress_callback:
+                progress_callback(
+                    chunk_end,
+                    max(total_rows, 1),
+                    f"{'[DRY RUN] ' if dry_run else ''}Processed {chunk_end}/{total_rows} patient(s)...",
+                    counts["processed"],
+                    counts["row_errors"],
+                )
+            if log_callback:
+                log_callback(
+                    f"{'[DRY RUN] ' if dry_run else ''}Committed batch through row {chunk_end}/{total_rows} "
+                    f"(processed={counts['processed']}, errors={counts['row_errors']})"
+                )
+
     write_import_value_log(resolved_log_path, value_issues)
     counts["unsynced_values"] = len(value_issues)
     counts["log_file"] = str(resolved_log_path)
+    counts["cursor_processed_keys"] = sorted(processed_keys)
+    counts["cursor_failed_keys"] = sorted(failed_keys)
+
+    if not dry_run and (checkpoint_file or checkpoint_key):
+        _persist_cursor_checkpoint(
+            checkpoint_file=checkpoint_file,
+            checkpoint_key=checkpoint_key,
+            job_id=job_id,
+            status="completed" if counts["row_errors"] == 0 else "completed_with_errors",
+            input_path=input_path,
+            log_path=resolved_log_path,
+            last_row_index=total_rows,
+            total_rows=total_rows,
+            processed_keys=processed_keys,
+            failed_keys=failed_keys,
+            counts=counts,
+        )
+
     return counts

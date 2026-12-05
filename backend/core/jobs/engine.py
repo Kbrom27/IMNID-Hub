@@ -4,9 +4,10 @@ import queue
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable, Generator, List
+from typing import Dict, Any, Optional, Callable, Generator, List, Set
 
 from backend.core.config import settings
 from backend.core.database import get_db_connection
@@ -20,6 +21,8 @@ class JobContext:
         self.action = action
         self.cancel_event = threading.Event()
         self.log_queue: queue.Queue = queue.Queue(maxsize=1000)
+        self._log_history: deque = deque(maxlen=2000)
+        self._subscribers: Set[queue.Queue] = set()
         self.log_file_path = settings.logs_dir / f"{job_id}.log"
         self._lock = threading.Lock()
 
@@ -45,11 +48,32 @@ class JobContext:
     def is_cancelled(self) -> bool:
         return self.is_canceled()
 
+    def subscribe_logs(self) -> tuple[List[Dict[str, Any]], queue.Queue]:
+        """Register an independent SSE subscriber queue and return a snapshot of existing logs."""
+        sub_q: queue.Queue = queue.Queue(maxsize=1000)
+        with self._lock:
+            history = list(self._log_history)
+            self._subscribers.add(sub_q)
+        return history, sub_q
+
+    def unsubscribe_logs(self, sub_q: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(sub_q)
+
     def log(self, text: str, level: str = "INFO"):
         timestamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
         log_line = f"[{timestamp}] [{level}] {text}"
+        item = {"timestamp": timestamp, "level": level, "text": text}
+        with self._lock:
+            self._log_history.append(item)
+            subscribers = list(self._subscribers)
+        for sub_q in subscribers:
+            try:
+                sub_q.put_nowait(item)
+            except queue.Full:
+                pass
         try:
-            self.log_queue.put_nowait({"timestamp": timestamp, "level": level, "text": text})
+            self.log_queue.put_nowait(item)
         except queue.Full:
             pass
         try:
@@ -295,10 +319,15 @@ class JobEngine:
                         ctx.result_file = str(ctx.artifacts["output_file"])
                     ctx.log("Job finished successfully.")
             except Exception as ex:
-                ctx.status = "failed"
-                ctx.message = f"Execution error: {str(ex)}"
-                ctx.add_error(f"Unhandled exception: {str(ex)}")
-                ctx.log(f"Execution aborted: {ex}", level="ERROR")
+                if ctx.is_canceled() or type(ex).__name__ == "PipelineCancelledError":
+                    ctx.status = "canceled"
+                    ctx.message = "Job canceled by operator"
+                    ctx.log(f"Execution stopped cleanly after cancellation: {ex}", level="WARN")
+                else:
+                    ctx.status = "failed"
+                    ctx.message = f"Execution error: {str(ex)}"
+                    ctx.add_error(f"Unhandled exception: {str(ex)}")
+                    ctx.log(f"Execution aborted: {ex}", level="ERROR")
             finally:
                 ctx.completed_at = datetime.now(timezone.utc).isoformat()
                 ctx._persist()
@@ -362,48 +391,57 @@ class JobEngine:
                 yield f"data: {json.dumps({'type': 'state', 'data': data})}\n\n"
             return
 
-        last_snapshot = None
-        while True:
-            while not ctx.log_queue.empty():
-                try:
-                    log_item = ctx.log_queue.get_nowait()
-                    line = log_item.get('text', '') if isinstance(log_item, dict) else str(log_item)
-                    yield f"event: log\ndata: {json.dumps({'line': line, 'item': log_item})}\n\n"
-                    yield f"data: {json.dumps({'type': 'log', 'data': log_item})}\n\n"
-                except queue.Empty:
-                    break
+        history, sub_q = ctx.subscribe_logs()
+        try:
+            for log_item in history:
+                line = log_item.get("text", "") if isinstance(log_item, dict) else str(log_item)
+                yield f"event: log\ndata: {json.dumps({'line': line, 'item': log_item})}\n\n"
+                yield f"data: {json.dumps({'type': 'log', 'data': log_item})}\n\n"
 
-            with ctx._lock:
-                current_snapshot = (
-                    ctx.progress,
-                    ctx.status,
-                    ctx.message,
-                    ctx.success_count,
-                    ctx.fail_count,
-                    ctx.total,
-                )
-            if current_snapshot != last_snapshot:
-                last_snapshot = current_snapshot
-                state_data = ctx.to_dict()
-                yield f"event: progress\ndata: {json.dumps({'progress': state_data['progress'], 'total': state_data['total'], 'message': state_data['message'], 'success_count': state_data['success_count'], 'fail_count': state_data['fail_count']})}\n\n"
-                yield f"event: status\ndata: {json.dumps(state_data)}\n\n"
-                yield f"data: {json.dumps({'type': 'state', 'data': state_data})}\n\n"
-
-            if ctx.status in ("completed", "failed", "canceled"):
-                while not ctx.log_queue.empty():
+            last_snapshot = None
+            while True:
+                while True:
                     try:
-                        log_item = ctx.log_queue.get_nowait()
-                        line = log_item.get('text', '') if isinstance(log_item, dict) else str(log_item)
+                        log_item = sub_q.get_nowait()
+                        line = log_item.get("text", "") if isinstance(log_item, dict) else str(log_item)
                         yield f"event: log\ndata: {json.dumps({'line': line, 'item': log_item})}\n\n"
                         yield f"data: {json.dumps({'type': 'log', 'data': log_item})}\n\n"
                     except queue.Empty:
                         break
-                state_data = ctx.to_dict()
-                yield f"event: status\ndata: {json.dumps(state_data)}\n\n"
-                yield f"data: {json.dumps({'type': 'state', 'data': state_data})}\n\n"
-                break
 
-            time.sleep(0.15)
+                with ctx._lock:
+                    current_snapshot = (
+                        ctx.progress,
+                        ctx.status,
+                        ctx.message,
+                        ctx.success_count,
+                        ctx.fail_count,
+                        ctx.total,
+                    )
+                if current_snapshot != last_snapshot:
+                    last_snapshot = current_snapshot
+                    state_data = ctx.to_dict()
+                    yield f"event: progress\ndata: {json.dumps({'progress': state_data['progress'], 'total': state_data['total'], 'message': state_data['message'], 'success_count': state_data['success_count'], 'fail_count': state_data['fail_count']})}\n\n"
+                    yield f"event: status\ndata: {json.dumps(state_data)}\n\n"
+                    yield f"data: {json.dumps({'type': 'state', 'data': state_data})}\n\n"
+
+                if ctx.status in ("completed", "failed", "canceled"):
+                    while True:
+                        try:
+                            log_item = sub_q.get_nowait()
+                            line = log_item.get("text", "") if isinstance(log_item, dict) else str(log_item)
+                            yield f"event: log\ndata: {json.dumps({'line': line, 'item': log_item})}\n\n"
+                            yield f"data: {json.dumps({'type': 'log', 'data': log_item})}\n\n"
+                        except queue.Empty:
+                            break
+                    state_data = ctx.to_dict()
+                    yield f"event: status\ndata: {json.dumps(state_data)}\n\n"
+                    yield f"data: {json.dumps({'type': 'state', 'data': state_data})}\n\n"
+                    break
+
+                time.sleep(0.15)
+        finally:
+            ctx.unsubscribe_logs(sub_q)
 
 job_engine = JobEngine()
 

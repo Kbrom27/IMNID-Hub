@@ -76,8 +76,19 @@ def _save_chk(path: Path, data: Dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def create_openmrs_api(base_url: str, username: str, password: str) -> ApiClient:
-    api = ApiClient(base_url=normalize_base_url(base_url), username=username, password=password)
+def create_openmrs_api(
+    base_url: str,
+    username: str,
+    password: str,
+    *,
+    tls_verify=None,
+) -> ApiClient:
+    api = ApiClient(
+        base_url=normalize_base_url(base_url),
+        username=username,
+        password=password,
+        tls_verify=tls_verify,
+    )
     try:
         api.session_ok = api.login_session()
     except Exception:
@@ -95,6 +106,7 @@ def fetch_openmrs_export_rows(
     org_unit_code: str,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    cancel_event=None,
 ) -> Tuple[List[str], List[Dict[str, str]]]:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -117,13 +129,14 @@ def fetch_openmrs_export_rows(
         visit_type_uuid=selected_visit["uuid"],
         visit_start_date=start_date,
         visit_end_date=end_date,
+        include_visit_end=True,
     )
     if not patients:
         headers = [clean_csv_cell(column) for column in DETAIL_COLUMNS]
         return headers, []
 
     if log_callback:
-        log_callback(f"Matched {len(patients)} patient(s). Fetching full patient details...")
+        log_callback(f"Matched {len(patients)} bounded visit(s). Fetching full patient details...")
 
     program_value = determine_program_from_visit_type(visit_type_name)
     all_obs_columns: List[str] = []
@@ -132,8 +145,13 @@ def fetch_openmrs_export_rows(
 
     concurrency = min(8, max(1, len(patients)))
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = {
-            executor.submit(
+        futures = {}
+        for item in patients:
+            patient_uuid = item[0]
+            display = item[1]
+            visit_date = item[2] if len(item) > 2 else ""
+            visit_end = item[3] if len(item) > 3 else end_date
+            fut = executor.submit(
                 build_patient_row,
                 api,
                 patient_uuid,
@@ -141,14 +159,21 @@ def fetch_openmrs_export_rows(
                 org_unit_code,
                 program_value,
                 visit_date,
-            ): (patient_uuid, display)
-            for patient_uuid, display, visit_date in patients
-        }
+                visit_end,
+            )
+            futures[fut] = (patient_uuid, display)
         total_p = len(patients)
         completed = 0
         if progress_callback:
             progress_callback(0, total_p, f"Extracting 0/{total_p} patients from EMR...")
         for future in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                executor.shutdown(wait=False, cancel_futures=True)
+                try:
+                    from core.context import PipelineCancelledError
+                except ImportError:
+                    from backend.modules.interop.core.context import PipelineCancelledError
+                raise PipelineCancelledError("Bahmni extraction cancelled by operator.")
             completed += 1
             fixed_row, obs_values = future.result()
             if fixed_row:
@@ -306,6 +331,14 @@ def run_bahmni_sync(
     dry_run: bool = False,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[..., None]] = None,
+    *,
+    job_id: Optional[str] = None,
+    cancel_event=None,
+    use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
+    emr_tls_verify=None,
+    dhis2_tls_verify=None,
 ) -> Dict[str, Any]:
     start_time = time.time()
     try:
@@ -328,30 +361,39 @@ def run_bahmni_sync(
     if not program_value:
         raise ValueError(f"Cannot determine DHIS2 program from visit type '{visit_type_name}'.")
 
-    resolved_map, resolved_dict, resolved_val = pick_bahmni_mapping_files(
-        program_value,
-        None if use_system_mapping else mapping_path,
-        None if use_system_mapping else dict_path,
-        None if use_system_mapping else value_mapping_path,
+    try:
+        from core.context import build_pipeline_context
+    except ImportError:
+        from backend.modules.interop.core.context import build_pipeline_context
+
+    pipeline_ctx = build_pipeline_context(
+        system="bahmni",
+        program_value=program_value,
+        custom_mapping=None if use_system_mapping else mapping_path,
+        custom_dict=None if use_system_mapping else dict_path,
+        custom_value=None if use_system_mapping else value_mapping_path,
         use_system_mapping=use_system_mapping,
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        atomic_mode=atomic_mode,
+        tls_verify=True if dhis2_tls_verify is None else dhis2_tls_verify,
+        dry_run=dry_run,
+        job_id=job_id,
+        cancel_event=cancel_event,
     )
-    set_mapping_files(
-        resolved_map,
-        resolved_dict,
-        resolved_val,
-        system_mapping=use_system_mapping,
-        program=program_value,
-    )
+    resolved_map = pipeline_ctx.mapping_path
+    resolved_dict = pipeline_ctx.dictionary_path
+    resolved_val = pipeline_ctx.value_mapping_path
     if log_callback:
         mode_lbl = "System Mapping (Resources/Bahmni)" if use_system_mapping else "Custom / Uploaded Mapping"
-        log_callback(f"Mapping mode: {mode_lbl}")
-        log_callback(f"  Mapping: {resolved_map.name} | Dictionary: {resolved_dict.name} | Values: {resolved_val.name}")
+        log_callback(f"Mapping mode: {mode_lbl} [PipelineContext {pipeline_ctx.job_id}]")
+        log_callback(f"  Mapping: {resolved_map.name} | Dictionary: {resolved_dict.name} | Values: {resolved_val.name if resolved_val else 'default'}")
 
     if progress_callback:
         progress_callback(5, 100, f"Step 1/3: Connecting to Bahmni EMR and loading '{visit_type_name}' visits...")
     if log_callback:
         log_callback(f"Connecting to EMR at {emr_base_url}...")
-    api = create_openmrs_api(emr_base_url, emr_username, emr_password)
+    api = create_openmrs_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls_verify)
     visit_types = api.get_visit_types()
 
     def _on_extract_progress(done: int, total: int, msg: str) -> None:
@@ -368,6 +410,7 @@ def run_bahmni_sync(
         org_unit_code=resolved_fac_code,
         log_callback=log_callback,
         progress_callback=_on_extract_progress,
+        cancel_event=cancel_event,
     )
 
     export_path = work_dir / "openmrs_export.csv"
@@ -387,6 +430,7 @@ def run_bahmni_sync(
         export_path,
         transformed_path,
         progress_callback=_on_transform_progress,
+        pipeline_ctx=pipeline_ctx,
     )
     if log_callback:
         log_callback(f"Transformed {row_count} rows. Missing fields: {missing}")
@@ -404,6 +448,7 @@ def run_bahmni_sync(
     }
 
     checkpoint_data = {
+        "job_id": pipeline_ctx.job_id,
         "status": "in_progress",
         "system": "Bahmni (OpenMRS 2.x)",
         "facility_name": facility_name,
@@ -447,10 +492,15 @@ def run_bahmni_sync(
         dry_run=dry_run,
         log_callback=log_callback,
         progress_callback=_on_import_progress,
+        pipeline_ctx=pipeline_ctx,
+        checkpoint_file=checkpoint_file,
+        checkpoint_key=pipeline_ctx.job_id,
+        cancel_event=cancel_event,
     )
 
     elapsed = round(time.time() - start_time, 2)
     checkpoint_data = {
+        "job_id": pipeline_ctx.job_id,
         "status": "completed" if counts.get("row_errors", 0) == 0 else "completed_with_errors",
         "system": "Bahmni (OpenMRS 2.x)",
         "facility_name": facility_name,
@@ -458,7 +508,14 @@ def run_bahmni_sync(
         "program": program_value,
         "visit_type": visit_type_name,
         "patients_extracted": len(export_rows),
+        "transformed_rows": row_count,
         "dhis2_import_stats": counts,
+        "cursor": {
+            "last_row_index": row_count,
+            "total_rows": row_count,
+            "processed_keys": counts.get("cursor_processed_keys", []),
+            "failed_keys": counts.get("cursor_failed_keys", []),
+        },
         "artifacts": {
             "work_dir": str(work_dir),
             "export_csv": str(export_path),
@@ -478,6 +535,7 @@ def run_bahmni_sync(
                 log_callback(f"Warning saving checkpoint: {e}")
 
     return {
+        "job_id": pipeline_ctx.job_id,
         "status": checkpoint_data["status"],
         "execution_time_seconds": elapsed,
         "patients_extracted": len(export_rows),
@@ -487,4 +545,6 @@ def run_bahmni_sync(
         "dhis2_import_stats": counts,
         "checkpoint": checkpoint_data,
         "dry_run": dry_run,
+        "export_csv": str(export_path),
+        "transformed_csv": str(transformed_path),
     }

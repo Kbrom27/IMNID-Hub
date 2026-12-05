@@ -82,6 +82,17 @@ class Settings(BaseSettings):
     MEDIATOR_URL: str = "http://mediator:8000"
     BACKEND_URL: str = "http://backend:8085"
 
+    # Enterprise Security, TLS & OpenHIM Settings
+    TLS_VERIFY_DEFAULT: bool = True
+    TLS_CA_BUNDLE: str = ""
+    OPENHIM_CORE_URL: str = ""
+    OPENHIM_USERNAME: str = ""
+    OPENHIM_PASSWORD: str = ""
+    OPENHIM_SHARED_SECRET: str = ""
+    OPENHIM_STRICT_CHANNEL_AUTH: bool = False
+    SCHEDULER_ENABLED: bool = True
+    SCHEDULER_POLL_SECONDS: int = 30
+
     # Storage Paths
     DATA_DIR: str = _default_data_dir()
 

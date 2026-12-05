@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
 import requests
-import urllib3
-
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+try:
+    from backend.core.tls import resolve_tls_verify
+except ImportError:
+    def resolve_tls_verify(*, verify_tls=None, ca_bundle_path=None, ca_cert_pem=None, system="default"):
+        return True if verify_tls is None else verify_tls
 
 
 def _install_connection_retries(session: requests.Session) -> None:
@@ -43,12 +45,29 @@ def normalize_base_url(raw: str) -> str:
 
 
 class ApiClient:
-    def __init__(self, base_url: str, username: str, password: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        username: str,
+        password: str,
+        *,
+        tls_verify: Optional[Union[bool, str]] = None,
+        ca_bundle_path: Optional[str] = None,
+        ca_cert_pem: Optional[str] = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.username = username
         self.password = password
         self.session = requests.Session()
-        self.session.verify = False
+        if isinstance(tls_verify, str):
+            self.session.verify = tls_verify
+        else:
+            self.session.verify = resolve_tls_verify(
+                verify_tls=tls_verify,
+                ca_bundle_path=ca_bundle_path,
+                ca_cert_pem=ca_cert_pem,
+                system="openmrs",
+            )
         self.session_ok = False
         _install_connection_retries(self.session)
 
@@ -133,25 +152,70 @@ class ApiClient:
         page_size: int = 100,
         visit_type_uuid: Optional[str] = None,
     ) -> List[Dict]:
-        params = {
-            "includeInactive": "true",
-            "v": "custom:(uuid,startDatetime,patient:(uuid,display),visitType:(uuid,name))",
-        }
-        if visit_start_date:
-            params["fromStartDate"] = f"{visit_start_date}T00:00:00.000Z"
-        if visit_end_date:
-            params["toStartDate"] = f"{visit_end_date}T23:59:59.999Z"
+        v_rich = (
+            "custom:(uuid,startDatetime,stopDatetime,"
+            "patient:(uuid,display,identifiers:(uuid,identifier,identifierType:(uuid,name,display),preferred,voided)),"
+            "visitType:(uuid,name))"
+        )
+        v_bounded = "custom:(uuid,startDatetime,stopDatetime,patient:(uuid,display),visitType:(uuid,name))"
+        v_basic = "custom:(uuid,startDatetime,patient:(uuid,display),visitType:(uuid,name))"
 
-        if visit_type_uuid:
-            params_with_type = dict(params)
-            params_with_type["visitType"] = visit_type_uuid
+        for v_rep in (v_rich, v_bounded, v_basic):
+            params = {
+                "includeInactive": "true",
+                "v": v_rep,
+            }
+            if visit_start_date:
+                params["fromStartDate"] = f"{visit_start_date}T00:00:00.000Z"
+            if visit_end_date:
+                params["toStartDate"] = f"{visit_end_date}T23:59:59.999Z"
+
+            if visit_type_uuid:
+                params_with_type = dict(params)
+                params_with_type["visitType"] = visit_type_uuid
+                try:
+                    return self.get_all_results_by_params("visit", params=params_with_type, limit=page_size)
+                except Exception:
+                    pass
+
             try:
-                return self.get_all_results_by_params("visit", params=params_with_type, limit=page_size)
+                return self.get_all_results_by_params("visit", params=params, limit=page_size)
             except Exception:
-                # OpenMRS REST API on this server does not support `visitType` filter on /visit resource; fallback
-                pass
+                if v_rep == v_basic:
+                    raise
+                continue
+        return []
 
-        return self.get_all_results_by_params("visit", params=params, limit=page_size)
+    def get_patient_identifiers(self, patient_uuid: str) -> List[Dict]:
+        if not patient_uuid:
+            return []
+        identifier_url = urljoin(self.base_url + "/", f"patient/{patient_uuid}/identifier")
+        for rep in (
+            "custom:(uuid,identifier,identifierType:(uuid,name,display),preferred,voided)",
+            "full",
+            "default",
+        ):
+            try:
+                data = self.get_json(identifier_url, params={"v": rep})
+                results = data.get("results")
+                if isinstance(results, list) and results:
+                    return results
+            except Exception:
+                continue
+
+        patient_url = urljoin(self.base_url + "/", f"patient/{patient_uuid}")
+        for rep in (
+            "custom:(uuid,display,identifiers:(uuid,identifier,identifierType:(uuid,name,display),preferred,voided))",
+            "full",
+        ):
+            try:
+                data = self.get_json(patient_url, params={"v": rep})
+                ids = data.get("identifiers")
+                if isinstance(ids, list) and ids:
+                    return ids
+            except Exception:
+                continue
+        return []
 
     def get_patient_person(self, patient_uuid: str) -> Dict:
         person_url = urljoin(self.base_url + "/", f"person/{patient_uuid}")
@@ -160,12 +224,30 @@ class ApiClient:
             params={
                 "v": (
                     "custom:(age,gender,birthdate,deathDate,causeOfDeath,"
-                    "preferredName:(givenName,familyName),"
+                    "preferredName:(givenName,middleName,familyName),"
                     "preferredAddress:(address1,address2,address3,cityVillage,stateProvince,countyDistrict),"
                     "auditInfo:(dateCreated),attributes:(attributeType:(display),value))"
                 )
             },
         )
+
+    def get_patient_relationships(self, patient_uuid: str) -> List[Dict]:
+        preferred_paths = [
+            f"relationship?person={patient_uuid}&v=full",
+            f"relationship?person={patient_uuid}&v=default",
+            f"relationship?person={patient_uuid}",
+            f"relationship?patient={patient_uuid}&v=full",
+            f"relationship?patient={patient_uuid}&v=default",
+            f"relationship?patient={patient_uuid}",
+        ]
+        for path in preferred_paths:
+            try:
+                results = self.get_all_results(path)
+                if isinstance(results, list) and results:
+                    return results
+            except Exception:
+                continue
+        return []
 
     def get_patient_obs(self, patient_uuid: str) -> List[Dict]:
         preferred_paths = [

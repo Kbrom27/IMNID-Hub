@@ -112,10 +112,15 @@ def get_patients_by_visit_type(
             continue
         patient = visit.get("patient") or {}
         patient_uuid = patient.get("uuid")
-        if patient_uuid and patient_uuid not in seen:
-            seen.add(patient_uuid)
-            raw_date = visit.get("startDatetime") or visit.get("startDate") or ""
-            visit_date = raw_date[:10] if isinstance(raw_date, str) else ""
+        if not patient_uuid:
+            continue
+        raw_date = visit.get("startDatetime") or visit.get("startDate") or ""
+        visit_date = raw_date[:10] if isinstance(raw_date, str) else ""
+        raw_stop = visit.get("stopDatetime") or visit.get("stopDate") or ""
+        stop_date = raw_stop[:10] if isinstance(raw_stop, str) and raw_stop else (visit_end_date or "")
+        visit_key = (patient_uuid, visit_date)
+        if visit_key not in seen:
+            seen.add(visit_key)
             raw_display = str(patient.get("display") or "").strip()
             mrn = extract_mrn_identifier(patient.get("identifiers"))
             if mrn:
@@ -131,7 +136,7 @@ def get_patients_by_visit_type(
                     display = f"{cleaned_id} - {name_part.strip()}"
                 else:
                     display = clean_mrn_identifier(raw_display)
-            patients.append((patient_uuid, display, visit_date, patient.get("identifiers")))
+            patients.append((patient_uuid, display, visit_date, patient.get("identifiers"), stop_date))
 
     return patients
 
@@ -539,6 +544,17 @@ def extract_maternal_data_for_newborn(
     return entries
 
 
+def _is_within_visit_window(date_val: Optional[str], visit_start: str, visit_end: Optional[str]) -> bool:
+    if not date_val:
+        return True
+    day = str(date_val)[:10]
+    if visit_start and day < str(visit_start)[:10]:
+        return False
+    if visit_end and day > str(visit_end)[:10]:
+        return False
+    return True
+
+
 def build_o3_patient_row(
     api: ApiClient,
     registry: FormRegistry,
@@ -548,8 +564,22 @@ def build_o3_patient_row(
     program_value: str,
     visit_date: str = "",
     patient_identifiers: Optional[Sequence[Dict]] = None,
+    visit_end_date: Optional[str] = None,
+    fhir_client=None,
+    extraction_mode: str = "auto",
 ) -> Tuple[List[str], Dict[str, str]]:
-    identifiers = patient_identifiers
+    mode = (extraction_mode or "auto").strip().lower()
+    use_fhir = fhir_client is not None and mode in ("auto", "fhir")
+
+    fhir_person: Dict = {}
+    fhir_identifiers: List[Dict] = []
+    if use_fhir:
+        try:
+            fhir_person, fhir_identifiers = fhir_client.get_patient_as_openmrs_person(patient_uuid)
+        except Exception:
+            fhir_person, fhir_identifiers = {}, []
+
+    identifiers = patient_identifiers or (fhir_identifiers if fhir_identifiers else None)
     if identifiers is None and hasattr(api, "get_patient_identifiers"):
         try:
             identifiers = api.get_patient_identifiers(patient_uuid)
@@ -574,7 +604,19 @@ def build_o3_patient_row(
 
     record_id = build_record_id(org_unit_code, patient_id)
 
-    person = api.get_patient_person(patient_uuid) or {}
+    person: Dict = {}
+    if mode == "fhir" and fhir_person:
+        person = fhir_person
+    else:
+        try:
+            person = api.get_patient_person(patient_uuid) or {}
+        except Exception:
+            person = {}
+        if fhir_person:
+            for k, v in fhir_person.items():
+                if not person.get(k) and v:
+                    person[k] = v
+
     if not is_patient_eligible_for_program(
         gender=person.get("gender"),
         age_val=person.get("age"),
@@ -584,26 +626,70 @@ def build_o3_patient_row(
     ):
         return [], {}
 
-    obs_list = api.get_patient_obs(patient_uuid) or []
-    encounters = api.get_patient_encounters(patient_uuid) or []
-    direct_orders = api.get_patient_orders(patient_uuid) or []
+    obs_list: List[Dict] = []
+    encounters: List[Dict] = []
+    direct_orders: List[Dict] = []
 
-    if visit_date:
+    if mode == "fhir" and fhir_client is not None:
+        encounters = fhir_client.get_patient_encounters(patient_uuid, start_date=visit_date, end_date=visit_end_date) or []
+        enc_map = {str(e.get("uuid") or ""): e for e in encounters if e.get("uuid")}
+        obs_list = fhir_client.get_patient_observations(
+            patient_uuid,
+            start_date=visit_date,
+            end_date=visit_end_date,
+            encounter_map=enc_map,
+        ) or []
+    else:
+        obs_list = api.get_patient_obs(patient_uuid) or []
+        encounters = api.get_patient_encounters(patient_uuid) or []
+        direct_orders = api.get_patient_orders(patient_uuid) or []
+        if use_fhir and fhir_client is not None:
+            # Hybrid FHIR R4 enrichment: supplement any encounters/observations missing from REST v1
+            try:
+                fhir_encs = fhir_client.get_patient_encounters(
+                    patient_uuid, start_date=visit_date, end_date=visit_end_date
+                ) or []
+                existing_enc_uuids = {str(e.get("uuid") or "") for e in encounters if e.get("uuid")}
+                enc_map = {str(e.get("uuid") or ""): e for e in encounters if e.get("uuid")}
+                for fe in fhir_encs:
+                    fu = str(fe.get("uuid") or "")
+                    if fu and fu not in existing_enc_uuids:
+                        encounters.append(fe)
+                        enc_map[fu] = fe
+                fhir_obs = fhir_client.get_patient_observations(
+                    patient_uuid,
+                    start_date=visit_date,
+                    end_date=visit_end_date,
+                    encounter_map=enc_map,
+                ) or []
+                existing_obs_uuids = {str(o.get("uuid") or "") for o in obs_list if o.get("uuid")}
+                for fo in fhir_obs:
+                    fou = str(fo.get("uuid") or "")
+                    if not fou or fou not in existing_obs_uuids:
+                        obs_list.append(fo)
+            except Exception:
+                pass
+
+    if visit_date or visit_end_date:
         encounters = [
             enc for enc in encounters
-            if is_on_or_after_visit(enc.get("encounterDatetime") or enc.get("encounterDate"), visit_date)
+            if _is_within_visit_window(enc.get("encounterDatetime") or enc.get("encounterDate"), visit_date, visit_end_date)
         ]
         filtered_obs = []
         for obs in obs_list:
             obs_dt = obs.get("obsDatetime")
             if not obs_dt and isinstance(obs.get("encounter"), dict):
                 obs_dt = obs.get("encounter", {}).get("encounterDatetime")
-            if is_on_or_after_visit(obs_dt, visit_date):
+            if _is_within_visit_window(obs_dt, visit_date, visit_end_date):
                 filtered_obs.append(obs)
         obs_list = filtered_obs
         direct_orders = [
             ord_item for ord_item in direct_orders
-            if is_on_or_after_visit(ord_item.get("dateActivated") or ord_item.get("dateCreated") or ord_item.get("scheduledDate"), visit_date)
+            if _is_within_visit_window(
+                ord_item.get("dateActivated") or ord_item.get("dateCreated") or ord_item.get("scheduledDate"),
+                visit_date,
+                visit_end_date,
+            )
         ]
 
     encounter_obs_entries = flatten_o3_encounter_obs(encounters, registry)
@@ -721,10 +807,14 @@ def build_o3_patient_row(
         elif "Referral" in enc_form_name:
             append_unique_value(obs_values, f"Date of referral [{enc_form_name}]", enc_date)
 
-    # For newborns: resolve mother relationship and sync maternal values
-    if program_value == NEONATAL_PROGRAM and hasattr(api, "get_patient_relationships"):
+    # For newborns: resolve mother relationship via FHIR R4 RelatedPerson and/or OpenMRS REST v1
+    if program_value == NEONATAL_PROGRAM:
         try:
-            relationships = api.get_patient_relationships(patient_uuid) or []
+            relationships: List[Dict] = []
+            if use_fhir and fhir_client is not None:
+                relationships = fhir_client.get_patient_relationships(patient_uuid) or []
+            if not relationships and hasattr(api, "get_patient_relationships"):
+                relationships = api.get_patient_relationships(patient_uuid) or []
             mother_uuid = find_mother_uuid_from_relationships(relationships, patient_uuid)
             if mother_uuid:
                 maternal_entries = extract_maternal_data_for_newborn(
@@ -749,6 +839,9 @@ def write_o3_patients_csv(
     program_value: str,
     fetch_concurrency: int = 12,
     progress_callback=None,
+    fhir_client=None,
+    extraction_mode: str = "auto",
+    cancel_event=None,
 ) -> int:
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
@@ -763,6 +856,7 @@ def write_o3_patients_csv(
             display = item[1]
             visit_date = item[2] if len(item) > 2 else ""
             patient_identifiers = item[3] if len(item) > 3 else None
+            visit_end_date = item[4] if len(item) > 4 else None
             fut = executor.submit(
                 build_o3_patient_row,
                 api,
@@ -773,6 +867,9 @@ def write_o3_patients_csv(
                 program_value,
                 visit_date,
                 patient_identifiers,
+                visit_end_date,
+                fhir_client,
+                extraction_mode,
             )
             futures[fut] = (patient_uuid, display)
 
@@ -780,6 +877,13 @@ def write_o3_patients_csv(
             progress_callback(0, total_patients, f"Extracting 0/{total_patients} O3 patients...")
 
         for future in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                executor.shutdown(wait=False, cancel_futures=True)
+                try:
+                    from core.context import PipelineCancelledError
+                except ImportError:
+                    from backend.modules.interop.core.context import PipelineCancelledError
+                raise PipelineCancelledError("O3 extraction cancelled by operator.")
             completed += 1
             fixed_row, obs_values = future.result()
             if fixed_row:

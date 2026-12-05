@@ -1,6 +1,8 @@
+import hmac
 from fastapi import APIRouter, HTTPException, Depends, Header, Query
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
+from typing import Callable, Optional, Dict, Any
+from backend.core.config import settings
 from backend.core.database import get_db_connection
 from backend.core.security import verify_password, create_access_token, decode_access_token
 
@@ -23,6 +25,9 @@ class ChangePasswordRequest(BaseModel):
 def get_current_user(
     authorization: Optional[str] = Header(None),
     token: Optional[str] = Query(None),
+    x_openhim_clientid: Optional[str] = Header(None, alias="X-OpenHIM-ClientID"),
+    x_openhim_secret: Optional[str] = Header(None, alias="X-OpenHIM-Secret"),
+    x_openhim_role: Optional[str] = Header(None, alias="X-OpenHIM-Role"),
 ) -> Dict[str, Any]:
     raw_token = None
     if authorization and authorization.startswith("Bearer "):
@@ -30,12 +35,49 @@ def get_current_user(
     elif token:
         raw_token = token
 
-    if not raw_token:
-        raise HTTPException(status_code=401, detail="Authentication credentials missing or invalid")
-    payload = decode_access_token(raw_token)
-    if not payload:
-        raise HTTPException(status_code=401, detail="Session expired or invalid token")
-    return payload
+    if raw_token:
+        payload = decode_access_token(raw_token)
+        if not payload:
+            raise HTTPException(status_code=401, detail="Session expired or invalid token")
+        return payload
+
+    # OpenHIM channel shared-secret authentication (for automated HIE mediation channels)
+    configured_secret = (settings.OPENHIM_SHARED_SECRET or "").strip()
+    if configured_secret and x_openhim_clientid and x_openhim_secret:
+        if hmac.compare_digest(x_openhim_secret.strip(), configured_secret):
+            assigned_role = (x_openhim_role or "operator").strip().lower()
+            if assigned_role not in ("admin", "operator", "viewer"):
+                assigned_role = "operator"
+            return {
+                "id": 0,
+                "username": f"openhim:{x_openhim_clientid.strip()}",
+                "role": assigned_role,
+                "auth_source": "openhim_channel",
+                "client_id": x_openhim_clientid.strip(),
+            }
+        raise HTTPException(status_code=401, detail="Invalid OpenHIM channel credentials")
+
+    raise HTTPException(status_code=401, detail="Authentication credentials missing or invalid")
+
+
+def require_roles(*allowed_roles: str) -> Callable[..., Dict[str, Any]]:
+    """FastAPI RBAC dependency enforcing role authorization (e.g., admin, operator)."""
+    normalized_allowed = {r.strip().lower() for r in allowed_roles}
+
+    def _dependency(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+        role = str(current_user.get("role") or "viewer").strip().lower()
+        if role not in normalized_allowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Insufficient permissions: role '{role}' cannot perform this operation (required: {', '.join(sorted(normalized_allowed))}).",
+            )
+        return current_user
+
+    return _dependency
+
+
+require_operator = require_roles("admin", "operator")
+require_admin = require_roles("admin")
 
 @router.post("/login", response_model=LoginResponse)
 def login(req: LoginRequest):
