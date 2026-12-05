@@ -58,7 +58,7 @@ const Openmrs3Page = () => {
     cancelActiveJob,
     executeApiJob,
     resetJob,
-  } = useInteropJob();
+  } = useInteropJob({ autoAttachModules: ['interop_o3'] });
 
   const { visitTypes, loadingVisitTypes, visitTypeMsg, handleLoadVisitTypes } = useVisitTypes('o3');
 

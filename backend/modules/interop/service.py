@@ -16,7 +16,7 @@ if interop_dir not in sys.path:
 
 from backend.core.config import settings
 from backend.core.database import get_checkpoint, get_server_connection, list_checkpoints, save_checkpoint
-from backend.core.jobs.engine import JobContext
+from backend.core.jobs.engine import JobContext, job_engine
 from backend.core.tls import resolve_tls_verify
 
 try:
@@ -210,6 +210,41 @@ def get_emr_credentials(system: str = "bahmni") -> Dict[str, Any]:
     }
 
 
+INTEROP_JOB_MODULES = ("interop_bahmni", "interop_o3", "interop_mediator", "interop")
+
+
+def _list_interop_jobs(limit: int = 10) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Return (active_jobs, recent_jobs) across all interoperability modules with live in-memory state."""
+    live_by_id: Dict[str, Dict[str, Any]] = {}
+    with job_engine._lock:
+        for jid, ctx in job_engine.jobs.items():
+            if ctx.module in INTEROP_JOB_MODULES:
+                live_by_id[jid] = ctx.to_dict()
+
+    persisted: List[Dict[str, Any]] = []
+    try:
+        for mod in INTEROP_JOB_MODULES:
+            persisted.extend(job_engine.list_jobs(limit=limit, module=mod))
+    except Exception as e:
+        logger.warning(f"Failed to list persisted interop jobs: {e}")
+
+    merged: Dict[str, Dict[str, Any]] = {}
+    for row in persisted:
+        jid = row.get("id")
+        if jid:
+            merged[jid] = row
+    for jid, live in live_by_id.items():
+        merged[jid] = live
+
+    all_jobs = sorted(
+        merged.values(),
+        key=lambda j: str(j.get("created_at") or ""),
+        reverse=True,
+    )
+    active_jobs = [j for j in all_jobs if j.get("status") in ("running", "pending")]
+    return active_jobs, all_jobs[:limit]
+
+
 def get_sync_status() -> Dict[str, Any]:
     checkpoint_file = get_checkpoint_path()
     checkpoint: Dict[str, Any] = {}
@@ -219,8 +254,26 @@ def get_sync_status() -> Dict[str, Any]:
         except Exception as e:
             logger.error(f"Failed to read checkpoint file: {e}")
 
+    active_jobs, recent_jobs = _list_interop_jobs(limit=10)
+    active_job = active_jobs[0] if active_jobs else None
+
+    effective_checkpoint = dict(checkpoint)
+    if active_job:
+        effective_checkpoint["active_job_id"] = active_job.get("id")
+        effective_checkpoint["live_progress"] = active_job.get("progress", 0)
+        effective_checkpoint["live_total"] = active_job.get("total", 100)
+        effective_checkpoint["live_success_count"] = active_job.get("success_count", 0)
+        effective_checkpoint["live_fail_count"] = active_job.get("fail_count", 0)
+        if active_job.get("message"):
+            effective_checkpoint["live_message"] = active_job.get("message")
+        # If the checkpoint corresponds to this active job (or is currently in progress), keep status/message fresh
+        if effective_checkpoint.get("job_id") == active_job.get("id") or effective_checkpoint.get("status") == "in_progress":
+            effective_checkpoint["status"] = "in_progress"
+            if active_job.get("message"):
+                effective_checkpoint["message"] = active_job.get("message")
+
     failed_records = []
-    log_file = checkpoint.get("artifacts", {}).get("import_log_csv", "")
+    log_file = effective_checkpoint.get("artifacts", {}).get("import_log_csv", "")
     if log_file and Path(log_file).is_file():
         try:
             with open(log_file, "r", encoding="utf-8-sig") as f:
@@ -231,7 +284,11 @@ def get_sync_status() -> Dict[str, Any]:
             logger.error(f"Failed to read import log file: {e}")
 
     return {
-        "checkpoint": checkpoint,
+        "checkpoint": effective_checkpoint,
+        "is_syncing": bool(active_jobs),
+        "active_job": active_job,
+        "active_jobs": active_jobs,
+        "recent_jobs": recent_jobs,
         "failed_records_count": len(failed_records),
         "failed_records_detail": failed_records,
         "checkpoint_file": str(checkpoint_file),
@@ -595,6 +652,7 @@ def run_bahmni_pipeline_worker(
             value_mapping_path = str(storage_file)
 
     initial_checkpoint = {
+        "job_id": ctx.job_id,
         "status": "in_progress",
         "system": "Bahmni (OpenMRS 2.x)",
         "facility_name": facility_name,
@@ -675,7 +733,17 @@ def run_bahmni_pipeline_worker(
         ctx.artifacts["output_file"] = Path(res["transformed_csv"]).name
         ctx.set_result_file(Path(res["transformed_csv"]).name)
 
-    ctx.update_progress(100, 100, "Bahmni Direct Sync Completed.")
+    import_stats = res.get("dhis2_import_stats", {}) or {}
+    proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
+    errs = int(import_stats.get("row_errors", 0))
+    succ = max(0, proc - errs)
+    ctx.update_progress(
+        progress=100,
+        total=proc or 100,
+        success_count=succ,
+        fail_count=errs,
+        message=f"Bahmni Direct Sync Completed ({proc} processed, {errs} errors).",
+    )
     return res
 
 
@@ -885,6 +953,7 @@ def run_o3_pipeline_worker(
     custom_val = o3_val if o3_val.is_file() else None
 
     initial_checkpoint = {
+        "job_id": ctx.job_id,
         "status": "in_progress",
         "system": "OpenMRS 3.x (O3)",
         "facility_name": facility_name,
@@ -1007,6 +1076,12 @@ def run_resume_worker(
     target_user = dhis2_username or checkpoint.get("dhis2_username") or creds["username"]
     target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
     prior_processed = list((checkpoint.get("cursor") or {}).get("processed_keys") or [])
+
+    checkpoint["job_id"] = ctx.job_id
+    checkpoint["status"] = "in_progress"
+    checkpoint["message"] = "Resuming DHIS2 Tracker import from per-row cursor..."
+    checkpoint["updated_at"] = datetime.datetime.now().isoformat()
+    save_sync_checkpoint(checkpoint)
 
     ctx.log(
         f"Resuming sync from {transformed_csv} into DHIS2 ({target_url}) "

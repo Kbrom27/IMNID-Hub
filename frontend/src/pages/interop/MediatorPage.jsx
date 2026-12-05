@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Activity,
   RotateCcw,
@@ -10,6 +10,7 @@ import {
   Trash2,
   ShieldCheck,
   Plus,
+  Eye,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -35,26 +36,38 @@ import { useInteropJob } from './useInteropJob';
  * Interoperability Mediator & Checkpoint Page
  * Live health status, checkpoint inspection, failed record analytics, and resumption.
  */
+const MEDIATOR_MODULES = ['interop_bahmni', 'interop_o3', 'interop_mediator', 'interop'];
+
 const MediatorPage = () => {
   const { authHeader, isViewer } = useAuth();
   const { showToast } = useToast();
+  const [mediatorStatus, setMediatorStatus] = useState(null);
+  const [mediatorHealth, setMediatorHealth] = useState('checking');
+  const [mediatorMode, setMediatorMode] = useState('microservice');
+  const [loadingStatus, setLoadingStatus] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [schedules, setSchedules] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+
+  const refreshAllRef = useRef(null);
+
   const {
     facilities,
     activeJobId,
     jobState,
     liveLogs,
     isStreaming,
+    subscribeToJob,
     cancelActiveJob,
     executeApiJob,
     resetJob,
-  } = useInteropJob();
-
-  const [mediatorStatus, setMediatorStatus] = useState(null);
-  const [mediatorHealth, setMediatorHealth] = useState('checking');
-  const [loadingStatus, setLoadingStatus] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
-  const [schedules, setSchedules] = useState([]);
-  const [auditLogs, setAuditLogs] = useState([]);
+    isJobDismissed,
+  } = useInteropJob({
+    autoAttachModules: MEDIATOR_MODULES,
+    onJobComplete: () => {
+      refreshAllRef.current?.();
+    },
+  });
   const [newSched, setNewSched] = useState({
     name: 'Nightly Facility Sync',
     system: 'o3',
@@ -69,22 +82,25 @@ const MediatorPage = () => {
     enabled: true,
   });
 
-  const fetchStatus = async () => {
-    setLoadingStatus(true);
+  const fetchStatus = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoadingStatus(true);
     try {
       const res = await fetch('/api/v1/interop/sync/status', { headers: authHeader() });
       if (res.ok) {
         const data = await res.json();
         setMediatorStatus(data);
+        if (data?.active_job && !isJobDismissed(data.active_job.id)) {
+          subscribeToJob(data.active_job.id, data.active_job);
+        }
       }
     } catch (err) {
       console.error('Failed to fetch status:', err);
     } finally {
-      setLoadingStatus(false);
+      if (!silent) setLoadingStatus(false);
     }
-  };
+  }, [authHeader, isJobDismissed, subscribeToJob]);
 
-  const checkMediatorHealth = async () => {
+  const checkMediatorHealth = useCallback(async () => {
     try {
       const res = await fetch('/api/connections/test', {
         method: 'POST',
@@ -95,6 +111,9 @@ const MediatorPage = () => {
         const data = await res.json();
         if (data.ok) {
           setMediatorHealth('healthy');
+          setMediatorMode(
+            data.details?.mode === 'embedded_unified_mediator' ? 'embedded' : 'microservice'
+          );
           return;
         }
       }
@@ -105,15 +124,16 @@ const MediatorPage = () => {
       const res2 = await fetch('http://localhost:8000/health');
       if (res2.ok) {
         setMediatorHealth('healthy');
+        setMediatorMode('microservice');
       } else {
         setMediatorHealth('unhealthy');
       }
     } catch {
       setMediatorHealth('offline');
     }
-  };
+  }, [authHeader]);
 
-  const fetchSchedulesAndAudit = async () => {
+  const fetchSchedulesAndAudit = useCallback(async () => {
     try {
       const [sRes, aRes] = await Promise.all([
         fetch('/api/v1/interop/schedules', { headers: authHeader() }),
@@ -130,6 +150,11 @@ const MediatorPage = () => {
     } catch (err) {
       console.error('Failed to load schedules or OpenHIM audit logs:', err);
     }
+  }, [authHeader]);
+
+  refreshAllRef.current = () => {
+    fetchStatus({ silent: true });
+    fetchSchedulesAndAudit();
   };
 
   const handleCreateSchedule = async () => {
@@ -170,6 +195,10 @@ const MediatorPage = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Failed to run schedule');
       showToast(`Dispatched scheduled job ${data.job_id}`, 'success');
+      if (data.job_id) {
+        subscribeToJob(data.job_id, { action: `Scheduled Sync (${schedId})`, status: 'running', progress: 0 });
+      }
+      fetchStatus({ silent: true });
       fetchSchedulesAndAudit();
     } catch (err) {
       showToast(err.message, 'error');
@@ -195,14 +224,43 @@ const MediatorPage = () => {
     fetchStatus();
     checkMediatorHealth();
     fetchSchedulesAndAudit();
-  }, []);
+  }, [fetchStatus, checkMediatorHealth, fetchSchedulesAndAudit]);
+
+  const checkpoint = mediatorStatus?.checkpoint;
+  const activeSyncJob = mediatorStatus?.active_job || (isStreaming ? jobState : null);
+  const isLiveSyncing = Boolean(
+    isStreaming || mediatorStatus?.is_syncing || checkpoint?.status === 'in_progress'
+  );
+  const recentJobs = mediatorStatus?.recent_jobs || [];
+
+  // Live auto-refresh: poll every 3s while syncing, every 6s while idle to auto-attach new jobs
+  useEffect(() => {
+    const intervalMs = isLiveSyncing ? 3000 : 6000;
+    const timer = setInterval(() => {
+      fetchStatus({ silent: true });
+      if (isLiveSyncing) {
+        fetchSchedulesAndAudit();
+      }
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [isLiveSyncing, fetchStatus, fetchSchedulesAndAudit]);
 
   const handleResumeSync = () => {
     setShowConfirm(false);
     executeApiJob('/api/v1/interop/sync/resume', {});
   };
 
-  const checkpoint = mediatorStatus?.checkpoint;
+  const liveProgressPct =
+    jobState?.progress !== undefined && isStreaming
+      ? jobState.progress
+      : activeSyncJob?.progress ?? checkpoint?.live_progress;
+  const liveMessage =
+    (isStreaming && jobState?.message) ||
+    activeSyncJob?.message ||
+    checkpoint?.live_message ||
+    checkpoint?.message ||
+    checkpoint?.error;
+  const swaggerUrl = mediatorMode === 'embedded' ? '/docs' : 'http://localhost:8000/docs';
 
   return (
     <div className="space-y-6 w-full">
@@ -219,7 +277,7 @@ const MediatorPage = () => {
         <MetricCard
           title="Mediator Service Health"
           value={mediatorHealth.toUpperCase()}
-          subtitle="Microservice Port 8000"
+          subtitle={mediatorMode === 'embedded' ? 'Embedded Unified Mediator' : 'Microservice Port 8000'}
           badge={{
             text: mediatorHealth === 'healthy' ? 'Active' : 'Offline',
             variant: mediatorHealth === 'healthy' ? 'success' : 'danger',
@@ -228,36 +286,73 @@ const MediatorPage = () => {
         />
 
         <MetricCard
-          title="Last Checkpoint Facility"
-          value={checkpoint?.facility_name || 'None'}
-          subtitle={checkpoint?.system ? `System: ${checkpoint.system}` : 'No sync recorded'}
+          title={isLiveSyncing ? 'Live Active Sync' : 'Last Checkpoint Facility'}
+          value={checkpoint?.facility_name || activeSyncJob?.action || 'None'}
+          subtitle={
+            isLiveSyncing
+              ? `${checkpoint?.system || 'Interoperability'} • ${liveProgressPct ?? 0}%`
+              : checkpoint?.system
+              ? `System: ${checkpoint.system}`
+              : 'No sync recorded'
+          }
           badge={{
-            text: checkpoint?.status || 'NO SYNC',
-            variant: checkpoint?.status === 'completed' ? 'success' : 'warning',
+            text: isLiveSyncing ? 'SYNCING LIVE' : checkpoint?.status || 'NO SYNC',
+            variant: isLiveSyncing
+              ? 'info'
+              : checkpoint?.status === 'completed'
+              ? 'success'
+              : 'warning',
           }}
         />
 
         <MetricCard
           title="Failed Records"
           value={mediatorStatus?.failed_records_count || 0}
-          subtitle={`Extracted: ${checkpoint?.patients_extracted || 0} patients`}
+          subtitle={
+            isLiveSyncing && (jobState?.success_count || activeSyncJob?.success_count)
+              ? `Live synced: ${jobState?.success_count ?? activeSyncJob?.success_count ?? 0} • Extracted: ${checkpoint?.patients_extracted || 0}`
+              : `Extracted: ${checkpoint?.patients_extracted || 0} patients`
+          }
           badge={{
-            text: checkpoint?.can_resume ? 'Resumable' : 'Clean',
-            variant: checkpoint?.can_resume ? 'warning' : 'neutral',
+            text: isLiveSyncing ? 'In Progress' : checkpoint?.can_resume ? 'Resumable' : 'Clean',
+            variant: isLiveSyncing ? 'info' : checkpoint?.can_resume ? 'warning' : 'neutral',
           }}
         />
       </div>
+
+      {/* Live / Selected Sync Job Progress & SSE Log Stream */}
+      <JobPanel
+        jobId={activeJobId}
+        jobState={jobState}
+        logs={liveLogs}
+        isStreaming={isStreaming}
+        onCancel={cancelActiveJob}
+        onReset={resetJob}
+        autoSaveOnComplete={false}
+        title={
+          jobState?.action ||
+          activeSyncJob?.action ||
+          (isStreaming ? 'Live Synchronization Progress' : 'Sync Job Execution Details')
+        }
+      />
 
       {/* Actions & Resumption Card */}
       <Card>
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <CardTitle>Direct Checkpoint Resumption</CardTitle>
+            <CardTitle className="flex items-center gap-2">
+              <span>Live Sync Monitor &amp; Checkpoint Resumption</span>
+              {isLiveSyncing && (
+                <Badge variant="info" dot>
+                  Live
+                </Badge>
+              )}
+            </CardTitle>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <a
-              href="http://localhost:8000/docs"
+              href={swaggerUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors shadow-xs"
@@ -269,7 +364,10 @@ const MediatorPage = () => {
               variant="secondary"
               size="sm"
               icon={<RefreshCw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />}
-              onClick={fetchStatus}
+              onClick={() => {
+                fetchStatus();
+                fetchSchedulesAndAudit();
+              }}
               disabled={loadingStatus}
             >
               Refresh Status
@@ -278,7 +376,7 @@ const MediatorPage = () => {
               variant="primary"
               size="sm"
               icon={<RotateCcw className="w-3.5 h-3.5" />}
-              disabled={!checkpoint?.can_resume || isStreaming || isViewer}
+              disabled={!checkpoint?.can_resume || isLiveSyncing || isViewer}
               onClick={() => setShowConfirm(true)}
             >
               Resume Interrupted Sync
@@ -291,7 +389,9 @@ const MediatorPage = () => {
             <div>
               <span className="text-slate-500 dark:text-slate-400 block text-[11px]">Sync Status</span>
               <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize">
-                {checkpoint?.status?.replace(/_/g, ' ') || 'No Active Sync'}
+                {isLiveSyncing
+                  ? `Running (${liveProgressPct ?? 0}%)`
+                  : checkpoint?.status?.replace(/_/g, ' ') || 'No Active Sync'}
               </span>
             </div>
             <div>
@@ -310,10 +410,79 @@ const MediatorPage = () => {
             </div>
           </div>
 
-          {(checkpoint?.message || checkpoint?.error) && (
+          {liveMessage && (
             <div className="text-xs text-slate-600 dark:text-slate-400 bg-slate-100/60 dark:bg-slate-800/60 p-2.5 rounded border border-slate-200/60 dark:border-slate-700/60">
-              <span className="font-semibold text-slate-700 dark:text-slate-300">Checkpoint Details: </span>
-              {checkpoint.message || checkpoint.error}
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                {isLiveSyncing ? 'Live Activity: ' : 'Checkpoint Details: '}
+              </span>
+              {liveMessage}
+            </div>
+          )}
+
+          {recentJobs.length > 0 && (
+            <div className="space-y-2 pt-1">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                Recent Interoperability Jobs
+              </h4>
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[240px]">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2.5">Job</th>
+                      <th className="p-2.5">Status</th>
+                      <th className="p-2.5">Progress</th>
+                      <th className="p-2.5">Message</th>
+                      <th className="p-2.5 text-right">Monitor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {recentJobs.slice(0, 6).map((j) => {
+                      const isThisRunning = j.status === 'running' || j.status === 'pending';
+                      const isWatching = activeJobId === j.id;
+                      return (
+                        <tr key={j.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">
+                            <div>{j.action || j.module}</div>
+                            <div className="text-[10px] font-mono text-slate-400">{j.id}</div>
+                          </td>
+                          <td className="p-2.5">
+                            <Badge
+                              variant={
+                                isThisRunning
+                                  ? 'info'
+                                  : j.status === 'completed'
+                                  ? 'success'
+                                  : j.status === 'failed'
+                                  ? 'danger'
+                                  : 'neutral'
+                              }
+                              dot={isThisRunning}
+                            >
+                              {j.status}
+                            </Badge>
+                          </td>
+                          <td className="p-2.5 font-mono text-slate-600 dark:text-slate-400">
+                            {j.progress ?? 0}%
+                          </td>
+                          <td className="p-2.5 text-slate-600 dark:text-slate-400 max-w-[260px] truncate">
+                            {j.message || '—'}
+                          </td>
+                          <td className="p-2.5 text-right">
+                            <Button
+                              size="sm"
+                              variant={isWatching ? 'primary' : 'secondary'}
+                              icon={<Eye className="w-3 h-3" />}
+                              onClick={() => subscribeToJob(j.id, j)}
+                            >
+                              {isWatching ? (isThisRunning ? 'Watching' : 'Viewing') : isThisRunning ? 'Watch Live' : 'View Logs'}
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -354,16 +523,6 @@ const MediatorPage = () => {
           )}
         </CardContent>
       </Card>
-
-      <JobPanel
-        jobId={activeJobId}
-        jobState={jobState}
-        logs={liveLogs}
-        isStreaming={isStreaming}
-        onCancel={cancelActiveJob}
-        onReset={resetJob}
-        title="Resumption Job Progress"
-      />
 
       {/* Scheduled Cron Synchronization Card */}
       <Card>

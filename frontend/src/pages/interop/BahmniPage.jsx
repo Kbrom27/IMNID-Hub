@@ -199,7 +199,7 @@ const BahmniPage = () => {
     cancelActiveJob,
     executeApiJob,
     resetJob,
-  } = useInteropJob();
+  } = useInteropJob({ autoAttachModules: ['interop_bahmni'] });
 
   const { visitTypes, loadingVisitTypes, visitTypeMsg, handleLoadVisitTypes } = useVisitTypes('bahmni');
 

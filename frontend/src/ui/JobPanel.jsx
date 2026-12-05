@@ -64,6 +64,7 @@ const JobPanel = ({
   downloadPrefix,
   className = '',
   showDownloadButtons = true,
+  autoSaveOnComplete = true,
 }) => {
   const incomingLogs = (logs && logs.length > 0) ? logs : (liveLogs && liveLogs.length > 0) ? liveLogs : [];
   const [fetchedLogs, setFetchedLogs] = useState([]);
@@ -330,6 +331,7 @@ const JobPanel = ({
 
   // Auto-download / auto-save directly to chosen local directory when job completes
   useEffect(() => {
+    if (!autoSaveOnComplete) return;
     if (status === 'completed' && jobId) {
       const primary = primaryResultFile;
       const csv = csvResultFile;
@@ -354,7 +356,7 @@ const JobPanel = ({
 
       performAutoSave();
     }
-  }, [status, jobId, primaryResultFile, csvResultFile]);
+  }, [autoSaveOnComplete, status, jobId, primaryResultFile, csvResultFile]);
 
   if (!jobId && incomingLogs.length === 0 && fetchedLogs.length === 0) return null;
 

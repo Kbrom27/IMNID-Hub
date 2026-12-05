@@ -753,3 +753,64 @@ def test_private_lan_tls_fallback_and_public_strict_enforcement():
         verify_arg=True,
     )
     assert out == "ok" and used_lan is True
+
+
+def test_mediator_sync_status_reports_live_active_jobs_and_recent_history():
+    import threading
+    from backend.core.jobs.engine import job_engine
+    from backend.modules.interop.service import get_sync_status, save_sync_checkpoint
+
+    init_db()
+    gate = threading.Event()
+    started = threading.Event()
+
+    def _dummy_bahmni_sync(ctx):
+        save_sync_checkpoint(
+            {
+                "job_id": ctx.job_id,
+                "status": "in_progress",
+                "system": "Bahmni (OpenMRS 2.x)",
+                "facility_name": "Adama Teaching Hospital",
+                "visit_type": "Delivery",
+                "patients_extracted": 12,
+                "updated_at": "2026-12-05T07:45:00",
+                "message": "Step 1/3: Extracting patients...",
+            }
+        )
+        ctx.update_progress(45, 100, "Step 3/3: Importing batch 1/2 into DHIS2...", success_count=8, fail_count=1)
+        started.set()
+        gate.wait(timeout=5)
+        ctx.update_progress(100, 100, "Bahmni Direct Sync Completed (12 processed, 1 errors).", success_count=11, fail_count=1)
+        return {"ok": True}
+
+    jid = job_engine.submit_job(
+        title="Bahmni Sync: Adama Teaching Hospital (Delivery)",
+        module="interop_bahmni",
+        worker_func=_dummy_bahmni_sync,
+    )
+    assert started.wait(timeout=3)
+
+    live_status = get_sync_status()
+    assert live_status["is_syncing"] is True
+    assert live_status["active_job"] is not None
+    assert live_status["active_job"]["id"] == str(jid)
+    assert live_status["active_job"]["progress"] == 45
+    assert live_status["active_job"]["success_count"] == 8
+    assert live_status["checkpoint"]["live_progress"] == 45
+    assert "Importing batch 1/2" in live_status["checkpoint"]["message"]
+    assert any(j["id"] == str(jid) for j in live_status["recent_jobs"])
+
+    gate.set()
+    # Wait briefly for worker thread to mark job completed
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        st = job_engine.get_job(str(jid))
+        if st and st.get("status") == "completed":
+            break
+        time.sleep(0.05)
+
+    after_status = get_sync_status()
+    assert after_status["is_syncing"] is False
+    assert after_status["active_job"] is None
+    finished = next((j for j in after_status["recent_jobs"] if j["id"] == str(jid)), None)
+    assert finished is not None and finished["status"] == "completed" and finished["progress"] == 100
