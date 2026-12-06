@@ -1008,7 +1008,11 @@ def run_legacy21_export_worker(
 ):
     from backend.modules.concepts.bahmni_ssh_deployer import normalize_deployment_type
 
-    deploy_mode = normalize_deployment_type(deployment_type)
+    saved_ssh_exp = get_server_connection("bahmni_ssh")
+    deploy_mode = normalize_deployment_type(
+        deployment_type,
+        ssh_url=(saved_ssh_exp.get("base_url") if saved_ssh_exp else ""),
+    )
     platform_label = (
         "Windows (Docker)"
         if deploy_mode == "windows_docker"
@@ -1329,6 +1333,8 @@ def run_legacy21_bulk_import_worker(
     ctx.log(f"Server snapshot export: {export_candidate}")
 
     # Resolve server credentials if in API mode or if base_url is supplied
+    explicit_base_url = (base_url or "").strip()
+    saved_rest_url_cm13 = ""
     if mode == "api" or base_url:
         target_sys = server_type or "bahmni"
         conn = (
@@ -1337,6 +1343,7 @@ def run_legacy21_bulk_import_worker(
             or get_server_connection("openmrs")
         )
         if conn:
+            saved_rest_url_cm13 = (conn.get("base_url") or "").strip()
             base_url = base_url or conn.get("base_url")
             username = username or conn.get("username")
             password = password or conn.get("secret")
@@ -1451,7 +1458,9 @@ def run_legacy21_bulk_import_worker(
                     deploy_configs_via_ssh,
                     fetch_configs_via_ssh,
                     is_local_windows_docker,
+                    parse_ssh_host,
                     parse_ssh_target,
+                    sanitize_remote_dir_for_mode,
                 )
 
                 saved_ssh = get_server_connection("bahmni_ssh")
@@ -1461,16 +1470,32 @@ def run_legacy21_bulk_import_worker(
                     fallback_url=base_url,
                     default_dir=eff_default_dir,
                 )
+                saved_ssh_rdir = sanitize_remote_dir_for_mode(saved_ssh_rdir, deploy_mode, default_dir=eff_default_dir)
                 if (ssh_host or "").strip():
                     eff_ssh_host, parsed_port, parsed_rdir = parse_ssh_target(
                         ssh_host, default_dir=saved_ssh_rdir or eff_default_dir
                     )
                     eff_ssh_port = int(ssh_port or parsed_port or saved_ssh_port or 22)
-                    eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or parsed_rdir or saved_ssh_rdir or eff_default_dir
+                    eff_ssh_remote_dir = sanitize_remote_dir_for_mode(
+                        (ssh_remote_dir or "").strip() or parsed_rdir or saved_ssh_rdir or eff_default_dir,
+                        deploy_mode,
+                        default_dir=eff_default_dir,
+                    )
                 else:
-                    eff_ssh_host = saved_ssh_host
+                    # If the user explicitly overrode base_url to a DIFFERENT host than saved Settings,
+                    # align SSH host to that override so configs never deploy to the wrong server.
+                    override_host = parse_ssh_host(explicit_base_url) if explicit_base_url else ""
+                    saved_rest_host = parse_ssh_host(saved_rest_url_cm13) if saved_rest_url_cm13 else ""
+                    if override_host and override_host.lower() != saved_rest_host.lower():
+                        eff_ssh_host = override_host
+                    else:
+                        eff_ssh_host = saved_ssh_host
                     eff_ssh_port = int(ssh_port or saved_ssh_port or 22)
-                    eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or saved_ssh_rdir or eff_default_dir
+                    eff_ssh_remote_dir = sanitize_remote_dir_for_mode(
+                        (ssh_remote_dir or "").strip() or saved_ssh_rdir or eff_default_dir,
+                        deploy_mode,
+                        default_dir=eff_default_dir,
+                    )
 
                 default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
                 eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
@@ -1518,7 +1543,10 @@ def run_legacy21_bulk_import_worker(
 
                         if ex_app_text is not None or ex_fc_text is not None:
                             eff_existing_fc = ex_fc_text
-                            if is_docker_mode and eff_existing_fc is None and new_fc_text:
+                            # Works across ALL platforms (CentOS, Ubuntu Docker, Windows Docker):
+                            # if SSH confirmed the clinical dir has app.json but no formConditions.js yet,
+                            # initialize a clean empty rules stub so skip patterns are deployed safely.
+                            if ex_app_text is not None and eff_existing_fc is None and new_fc_text:
                                 eff_existing_fc = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
                                 ctx.log(
                                     f"No existing formConditions.js on {platform_label} server — "
@@ -1532,6 +1560,7 @@ def run_legacy21_bulk_import_worker(
                                 existing_fc_text=eff_existing_fc,
                                 base_url=None,
                                 insecure=True,
+                                deployment_type=deploy_mode,
                             )
                             m_res.source_description = (
                                 f"Fetched via SSH [{platform_label}] from {eff_ssh_user}@{eff_ssh_host}:{eff_ssh_remote_dir}"
@@ -1542,14 +1571,18 @@ def run_legacy21_bulk_import_worker(
                             merged_app_p = m_res.merged_app_path
                             merged_fc_p = m_res.merged_fc_path
                         else:
+                            # SAFETY: Never deploy raw unmerged standalone config/formConditions.js over
+                            # a live hospital server when SSH fetch failed (could overwrite hospital rules).
+                            # Only deploy files that were already safely merged via live HTTP(S) fetch.
                             cand_app = config_dir / "merged" / "app.json"
                             cand_fc = config_dir / "merged" / "formConditions.js"
                             merged_app_p = str(cand_app) if cand_app.is_file() else None
-                            merged_fc_p = (
-                                str(cand_fc)
-                                if cand_fc.is_file()
-                                else (str(gen_fc) if gen_fc.is_file() else None)
-                            )
+                            merged_fc_p = str(cand_fc) if cand_fc.is_file() else None
+                            if not merged_app_p and not merged_fc_p:
+                                ctx.log(
+                                    "WARNING: Skipping SSH deploy because existing hospital configs could not be "
+                                    "read (refusing to overwrite live server with unmerged files)."
+                                )
 
                         if merged_app_p or merged_fc_p:
                             ctx.update_progress(
@@ -1862,6 +1895,7 @@ def run_legacy21_config_merge_worker(
         is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
+        sanitize_remote_dir_for_mode,
     )
 
     saved_ssh_initial = get_server_connection("bahmni_ssh")
@@ -1945,6 +1979,7 @@ def run_legacy21_config_merge_worker(
                 saved_ssh.get("base_url") if saved_ssh else "",
                 default_dir=eff_default_dir,
             )
+            saved_rdir = sanitize_remote_dir_for_mode(saved_rdir, deploy_mode, default_dir=eff_default_dir)
             fallback_url = (base_url or "").strip()
             if not fallback_url and not saved_host:
                 conn = (
@@ -1959,11 +1994,19 @@ def run_legacy21_config_merge_worker(
                     ssh_host, default_dir=saved_rdir or eff_default_dir
                 )
                 resolved_ssh_port = int(ssh_port or parsed_port or saved_port or 22)
-                resolved_remote_dir = (ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or eff_default_dir
+                resolved_remote_dir = sanitize_remote_dir_for_mode(
+                    (ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or eff_default_dir,
+                    deploy_mode,
+                    default_dir=eff_default_dir,
+                )
             else:
                 resolved_ssh_host = saved_host or parse_ssh_target("", fallback_url or "https://172.16.75.128")[0]
                 resolved_ssh_port = int(ssh_port or saved_port or 22)
-                resolved_remote_dir = (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
+                resolved_remote_dir = sanitize_remote_dir_for_mode(
+                    (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir,
+                    deploy_mode,
+                    default_dir=eff_default_dir,
+                )
 
             resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
             resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
@@ -1999,7 +2042,7 @@ def run_legacy21_config_merge_worker(
                 raise ValueError(
                     f"Could not read app.json or formConditions.js from {resolved_remote_dir} on {resolved_ssh_host} ({platform_label})."
                 )
-            if is_docker_mode and existing_fc_text is None and new_fc_text:
+            if existing_app_text is not None and existing_fc_text is None and new_fc_text:
                 existing_fc_text = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
                 ctx.log(
                     f"No existing formConditions.js on {platform_label} server — "
@@ -2027,18 +2070,18 @@ def run_legacy21_config_merge_worker(
             existing_fc_text=existing_fc_text,
             base_url=resolved_base_url,
             insecure=True,
+            deployment_type=deploy_mode,
         )
-        # Docker Live mode fallback: if HTTPS fetch returned nothing, retry HTTP (and create formConditions.js if absent)
+        # Live mode HTTP fallback if HTTPS failed (works for Docker & HTTP-only servers)
         if (
-            is_docker_mode
-            and source_mode == "live"
+            source_mode == "live"
             and not m_res.merged_app_path
             and not m_res.merged_fc_path
             and resolved_base_url
             and resolved_base_url.startswith("https://")
         ):
             http_alt = "http://" + resolved_base_url[len("https://") :]
-            ctx.log(f"Docker Live fallback: retrying config fetch over HTTP ({http_alt})...")
+            ctx.log(f"Live fallback: retrying config fetch over HTTP ({http_alt})...")
             m_res = write_merged_configs(
                 out_dir=str(job_dest_dir),
                 new_ui_text=new_ui_text,
@@ -2047,16 +2090,22 @@ def run_legacy21_config_merge_worker(
                 existing_fc_text=existing_fc_text,
                 base_url=http_alt,
                 insecure=True,
+                deployment_type=deploy_mode,
             )
             if m_res.merged_app_path or m_res.merged_fc_path:
                 resolved_base_url = http_alt
+        # Live mode when ONLY formConditions.js was uploaded (no conceptSetUI.json) OR app.json succeeded
+        # while formConditions.js was 404: preserve original source_description and initialize empty stub safely.
         if (
-            is_docker_mode
-            and source_mode == "live"
-            and m_res.merged_app_path
+            source_mode == "live"
             and not m_res.merged_fc_path
             and new_fc_text
+            and (
+                m_res.merged_app_path
+                or any("HTTP 404" in str(w) and "formConditions.js" in str(w) for w in m_res.warnings)
+            )
         ):
+            prev_source_desc = m_res.source_description
             ctx.log(
                 f"No existing formConditions.js served on {platform_label} — "
                 "creating an IMNID-managed formConditions.js with all skip rules."
@@ -2074,7 +2123,10 @@ def run_legacy21_config_merge_worker(
                 existing_fc_text="Bahmni.ConceptSet.FormConditions.rules = {};\n",
                 base_url=None,
                 insecure=True,
+                deployment_type=deploy_mode,
             )
+            if prev_source_desc:
+                m_res.source_description = prev_source_desc
         if source_mode == "ssh":
             m_res.source_description = f"Fetched via SSH from {resolved_ssh_user}@{resolved_ssh_host}:{resolved_remote_dir}"
 
@@ -2096,13 +2148,18 @@ def run_legacy21_config_merge_worker(
                     fallback_url=resolved_base_url,
                     default_dir=eff_default_dir,
                 )
+                saved_rdir = sanitize_remote_dir_for_mode(saved_rdir, deploy_mode, default_dir=eff_default_dir)
                 # Prefer explicit custom base_url host override if user typed one in Live mode
                 if (base_url or "").strip():
                     resolved_ssh_host, _, _ = parse_ssh_target(base_url, default_dir=saved_rdir)
                 else:
                     resolved_ssh_host = saved_host
                 resolved_ssh_port = int(ssh_port or saved_port or 22)
-                resolved_remote_dir = (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
+                resolved_remote_dir = sanitize_remote_dir_for_mode(
+                    (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir,
+                    deploy_mode,
+                    default_dir=eff_default_dir,
+                )
                 resolved_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
                 resolved_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
 
@@ -2340,6 +2397,7 @@ def run_legacy21_tabular_import_worker(
         is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
+        sanitize_remote_dir_for_mode,
     )
     from backend.modules.concepts.bahmni_tabular_importer import run_tabular_import
 
@@ -2417,6 +2475,8 @@ def run_legacy21_tabular_import_worker(
                 raise ValueError(f"Server concepts snapshot CSV not found: {export_file}")
 
         # 3. Resolve OpenMRS / Bahmni REST URL & credentials
+        explicit_base_url_cm17 = (base_url or "").strip()
+        saved_rest_url_cm17 = ""
         target_sys = server_type or "bahmni"
         conn = (
             get_server_connection(target_sys)
@@ -2424,6 +2484,7 @@ def run_legacy21_tabular_import_worker(
             or get_server_connection("openmrs")
         )
         if conn:
+            saved_rest_url_cm17 = (conn.get("base_url") or "").strip()
             base_url = base_url or conn.get("base_url")
             username = username or conn.get("username")
             password = password or conn.get("secret")
@@ -2435,6 +2496,10 @@ def run_legacy21_tabular_import_worker(
             base_url = _resolve_docker_rest_url(base_url, username, password, log_fn=ctx.log)
 
         # 4. Pre-fetch existing hospital app.json & dashboard.json via SSH/Docker if configured
+        from backend.modules.concepts.bahmni_ssh_deployer import (
+            parse_ssh_host,
+            sanitize_remote_dir_for_mode,
+        )
         saved_ssh = get_server_connection("bahmni_ssh")
         eff_default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
         saved_ssh_host, saved_ssh_port, saved_ssh_rdir = parse_ssh_target(
@@ -2442,16 +2507,30 @@ def run_legacy21_tabular_import_worker(
             fallback_url=base_url,
             default_dir=eff_default_dir,
         )
+        saved_ssh_rdir = sanitize_remote_dir_for_mode(saved_ssh_rdir, deploy_mode, default_dir=eff_default_dir)
         if (ssh_host or "").strip():
             eff_ssh_host, parsed_port, parsed_rdir = parse_ssh_target(
                 ssh_host, default_dir=saved_ssh_rdir or eff_default_dir
             )
             eff_ssh_port = int(ssh_port or parsed_port or saved_ssh_port or 22)
-            eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or parsed_rdir or saved_ssh_rdir or eff_default_dir
+            eff_ssh_remote_dir = sanitize_remote_dir_for_mode(
+                (ssh_remote_dir or "").strip() or parsed_rdir or saved_ssh_rdir or eff_default_dir,
+                deploy_mode,
+                default_dir=eff_default_dir,
+            )
         else:
-            eff_ssh_host = saved_ssh_host
+            override_host_17 = parse_ssh_host(explicit_base_url_cm17) if explicit_base_url_cm17 else ""
+            saved_rest_host_17 = parse_ssh_host(saved_rest_url_cm17) if saved_rest_url_cm17 else ""
+            if override_host_17 and override_host_17.lower() != saved_rest_host_17.lower():
+                eff_ssh_host = override_host_17
+            else:
+                eff_ssh_host = saved_ssh_host
             eff_ssh_port = int(ssh_port or saved_ssh_port or 22)
-            eff_ssh_remote_dir = (ssh_remote_dir or "").strip() or saved_ssh_rdir or eff_default_dir
+            eff_ssh_remote_dir = sanitize_remote_dir_for_mode(
+                (ssh_remote_dir or "").strip() or saved_ssh_rdir or eff_default_dir,
+                deploy_mode,
+                default_dir=eff_default_dir,
+            )
 
         default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
         eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user

@@ -78,22 +78,14 @@ async def upload_concept_file(
     current_user: dict = Depends(get_current_user),
 ):
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(file.filename).name
-    dest = settings.uploads_dir / safe_name
+    safe_name = Path(file.filename or "upload.bin").name
+    # Always prefix with a short unique token so uploading two files with the same basename
+    # (e.g. hospital's formConditions.js + IMNID's generated formConditions.js in CM-16 Upload mode,
+    # or concurrent uploads by multiple operators) NEVER overwrites the earlier upload on disk.
+    dest = settings.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
 
-    try:
-        if dest.exists():
-            dest.unlink(missing_ok=True)
-    except Exception:
-        dest = settings.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-
-    try:
-        with open(dest, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-    except Exception:
-        dest = settings.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-        with open(dest, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+    with open(dest, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
 
     return {
         "status": "success",
@@ -840,7 +832,7 @@ class Legacy21ExportRequest(BaseModel):
     output_dir: Optional[str] = None
     filename: Optional[str] = "concepts.csv"
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker' | 'windows_docker'
+    deployment_type: Optional[str] = None  # 'centos' | 'docker' | 'windows_docker' (None inherits saved SSH mode)
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -858,7 +850,7 @@ async def legacy21_export(
         output_dir=req.output_dir,
         filename=req.filename,
         server_type=req.server_type,
-        deployment_type=req.deployment_type or "centos",
+        deployment_type=req.deployment_type,
         base_url=req.base_url,
         username=req.username,
         password=req.password,
@@ -900,7 +892,7 @@ class Legacy21BulkImportRequest(BaseModel):
     mode: str = "api"
     apply: bool = False
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker' | 'windows_docker'
+    deployment_type: Optional[str] = None  # 'centos' | 'docker' | 'windows_docker' (None inherits saved SSH mode)
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -939,7 +931,7 @@ async def legacy21_bulk_import(
         mode=req.mode or "api",
         apply=req.apply,
         server_type=req.server_type or "bahmni",
-        deployment_type=req.deployment_type or "centos",
+        deployment_type=req.deployment_type,
         base_url=req.base_url,
         username=req.username,
         password=req.password,
@@ -1025,6 +1017,7 @@ async def legacy21_ssh_test(
         is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
+        sanitize_remote_dir_for_mode,
         test_ssh_connection,
     )
 
@@ -1038,6 +1031,7 @@ async def legacy21_ssh_test(
     eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode in ("docker", "windows_docker") else DEFAULT_CLINICAL_DIR
 
     saved_host, saved_port, saved_rdir = parse_ssh_target(saved_ssh_url, default_dir=eff_default_dir)
+    saved_rdir = sanitize_remote_dir_for_mode(saved_rdir, deploy_mode, default_dir=eff_default_dir)
 
     fallback_url = ""
     if not (req.ssh_host or "").strip() and not saved_host:
@@ -1048,11 +1042,19 @@ async def legacy21_ssh_test(
     if (req.ssh_host or "").strip():
         host, parsed_port, parsed_rdir = parse_ssh_target(req.ssh_host, default_dir=saved_rdir or eff_default_dir)
         port = int(req.ssh_port or parsed_port or saved_port or 22)
-        remote_dir = (req.ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or eff_default_dir
+        remote_dir = sanitize_remote_dir_for_mode(
+            (req.ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or eff_default_dir,
+            deploy_mode,
+            default_dir=eff_default_dir,
+        )
     else:
         host = saved_host or parse_ssh_target("", fallback_url or "https://172.16.75.128")[0]
         port = int(req.ssh_port or saved_port or 22)
-        remote_dir = (req.ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir
+        remote_dir = sanitize_remote_dir_for_mode(
+            (req.ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir,
+            deploy_mode,
+            default_dir=eff_default_dir,
+        )
 
     default_user = "Administrator" if deploy_mode == "windows_docker" else "root"
     username = (req.ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_user
@@ -1075,6 +1077,88 @@ async def legacy21_ssh_test(
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"SSH connection failed: {exc}")
+
+
+class Legacy21SshRollbackRequest(BaseModel):
+    backup_dir: str
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    deployment_type: Optional[str] = None
+    docker_container: Optional[str] = None
+    filenames: Optional[List[str]] = None
+
+
+@router.post("/legacy-21/ssh-rollback")
+@router.post("/legacy-ssh-rollback")
+async def legacy21_ssh_rollback(
+    req: Legacy21SshRollbackRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if (current_user.get("role") or "").lower() == "viewer":
+        raise HTTPException(status_code=403, detail="Viewer role cannot perform server rollbacks.")
+    from backend.core.database import get_server_connection
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        DEFAULT_DOCKER_DIR,
+        is_local_windows_docker,
+        normalize_deployment_type,
+        parse_ssh_target,
+        rollback_configs_via_ssh,
+        sanitize_remote_dir_for_mode,
+    )
+
+    saved_ssh = get_server_connection("bahmni_ssh")
+    saved_ssh_url = saved_ssh.get("base_url") if saved_ssh else ""
+    deploy_mode = normalize_deployment_type(
+        req.deployment_type,
+        ssh_url=req.ssh_host or saved_ssh_url,
+        remote_dir=req.ssh_remote_dir,
+    )
+    eff_default_dir = DEFAULT_DOCKER_DIR if deploy_mode in ("docker", "windows_docker") else DEFAULT_CLINICAL_DIR
+    saved_host, saved_port, saved_rdir = parse_ssh_target(saved_ssh_url, default_dir=eff_default_dir)
+    saved_rdir = sanitize_remote_dir_for_mode(saved_rdir, deploy_mode, default_dir=eff_default_dir)
+
+    if (req.ssh_host or "").strip():
+        host, parsed_port, parsed_rdir = parse_ssh_target(req.ssh_host, default_dir=saved_rdir or eff_default_dir)
+        port = int(req.ssh_port or parsed_port or saved_port or 22)
+        remote_dir = sanitize_remote_dir_for_mode(
+            (req.ssh_remote_dir or "").strip() or parsed_rdir or saved_rdir or eff_default_dir,
+            deploy_mode,
+            default_dir=eff_default_dir,
+        )
+    else:
+        host = saved_host
+        port = int(req.ssh_port or saved_port or 22)
+        remote_dir = sanitize_remote_dir_for_mode(
+            (req.ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir,
+            deploy_mode,
+            default_dir=eff_default_dir,
+        )
+    default_user = "Administrator" if deploy_mode == "windows_docker" else "root"
+    username = (req.ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_user
+    password = req.ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+    if not host:
+        raise HTTPException(status_code=400, detail="SSH host/IP is required for rollback.")
+    local_win = is_local_windows_docker(host, deploy_mode, ssh_url=req.ssh_host or saved_ssh_url, remote_dir=remote_dir)
+    if not (password or "").strip() and not local_win:
+        raise HTTPException(status_code=400, detail="SSH password is required for rollback.")
+    try:
+        return rollback_configs_via_ssh(
+            host=host,
+            username=username,
+            password=password,
+            backup_dir=req.backup_dir,
+            filenames=tuple(req.filenames) if req.filenames else ("app.json", "formConditions.js", "dashboard.json"),
+            port=port,
+            remote_clinical_dir=remote_dir,
+            deployment_type=deploy_mode,
+            docker_container=req.docker_container,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"SSH rollback failed: {exc}")
 
 
 class Legacy21ConfigMergeRequest(BaseModel):
@@ -1170,7 +1254,7 @@ class Legacy21TabularImportRequest(BaseModel):
     apply: bool = False
     config_only: bool = False
     server_type: Optional[str] = "bahmni"
-    deployment_type: Optional[str] = "centos"  # 'centos' | 'docker' | 'windows_docker'
+    deployment_type: Optional[str] = None  # 'centos' | 'docker' | 'windows_docker' (None inherits saved SSH mode)
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
@@ -1212,7 +1296,7 @@ async def legacy21_tabular_import(
         apply=req.apply,
         config_only=req.config_only,
         server_type=req.server_type or "bahmni",
-        deployment_type=req.deployment_type or "centos",
+        deployment_type=req.deployment_type,
         base_url=req.base_url,
         username=req.username,
         password=req.password,

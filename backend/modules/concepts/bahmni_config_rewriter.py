@@ -440,7 +440,7 @@ def rewrite_concept_set_ui(
     index: _PlanNameIndex,
     entries: List[RewriteEntry],
 ) -> str:
-    raw_ui: Dict[str, Any] = json.loads(template_text)
+    raw_ui: Dict[str, Any] = json.loads((template_text or "").lstrip("\ufeff"))
     out_ui: Dict[str, Any] = {}
 
     for orig_key, cfg in raw_ui.items():
@@ -526,6 +526,7 @@ def rewrite_form_conditions(
     index: _PlanNameIndex,
     entries: List[RewriteEntry],
 ) -> str:
+    template_text = (template_text or "").lstrip("\ufeff")
     # 1. Locate key structural sections
     c_match = _C_BLOCK_RE.search(template_text)
     ret_match = _RETURN_START_RE.search(template_text)
@@ -545,8 +546,9 @@ def rewrite_form_conditions(
             if orig_trig not in tlist:
                 tlist.append(orig_trig)
 
-    # 2. Resolve all question concepts in C (and cache their final_name + form_keys)
+    # 2. Resolve all question concepts in C (and cache their final_name(s) + form_keys)
     q_final_map: Dict[str, str] = {}
+    q_finals_map: Dict[str, List[str]] = {}
     q_forms_map: Dict[str, List[str]] = {}
     q_folders_map: Dict[str, List[str]] = {}
     new_c: Dict[str, Any] = {}
@@ -556,6 +558,7 @@ def rewrite_form_conditions(
         finals, form_keys, found = index.resolve_question(orig_q, t_hint=t_hint)
         final_q = finals[0]
         q_final_map[orig_q] = final_q
+        q_finals_map[orig_q] = list(dict.fromkeys(finals))
         q_forms_map[orig_q] = form_keys
         q_folders_map[orig_q] = [
             fld for fld, _, _ in index.global_questions.get(_norm(orig_q), [])
@@ -622,9 +625,13 @@ def rewrite_form_conditions(
             new_meta = dict(meta)
             new_meta["codes"] = dict(sorted(merged_codes.items()))
             new_meta["names"] = new_names
-            new_c[final_q] = new_meta
+            for fq in q_finals_map.get(orig_q, [final_q]):
+                if fq not in new_c or fq == final_q:
+                    new_c[fq] = new_meta
         else:
-            new_c[final_q] = meta
+            for fq in q_finals_map.get(orig_q, [final_q]):
+                if fq not in new_c or fq == final_q:
+                    new_c[fq] = meta
 
     # Format `var C = ...;` preserving 2-space outer indent
     c_json_lines = json.dumps(new_c, indent=1, ensure_ascii=False, sort_keys=True).splitlines()
@@ -720,19 +727,23 @@ def rewrite_form_conditions(
 
     # 4. Rewrite the `return { ... };` trigger rules block
     cross_section_parents: Dict[str, str] = {}
+    emitted_rule_keys: Set[str] = set()
 
     def _repl_rule_line(rm: re.Match) -> str:
         indent, orig_trig_lit, mid, body, tail = (
             rm.group(1), rm.group(2), rm.group(3), rm.group(4), rm.group(5)
         )
         orig_trig = json.loads(orig_trig_lit)
+        extra_trigs: List[str] = []
         if orig_trig in q_final_map:
             final_trig = q_final_map[orig_trig]
+            extra_trigs = [f for f in q_finals_map.get(orig_trig, []) if f != final_trig]
         else:
             has_ne = bool(_NE_CALL_RE.search(body))
             finals, _, q_found = index.resolve_question(orig_trig, t_hint="c" if has_ne else None)
             if q_found:
                 final_trig = finals[0]
+                extra_trigs = [f for f in dict.fromkeys(finals) if f != final_trig]
                 if has_ne:
                     entries.append(RewriteEntry(
                         file="formConditions.js",
@@ -780,12 +791,24 @@ def rewrite_form_conditions(
             lit = _js_str(ft)
             return f"{am.group(1)}{lit}{am.group(3)}{lit}{am.group(5)}"
 
-        def _repl_ne(nm: re.Match) -> str:
-            return f"{nm.group(1)}{_js_str(final_trig)}{nm.group(3)}"
+        def _build_line(trig_name: str, line_tail: str) -> str:
+            def _repl_ne_for(nm: re.Match) -> str:
+                return f"{nm.group(1)}{_js_str(trig_name)}{nm.group(3)}"
+            nb = _AP_CALL_RE.sub(_repl_ap, body)
+            nb = _NE_CALL_RE.sub(_repl_ne_for, nb)
+            return f"{indent}{_js_str(trig_name)}{mid}{nb}{line_tail}"
 
-        new_body = _AP_CALL_RE.sub(_repl_ap, body)
-        new_body = _NE_CALL_RE.sub(_repl_ne, new_body)
-        return f"{indent}{_js_str(final_trig)}{mid}{new_body}{tail}"
+        emitted_rule_keys.add(final_trig)
+        out_lines = [_build_line(final_trig, tail)]
+        for extra_t in extra_trigs:
+            if extra_t not in emitted_rule_keys:
+                emitted_rule_keys.add(extra_t)
+                # Ensure valid JS comma separation if the primary line was the last entry (no comma)
+                if not out_lines[-1].rstrip().endswith(","):
+                    stripped = out_lines[-1].rstrip("\r\n")
+                    out_lines[-1] = stripped + ","
+                out_lines.append(_build_line(extra_t, tail))
+        return "\n".join(out_lines)
 
     rewritten_ret_section = _RULE_LINE_RE.sub(_repl_rule_line, ret_section)
 
@@ -881,13 +904,13 @@ def write_rewritten_configs(
     written: List[str] = []
 
     if fc_src.is_file():
-        fc_out = rewrite_form_conditions(fc_src.read_text(encoding="utf-8"), index, entries)
+        fc_out = rewrite_form_conditions(fc_src.read_text(encoding="utf-8-sig"), index, entries)
         fc_dest = os.path.join(cfg_out_dir, "formConditions.js")
         _atomic_write_text(fc_dest, fc_out)
         written.append(fc_dest)
 
     if ui_src.is_file():
-        ui_out = rewrite_concept_set_ui(ui_src.read_text(encoding="utf-8"), index, entries)
+        ui_out = rewrite_concept_set_ui(ui_src.read_text(encoding="utf-8-sig"), index, entries)
         ui_dest = os.path.join(cfg_out_dir, "conceptSetUI.json")
         _atomic_write_text(ui_dest, ui_out)
         written.append(ui_dest)

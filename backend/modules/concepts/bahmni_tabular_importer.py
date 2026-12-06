@@ -926,9 +926,25 @@ def run_tabular_import(
         _atomic_write_text(dash_out, json.dumps(adapted_dashboard, indent=2, ensure_ascii=False) + "\n")
         res.adapted_dashboard_path = dash_out
 
+    adapted_fc_text: Optional[str] = None
     if pkg_cfgs.form_conditions_text:
+        adapted_fc_text = pkg_cfgs.form_conditions_text.lstrip("\ufeff")
+        if rename_map:
+            # Apply exact quoted concept-name rewrites safely without mutating JS syntax
+            for orig_k, final_k in sorted(rename_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+                if orig_k and final_k and orig_k != final_k:
+                    dq_old = json.dumps(orig_k, ensure_ascii=False)
+                    dq_new = json.dumps(final_k, ensure_ascii=False)
+                    if dq_old in adapted_fc_text:
+                        adapted_fc_text = adapted_fc_text.replace(dq_old, dq_new)
+                        rewrite_report_rows.append(["formConditions.js", orig_k, final_k, "RENAMED"])
+                    sq_old = "'" + orig_k.replace("\\", "\\\\").replace("'", "\\'") + "'"
+                    sq_new = "'" + final_k.replace("\\", "\\\\").replace("'", "\\'") + "'"
+                    if sq_old in adapted_fc_text:
+                        adapted_fc_text = adapted_fc_text.replace(sq_old, sq_new)
+                        rewrite_report_rows.append(["formConditions.js", orig_k, final_k, "RENAMED"])
         fc_out = os.path.join(config_dir, "formConditions.js")
-        _atomic_write_text(fc_out, pkg_cfgs.form_conditions_text)
+        _atomic_write_text(fc_out, adapted_fc_text)
         res.adapted_fc_path = fc_out
 
     if rewrite_report_rows:
@@ -950,6 +966,17 @@ def run_tabular_import(
             existing_app_text = f_app
         if need_fc and f_fc is not None:
             existing_fc_text = f_fc
+        elif (
+            need_fc
+            and f_fc is None
+            and (f_app is not None or existing_app_text is not None)
+            and any("HTTP 404" in str(w) and "formConditions.js" in str(w) for w in f_warns)
+        ):
+            existing_fc_text = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+            res.warnings.append(
+                "Server confirmed no existing formConditions.js (HTTP 404); initialized an empty "
+                "rules stub so tabular package formConditions.js can be merged safely."
+            )
         for w in f_warns:
             if (need_app and f_app is None) or (need_fc and f_fc is None):
                 res.warnings.append(w)
@@ -1021,21 +1048,40 @@ def run_tabular_import(
             res.warnings.append(w)
             _log(f"WARNING: {w}")
 
-    if pkg_cfgs.form_conditions_text and existing_fc_text is not None:
-        b_fc = os.path.join(backup_dir, "formConditions.js")
-        _atomic_write_text(b_fc, existing_fc_text)
-        res.backup_fc_path = b_fc
+    if adapted_fc_text:
+        if existing_fc_text is None and existing_app_text is not None and not url:
+            # Caller supplied existing_app_text (e.g. from SSH clinical dir where formConditions.js was confirmed absent)
+            existing_fc_text = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+            res.warnings.append(
+                "No existing formConditions.js on server; initialized an empty rules stub so "
+                "package formConditions.js can be merged safely."
+            )
+        if existing_fc_text is not None:
+            b_fc = os.path.join(backup_dir, "formConditions.js")
+            _atomic_write_text(b_fc, existing_fc_text)
+            res.backup_fc_path = b_fc
 
-        merged_fc_text, fc_e, fc_stats = merge_form_conditions_js(
-            existing_fc_text, pkg_cfgs.form_conditions_text
-        )
-        m_fc = os.path.join(merged_dir, "formConditions.js")
-        _atomic_write_text(m_fc, merged_fc_text)
-        js_err = validate_js_syntax(m_fc)
-        if js_err:
-            raise ValueError(f"Merged formConditions.js failed syntax validation: {js_err}")
-        res.merged_fc_path = m_fc
-        merge_entries.extend(fc_e)
+            merged_fc_text, fc_e, fc_stats = merge_form_conditions_js(
+                existing_fc_text, adapted_fc_text
+            )
+            m_fc = os.path.join(merged_dir, "formConditions.js")
+            _atomic_write_text(m_fc, merged_fc_text)
+            js_err = validate_js_syntax(m_fc)
+            if js_err:
+                try:
+                    os.unlink(m_fc)
+                except OSError:
+                    pass
+                raise ValueError(f"Merged formConditions.js failed syntax validation: {js_err}")
+            res.merged_fc_path = m_fc
+            merge_entries.extend(fc_e)
+        else:
+            w = (
+                "Existing hospital formConditions.js was not reachable; standalone "
+                "config/formConditions.js saved for manual merge."
+            )
+            res.warnings.append(w)
+            _log(f"WARNING: {w}")
 
     if merge_entries:
         mr_path = os.path.join(config_dir, "merge_report.csv")

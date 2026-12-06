@@ -155,6 +155,30 @@ def normalize_deployment_type(
     return "centos"
 
 
+def sanitize_remote_dir_for_mode(
+    remote_dir: Optional[str],
+    deploy_mode: str,
+    default_dir: Optional[str] = None,
+) -> str:
+    """Prevent incompatible Docker/Windows paths (`/auto`, `docker:...`, `C:\\...`) from leaking
+    into CentOS bare-metal SSH operations when switching platforms from a saved Docker SSH profile."""
+    mode = (deploy_mode or "centos").strip().lower()
+    raw = (remote_dir or "").strip()
+    eff_default = default_dir or (DEFAULT_DOCKER_DIR if mode in ("docker", "windows_docker") else DEFAULT_CLINICAL_DIR)
+    if not raw:
+        return eff_default
+    if mode == "centos":
+        low = raw.lower()
+        if (
+            low in ("auto", "/auto", "docker", "/docker", "windows_docker", "/windows_docker")
+            or low.startswith(("docker:", "/docker:"))
+            or re.match(r"^/?[A-Za-z]:[\\/]", raw)
+            or raw.startswith("\\\\")
+        ):
+            return DEFAULT_CLINICAL_DIR
+    return raw
+
+
 def parse_docker_remote_spec(remote_dir: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
     """Parse optional `docker:<container>[:<container_path>]` override string."""
     raw = (remote_dir or "").strip()
@@ -487,7 +511,7 @@ class _SSHClient:
             try:
                 with sftp.open(remote_path, "rb") as rf:
                     return rf.read().decode("utf-8-sig", errors="replace")
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError, OSError):
                 return None
 
         with tempfile.TemporaryDirectory() as td:
@@ -535,17 +559,23 @@ class _SSHClient:
 #  remains completely untouched.)
 # ---------------------------------------------------------------------------
 def _expand_clinical_candidates(base_path: str) -> List[str]:
-    """Expand a host or container directory into candidate `openmrs/apps/clinical` paths."""
+    """Expand a host or container directory into candidate `openmrs/apps/clinical` paths.
+
+    More-specific clinical subdirectories are prioritized before the bare mount root
+    so unrelated root-level `app.json` files do not shadow `openmrs/apps/clinical/app.json`.
+    """
     p = (base_path or "").strip().rstrip("/")
     if not p:
         return []
+    if p.endswith("/openmrs/apps/clinical"):
+        return [p]
     raw = [
-        p,
         f"{p}/openmrs/apps/clinical",
         f"{p}/bahmni_config/openmrs/apps/clinical",
         f"{p}/bahmni-config/openmrs/apps/clinical",
         f"{p}/apps/clinical",
         f"{p}/clinical",
+        p,
     ]
     out: List[str] = []
     for item in raw:
@@ -667,13 +697,22 @@ def _probe_host_clinical_dirs(
     if not hits:
         return None
 
-    # Prefer directory that contains app.json, then formConditions.js, then .../apps/clinical
+    # Prefer clinical-named directories containing app.json (avoiding unrelated app.json files),
+    # then any dir with app.json, then formConditions.js, then .../apps/clinical
+    def _clinical_rank(h: Dict[str, Any]) -> Tuple[int, int]:
+        p_low = h["path"].rstrip("/").lower()
+        if p_low.endswith("/openmrs/apps/clinical"):
+            return (0, h["index"])
+        if p_low.endswith("/apps/clinical") or p_low.endswith("/clinical"):
+            return (1, h["index"])
+        return (2, h["index"])
+
     with_app = [h for h in hits if h["app_bytes"] >= 0]
     if with_app:
-        return sorted(with_app, key=lambda h: h["index"])[0]
+        return sorted(with_app, key=_clinical_rank)[0]
     with_fc = [h for h in hits if h["fc_bytes"] >= 0]
     if with_fc:
-        return sorted(with_fc, key=lambda h: h["index"])[0]
+        return sorted(with_fc, key=_clinical_rank)[0]
     clinical_named = [h for h in hits if h["path"].rstrip("/").endswith("/apps/clinical")]
     if clinical_named:
         return sorted(clinical_named, key=lambda h: h["index"])[0]
@@ -821,7 +860,7 @@ def _discover_docker_target(
 
     spec_container, spec_path = parse_docker_remote_spec(remote_clinical_dir)
     explicit_container = (docker_container or "").strip() or spec_container
-    raw_dir = (spec_path if spec_container else (remote_clinical_dir or "")).strip().rstrip("/")
+    raw_dir = ((spec_path or "") if spec_container else (remote_clinical_dir or "")).strip().rstrip("/")
     is_auto_dir = raw_dir in ("", "auto", "/auto", DEFAULT_CLINICAL_DIR)
 
     containers: List[Dict[str, Any]] = []
@@ -908,20 +947,30 @@ def _discover_docker_target(
 
         mount_candidates.sort(key=lambda t: t[0])
         # Deduplicate by host candidate path while preserving best priority
-        meta_by_host_path: Dict[str, Tuple[str, str, str]] = {}
+        meta_by_host_path: Dict[str, Tuple[int, str, str, str]] = {}
         ordered_paths: List[str] = []
-        for _, cand, mtype, cname, cdest in mount_candidates:
+        for prio, cand, mtype, cname, cdest in mount_candidates:
             if cand not in meta_by_host_path:
-                meta_by_host_path[cand] = (mtype, cname, cdest)
+                meta_by_host_path[cand] = (prio, mtype, cname, cdest)
                 ordered_paths.append(cand)
 
         if ordered_paths:
             # First check without sudo if non-root, then with sudo (for /var/lib/docker/volumes/...)
+            # If the non-sudo pass only matched a low-priority non-Bahmni container while higher-priority
+            # Bahmni named volumes exist, also probe via sudo so Bahmni volumes are not shadowed.
             hit = _probe_host_clinical_dirs(cli, ordered_paths[:80], use_sudo=False)
-            if not hit and use_sudo_fs:
-                hit = _probe_host_clinical_dirs(cli, ordered_paths[:80], use_sudo=True)
+            hit_prio = meta_by_host_path.get(hit["path"], (999, "bind", "", ""))[0] if hit else 999
+            has_higher_prio_unreadable = any(
+                meta_by_host_path[p][0] < hit_prio for p in ordered_paths[:80]
+            )
+            if use_sudo_fs and (not hit or has_higher_prio_unreadable):
+                sudo_hit = _probe_host_clinical_dirs(cli, ordered_paths[:80], use_sudo=True)
+                if sudo_hit:
+                    sudo_prio = meta_by_host_path.get(sudo_hit["path"], (999, "bind", "", ""))[0]
+                    if not hit or sudo_prio < hit_prio:
+                        hit = sudo_hit
             if hit:
-                mtype, cname, cdest = meta_by_host_path.get(hit["path"], ("bind", "", ""))
+                _, mtype, cname, cdest = meta_by_host_path.get(hit["path"], (999, "bind", "", ""))
                 kind = "docker_volume" if mtype == "volume" else "docker_mount"
                 label = "Docker volume" if kind == "docker_volume" else "Docker bind-mount"
                 return _result(
@@ -937,7 +986,8 @@ def _discover_docker_target(
                     display_target=f"{label} ({cname}): {hit['path']}" if cname else f"{label}: {hit['path']}",
                 )
 
-    # 3. Generic in-container fallback (for images where bahmni_config is baked into container FS)
+    # 3. Generic in-container fallback (for images where bahmni_config is baked into container FS
+    #    or docker-group users without host sudo access to /var/lib/docker/volumes)
     if probe["docker_available"] and target_containers:
         c_paths: List[str] = []
         if raw_dir and not is_auto_dir:
@@ -957,16 +1007,29 @@ def _discover_docker_target(
                 allow_find_fallback=allow_find,
             )
             if chit:
+                cdir_hit = chit["path"].rstrip("/")
+                is_backed_mount = False
+                mount_rw = True
+                matched_kind = "docker_container"
+                for m in cont.get("mounts", []):
+                    mdst = str(m.get("Destination") or "").strip().rstrip("/")
+                    mtype = str(m.get("Type") or "").lower()
+                    if mdst and (cdir_hit == mdst or cdir_hit.startswith(mdst + "/")):
+                        if mtype in ("volume", "bind"):
+                            is_backed_mount = True
+                            matched_kind = "docker_volume" if mtype == "volume" else "docker_container"
+                        mount_rw = bool(m.get("RW", True))
+                        break
                 return _result(
                     found=True,
-                    kind="docker_container",
+                    kind=matched_kind,
                     host_dir=None,
                     container=cont["name"],
                     container_dir=chit["path"],
                     app_bytes=chit["app_bytes"],
                     fc_bytes=chit["fc_bytes"],
-                    can_write_direct=not use_sudo_docker,
-                    persistent=False,
+                    can_write_direct=(not use_sudo_docker) and mount_rw,
+                    persistent=is_backed_mount,
                     display_target=f"Docker container {cont['name']}:{chit['path']}",
                 )
 
@@ -1039,8 +1102,12 @@ def _read_container_file(
     return None
 
 
-def _build_docker_verify_curl_cmd(verify_base_url: Optional[str] = None) -> str:
-    """Build a shell snippet checking HTTP(S) reachability of `app.json` and `formConditions.js` on Ubuntu Docker."""
+def _build_docker_verify_curl_cmd(
+    verify_base_url: Optional[str] = None,
+    include_dashboard: bool = False,
+) -> str:
+    """Build a shell snippet checking HTTP(S) reachability of `app.json`, `formConditions.js`,
+    and optionally `dashboard.json` on CentOS or Ubuntu Docker."""
     candidate_bases: List[str] = []
     if verify_base_url:
         raw = verify_base_url.strip()
@@ -1061,18 +1128,95 @@ def _build_docker_verify_curl_cmd(verify_base_url: Optional[str] = None) -> str:
             candidate_bases.append(std)
 
     bases_list = " ".join(shlex.quote(b) for b in candidate_bases)
+    dash_init = "HTTP_DASH=000; " if include_dashboard else ""
+    dash_probe = (
+        "C3=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/dashboard.json\" 2>/dev/null || echo 000); "
+        if include_dashboard
+        else ""
+    )
+    dash_set = "HTTP_DASH=$C3; " if include_dashboard else ""
+    dash_echo = "echo HTTP_DASH=$HTTP_DASH; " if include_dashboard else ""
     return (
         "if command -v curl >/dev/null 2>&1; then "
-        "HTTP_APP=000; HTTP_FC=000; "
+        f"HTTP_APP=000; HTTP_FC=000; {dash_init}"
         f"for B in {bases_list}; do "
         "C1=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/app.json\" 2>/dev/null || echo 000); "
         "C2=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/formConditions.js\" 2>/dev/null || echo 000); "
-        "if [ \"$C1\" = \"200\" ] || [ \"$C2\" = \"200\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; break; fi; "
-        "if [ \"$HTTP_APP\" = \"000\" ] && [ \"$C1\" != \"000\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; fi; "
+        f"{dash_probe}"
+        f"if [ \"$C1\" = \"200\" ] || [ \"$C2\" = \"200\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}break; fi; "
+        f"if [ \"$HTTP_APP\" = \"000\" ] && [ \"$C1\" != \"000\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}fi; "
         "done; "
-        "echo HTTP_APP=$HTTP_APP; echo HTTP_FC=$HTTP_FC; "
+        f"echo HTTP_APP=$HTTP_APP; echo HTTP_FC=$HTTP_FC; {dash_echo}"
         "fi"
     )
+
+
+def _posix_json_check_cmd(qpath: str) -> str:
+    """Validate a UTF-8 JSON file on Linux (CentOS 6/7/8, Ubuntu) even under `LANG=C`."""
+    return (
+        f"(LC_ALL=C.UTF-8 PYTHONIOENCODING=utf-8 python3 -m json.tool {qpath} >/dev/null 2>&1 "
+        f"|| LC_ALL=en_US.UTF-8 PYTHONIOENCODING=utf-8 python3 -m json.tool {qpath} >/dev/null 2>&1 "
+        f"|| PYTHONIOENCODING=utf-8 python -m json.tool {qpath} >/dev/null 2>&1 "
+        f"|| jq empty {qpath} >/dev/null 2>&1)"
+    )
+
+
+def _posix_host_rollback(
+    cli: _SSHClient,
+    target_dir: str,
+    backup_dir: str,
+    files: List[str],
+    use_sudo: bool,
+) -> bool:
+    """Restore backed-up files on a Linux host (CentOS or Ubuntu bind-mount/volume) after deploy/verify failure."""
+    qdir = shlex.quote(target_dir)
+    qbdir = shlex.quote(backup_dir)
+    cmds = []
+    for fn in files:
+        qfn = shlex.quote(fn)
+        cmds.append(
+            f"if [ -f {qbdir}/{qfn} ]; then cat {qbdir}/{qfn} > {qdir}/{qfn}; "
+            f"elif [ -f {qdir}/{qfn} ]; then rm -f {qdir}/{qfn}; fi"
+        )
+    if not cmds:
+        return False
+    try:
+        rc, _, _ = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+        return rc == 0
+    except Exception:
+        return False
+
+
+def _posix_container_rollback(
+    cli: _SSHClient,
+    container: str,
+    container_dir: str,
+    backup_dir: str,
+    files: List[str],
+    use_sudo_docker: bool,
+) -> bool:
+    """Restore backed-up files into a Docker container after deploy/verify failure."""
+    qc = shlex.quote(container)
+    qbdir = shlex.quote(backup_dir)
+    cmds = []
+    for fn in files:
+        qfn = shlex.quote(fn)
+        cpath = f"{container}:{container_dir}/{fn}"
+        cmds.append(
+            f"if [ -f {qbdir}/{qfn} ]; then "
+            f"chmod 0644 {qbdir}/{qfn} 2>/dev/null || true; "
+            f"docker cp {qbdir}/{qfn} {shlex.quote(cpath)} >/dev/null 2>&1 && "
+            f"(docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{container_dir}/{fn}')} 2>/dev/null || "
+            f"docker exec {qc} chmod 0644 {shlex.quote(f'{container_dir}/{fn}')} 2>/dev/null || true); "
+            f"else docker exec -u 0 {qc} rm -f {shlex.quote(f'{container_dir}/{fn}')} 2>/dev/null || true; fi"
+        )
+    if not cmds:
+        return False
+    try:
+        rc, _, _ = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo_docker)
+        return rc == 0
+    except Exception:
+        return False
 
 
 def _test_ssh_connection_docker(
@@ -1236,13 +1380,11 @@ def _deploy_configs_via_ssh_docker(
     if not merged_app_path and not merged_fc_path:
         raise ValueError("No merged config files to deploy.")
 
-    # Pre-validate local merged app.json before touching remote server
-    if merged_app_path and os.path.isfile(merged_app_path):
-        try:
-            with open(merged_app_path, "r", encoding="utf-8-sig") as fh:
-                json.load(fh)
-        except Exception as exc:
-            raise ValueError(f"Merged app.json is not valid JSON: {exc}")
+    # Pre-validate local merged app.json & formConditions.js before touching remote server
+    _validate_local_deploy_files({
+        "app.json": merged_app_path,
+        "formConditions.js": merged_fc_path,
+    })
 
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     token = uuid.uuid4().hex[:8]
@@ -1307,11 +1449,13 @@ def _deploy_configs_via_ssh_docker(
             if "formConditions.js" in deployed_files:
                 install_cmds.append(
                     f"if [ -f {qhdir}/formConditions.js ]; then cat {shlex.quote(tmp_fc)} > {qhdir}/formConditions.js; "
-                    f"else cp {shlex.quote(tmp_fc)} {qhdir}/formConditions.js && chmod 0644 {qhdir}/formConditions.js; fi"
+                    f"else cp {shlex.quote(tmp_fc)} {qhdir}/formConditions.js && chmod 0644 {qhdir}/formConditions.js && "
+                    f"(chown --reference={qhdir}/app.json {qhdir}/formConditions.js 2>/dev/null || chown --reference={qhdir} {qhdir}/formConditions.js 2>/dev/null || true); fi"
                 )
             install_cmds.append(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
             rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
             if rc_inst != 0:
+                rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
                 try:
                     cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
                 except Exception:
@@ -1321,18 +1465,28 @@ def _deploy_configs_via_ssh_docker(
                     if used_sudo
                     else ""
                 )
+                rb_note = " Automatic rollback restored original files." if rolled else ""
                 raise RuntimeError(
-                    f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}"
+                    f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}{rb_note}"
                 )
 
             verify_cmds = [
                 f"ls -la {qhdir}/app.json {qhdir}/formConditions.js 2>/dev/null || true",
-                f"(python3 -m json.tool {qhdir}/app.json >/dev/null 2>&1 || python -m json.tool {qhdir}/app.json >/dev/null 2>&1 || jq empty {qhdir}/app.json >/dev/null 2>&1) && echo JSON_VALID=1 || echo JSON_VALID=0",
+                f"{_posix_json_check_cmd(f'{qhdir}/app.json')} && echo JSON_VALID=1 || echo JSON_VALID=0",
                 verify_curl,
             ]
             rc2, out2, err2 = cli.exec_privileged("; ".join(verify_cmds), use_sudo=used_sudo)
             if rc2 != 0 and "JSON_VALID=" not in out2:
-                raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
+                rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                rb_note = " Automatic rollback restored original files." if rolled else ""
+                raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
+            if "app.json" in deployed_files and "JSON_VALID=1" not in out2:
+                rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                rb_note = " Automatic rollback restored original files." if rolled else ""
+                raise RuntimeError(
+                    f"Deployed app.json failed JSON validation on {clean_host}. "
+                    f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
+                )
             effective_dir = hdir
         else:
             # In-container fallback via docker cp
@@ -1351,23 +1505,29 @@ def _deploy_configs_via_ssh_docker(
             install_cmds = []
             if "app.json" in deployed_files:
                 install_cmds.append(
+                    f"chmod 0644 {shlex.quote(tmp_app)} 2>/dev/null || true; "
                     f"docker cp {shlex.quote(tmp_app)} {shlex.quote(f'{cname}:{cdir}/app.json')} "
-                    f"&& (docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/app.json')} 2>/dev/null || true)"
+                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/app.json')} 2>/dev/null "
+                    f"|| docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/app.json')} 2>/dev/null || true)"
                 )
             if "formConditions.js" in deployed_files:
                 install_cmds.append(
+                    f"chmod 0644 {shlex.quote(tmp_fc)} 2>/dev/null || true; "
                     f"docker cp {shlex.quote(tmp_fc)} {shlex.quote(f'{cname}:{cdir}/formConditions.js')} "
-                    f"&& (docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null || true)"
+                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null "
+                    f"|| docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null || true)"
                 )
             install_cmds.append(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
             rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
             if rc_inst != 0:
+                rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
                 try:
                     cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
                 except Exception:
                     pass
+                rb_note = " Automatic rollback restored original files." if rolled else ""
                 raise RuntimeError(
-                    f"Docker container deployment ('docker cp') failed (exit {rc_inst}): {(err_inst or out_inst).strip()}."
+                    f"Docker container deployment ('docker cp') failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{rb_note}"
                 )
 
             # Verify JSON inside host by reading back from container into /tmp check
@@ -1376,19 +1536,29 @@ def _deploy_configs_via_ssh_docker(
                 f"docker exec {qc} ls -la {shlex.quote(f'{cdir}/app.json')} {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null || true",
                 (
                     f"if docker cp {shlex.quote(f'{cname}:{cdir}/app.json')} {shlex.quote(vtmp)} >/dev/null 2>&1; then "
-                    f"(python3 -m json.tool {shlex.quote(vtmp)} >/dev/null 2>&1 || python -m json.tool {shlex.quote(vtmp)} >/dev/null 2>&1 || jq empty {shlex.quote(vtmp)} >/dev/null 2>&1) "
+                    f"{_posix_json_check_cmd(shlex.quote(vtmp))} "
                     f"&& echo JSON_VALID=1 || echo JSON_VALID=0; rm -f {shlex.quote(vtmp)}; else echo JSON_VALID=0; fi"
                 ),
                 verify_curl,
             ]
             rc2, out2, err2 = cli.exec_privileged("; ".join(verify_cmds), use_sudo=used_sudo)
             if rc2 != 0 and "JSON_VALID=" not in out2:
-                raise RuntimeError(f"Docker container verification failed (exit {rc2}): {(err2 or out2).strip()}")
+                rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                rb_note = " Automatic rollback restored original files." if rolled else ""
+                raise RuntimeError(f"Docker container verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
+            if "app.json" in deployed_files and "JSON_VALID=1" not in out2:
+                rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                rb_note = " Automatic rollback restored original files." if rolled else ""
+                raise RuntimeError(
+                    f"Deployed app.json failed JSON validation on {clean_host}. "
+                    f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
+                )
             effective_dir = f"docker:{cname}:{cdir}"
-            persistence_warning = (
-                f"Deployed directly into container '{cname}' ({cdir}) because no host bind-mount or named volume "
-                "was detected. Changes take effect immediately, but recreating this container without a volume would reset them."
-            )
+            if not tgt["persistent"]:
+                persistence_warning = (
+                    f"Deployed directly into container '{cname}' ({cdir}) because no host bind-mount or named volume "
+                    "was detected. Changes take effect immediately, but recreating this container without a volume would reset them."
+                )
 
     kv: Dict[str, str] = {}
     ls_lines: List[str] = []
@@ -1448,9 +1618,35 @@ def _ps_quote(value: str) -> str:
 
 
 def _exec_powershell(cli: _SSHClient, script: str) -> Tuple[int, str, str]:
-    """Run a PowerShell script on a Windows OpenSSH host via `-EncodedCommand`."""
+    """Run a PowerShell script on a Windows OpenSSH host via `-EncodedCommand`.
+
+    Automatically switches to a temporary `.ps1` file uploaded via SFTP/local copy whenever
+    the encoded command line would exceed `cmd.exe`'s 8,191-character limit (threshold: 7,600 chars).
+    """
     encoded = _encode_powershell(script)
     cmd = f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+    if len(cmd) > 7600 and hasattr(cli, "upload_file"):
+        ps_name = f"imnid_ps_{uuid.uuid4().hex[:10]}.ps1"
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".ps1", delete=False) as tf:
+            tf.write(script)
+            local_ps = tf.name
+        try:
+            cli.upload_file(local_ps, ps_name)
+        finally:
+            try:
+                os.unlink(local_ps)
+            except OSError:
+                pass
+        wrapper = (
+            f"$n={_ps_quote(ps_name)};$p=$null;"
+            "foreach($r in @($env:USERPROFILE,(Get-Location).Path,$env:TEMP)){"
+            "if($r){$c=Join-Path $r $n;if(Test-Path -LiteralPath $c -PathType Leaf){$p=$c;break}}};"
+            "if(-not $p){throw \"Script not found: $n\"};"
+            "try{& $p;$ec=$LASTEXITCODE}finally{Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue};"
+            "if($ec){exit $ec}"
+        )
+        encoded = _encode_powershell(wrapper)
+        cmd = f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
     rc, out, err = cli.exec(cmd)
     if rc != 0 and ("not recognized" in (err + out).lower() or "not found" in (err + out).lower()):
         pwsh_cmd = f"pwsh -NoProfile -NonInteractive -EncodedCommand {encoded}"
@@ -1468,19 +1664,84 @@ def _is_linux_shell_fallback(rc: int, out: str, err: str) -> bool:
     return rc == 127 or ("powershell" in combined and ("not found" in combined or "no such file" in combined))
 
 
+def _validate_local_deploy_files(files_map: Dict[str, Optional[str]]) -> None:
+    """Pre-validate local JSON and JS config files BEFORE touching any live Bahmni server.
+
+    Ensures a malformed app.json, dashboard.json, or formConditions.js is rejected locally
+    before any remote server file is ever opened or modified.
+    """
+    from backend.modules.concepts.bahmni_config_merger import validate_js_syntax
+
+    for fname, local_path in files_map.items():
+        if not local_path or not os.path.isfile(local_path):
+            continue
+        low = str(fname).lower()
+        if low.endswith(".json"):
+            try:
+                with open(local_path, "r", encoding="utf-8-sig") as fh:
+                    parsed = json.load(fh)
+                if not isinstance(parsed, dict):
+                    raise ValueError("root JSON value must be an object")
+            except Exception as exc:
+                raise ValueError(f"Merged {fname} failed local JSON validation (server not modified): {exc}")
+        elif low.endswith(".js"):
+            js_err = validate_js_syntax(local_path)
+            if js_err:
+                raise ValueError(
+                    f"Merged {fname} failed local JavaScript syntax validation (server not modified): {js_err}"
+                )
+
+
+def _ps_json_validator_fn() -> str:
+    """Compact PowerShell helper `Test-ImnidJson($p)` that validates strict UTF-8 JSON on both
+    Windows PowerShell 5.1 (.NET Framework) and PowerShell 7+ (.NET Core) WITHOUT falsely failing
+    on valid OpenMRS conceptSetUI keys that differ only by case (e.g. 'Temperature' vs 'temperature')."""
+    return (
+        "function Test-ImnidJson([string]$p){if(!(Test-Path -Lit $p -PathType Leaf)){return $false};"
+        "try{$b=[IO.File]::ReadAllBytes($p);if(!$b.Length){return $false};"
+        "$t=[Text.UTF8Encoding]::new($false).GetString($b).TrimStart([char]0xFEFF);"
+        "if([Type]::GetType('System.Text.Json.JsonDocument, System.Text.Json')){$d=[System.Text.Json.JsonDocument]::Parse($t);$ok=($d.RootElement.ValueKind -eq 1);$d.Dispose();return $ok};"
+        "Add-Type -Assembly System.Runtime.Serialization -EA Stop;"
+        "$r=[Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader([Text.Encoding]::UTF8.GetBytes($t),[Xml.XmlDictionaryReaderQuotas]::Max);"
+        "try{while($r.Read()){}}finally{$r.Close()};return $t.TrimStart().StartsWith('{')}catch{return $false}}"
+    )
+
+
+def _ps_resolve_stage_fn() -> str:
+    """Resolve an SFTP-uploaded staging file across %USERPROFILE%, current SFTP/SSH dir, or %TEMP%."""
+    return (
+        "function Resolve-ImnidStage([string]$n){"
+        "foreach($r in @($env:USERPROFILE,(gl).Path,$env:TEMP)){"
+        "if($r){$c=Join-Path $r $n;if(Test-Path -Lit $c -PathType Leaf){return $c}}};"
+        "throw \"Staged file '$n' missing.\"}"
+    )
+
+
 def _normalize_windows_host_path(raw_path: Optional[str]) -> str:
     """Normalize Windows paths passed via URL or Docker Desktop mount metadata.
 
     Handles:
       - `/C:/bahmni-config/openmrs/apps/clinical` -> `C:\\bahmni-config\\openmrs\\apps\\clinical`
       - `/run/desktop/mnt/host/c/bahmni-config` -> `C:\\bahmni-config`
+      - `/run/desktop/mnt/host/wsl/Ubuntu/home/...` -> `\\\\wsl.localhost\\Ubuntu\\home\\...`
       - `/host_mnt/c/bahmni-config` -> `C:\\bahmni-config`
       - `/c/bahmni-config` -> `C:\\bahmni-config`
+      - `\\\\wsl.localhost\\Ubuntu\\...` / `\\\\wsl$\\Ubuntu\\...` -> preserved UNC path
       - `C:\\bahmni-config\\openmrs\\apps\\clinical` -> unchanged (trailing slashes trimmed)
     """
     s = (raw_path or "").strip()
     if not s:
         return ""
+    # Preserve Windows UNC paths (including \\wsl.localhost\<distro>\... and \\wsl$\<distro>\...)
+    if s.startswith("\\\\") or s.startswith("//"):
+        unc = "\\\\" + s.lstrip("\\/").replace("/", "\\")
+        unc = "\\\\" + re.sub(r"\\{2,}", r"\\", unc[2:])
+        return unc.rstrip("\\")
+    m_wsl = re.match(r"^/run/desktop/mnt/host/wsl/([^/]+)(/.*)?$", s, re.I)
+    if m_wsl:
+        distro = m_wsl.group(1)
+        rest = (m_wsl.group(2) or "").replace("/", "\\")
+        return f"\\\\wsl.localhost\\{distro}{rest}".rstrip("\\")
     if re.match(r"^/[A-Za-z]:", s):
         s = s[1:]
     for pat in (
@@ -1503,18 +1764,18 @@ def _normalize_windows_host_path(raw_path: Optional[str]) -> str:
     return s
 
 
+def _is_windows_filesystem_path(path: str) -> bool:
+    """True if path is a Windows drive path (C:\\...) or UNC path (\\\\server\\share\\...)."""
+    s = (path or "").strip()
+    return bool(re.match(r"^[A-Za-z]:[\\/]", s) or s.startswith("\\\\"))
+
+
 def _windows_find_docker_ps_snippet() -> str:
     """PowerShell snippet that resolves Docker Desktop CLI (`docker.exe`) into `$dockerExe`."""
     return (
-        "$dockerExe = $null; "
-        "$cmdObj = Get-Command docker -ErrorAction SilentlyContinue; "
-        "if ($cmdObj) { $dockerExe = $cmdObj.Source } "
-        "else { "
-        "  foreach ($cand in @("
-        "    (Join-Path $env:ProgramFiles 'Docker\\Docker\\resources\\bin\\docker.exe'), "
-        "    'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe'"
-        "  )) { if ($cand -and (Test-Path -LiteralPath $cand)) { $dockerExe = $cand; break } } "
-        "}"
+        "$dockerExe=$null;$c=Get-Command docker -EA SilentlyContinue;if($c){$dockerExe=$c.Source}"
+        "else{foreach($k in @((Join-Path $env:ProgramFiles 'Docker\\Docker\\resources\\bin\\docker.exe'),'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe')){"
+        "if($k -and (Test-Path -LiteralPath $k)){$dockerExe=$k;break}}}"
     )
 
 
@@ -1550,7 +1811,9 @@ def _discover_windows_docker_target(
     probe_ps = (
         "$ErrorActionPreference = 'SilentlyContinue'\n"
         + _windows_find_docker_ps_snippet() + "\n"
+        "$isWin = [bool]($env:OS -eq 'Windows_NT' -or ($null -ne $IsWindows -and $IsWindows))\n"
         "$res = [ordered]@{\n"
+        "  is_windows = $isWin\n"
         "  hostname = $env:COMPUTERNAME\n"
         "  user = $env:USERNAME\n"
         "  home = $env:USERPROFILE\n"
@@ -1583,6 +1846,10 @@ def _discover_windows_docker_target(
     except json.JSONDecodeError:
         probe = {}
 
+    # Guard against Linux PowerShell (`pwsh`) installed inside Ubuntu/WSL2 SSH endpoints
+    if probe.get("is_windows") is False and not probe.get("home") and not probe.get("hostname"):
+        return {"linux_fallback": True}
+
     hostname = str(probe.get("hostname") or cli.host)
     docker_ok = bool(probe.get("docker_ok"))
     raw_containers = probe.get("containers") or []
@@ -1600,39 +1867,51 @@ def _discover_windows_docker_target(
             ))
     containers.sort(key=lambda t: (_docker_priority_score(t[0], t[1]), t[0]))
 
-    def _probe_win_host_dir(base_dir: str) -> Optional[Dict[str, Any]]:
+    def _probe_win_host_dir(base_dir: str, allow_empty: bool = False) -> Optional[Dict[str, Any]]:
         norm_base = _normalize_windows_host_path(base_dir)
-        if not norm_base:
+        if not norm_base or not _is_windows_filesystem_path(norm_base):
             return None
-        cands = [norm_base]
         low_b = norm_base.lower()
+        # Check specific clinical subdirectories BEFORE the bare mount root so bind mounts like
+        # `C:\bahmni-docker\bahmni-config` resolve to `...\openmrs\apps\clinical` rather than
+        # exiting early on the parent directory!
+        cands: List[str] = []
         if not low_b.endswith("\\openmrs\\apps\\clinical"):
             cands.append(norm_base.rstrip("\\") + "\\openmrs\\apps\\clinical")
             cands.append(norm_base.rstrip("\\") + "\\bahmni_config\\openmrs\\apps\\clinical")
             cands.append(norm_base.rstrip("\\") + "\\bahmni-config\\openmrs\\apps\\clinical")
+        cands.append(norm_base)
         ps_cands = ", ".join(_ps_quote(c) for c in cands)
+        allow_empty_ps = "$true" if allow_empty else "$false"
         chk_ps = (
             "$ErrorActionPreference = 'SilentlyContinue'\n"
             f"$cands = @({ps_cands})\n"
+            f"$allowEmpty = {allow_empty_ps}\n"
+            "$best = $null; $firstDir = $null\n"
             "foreach ($d in $cands) {\n"
             "  if (Test-Path -LiteralPath $d -PathType Container) {\n"
             "    $appPath = Join-Path $d 'app.json'\n"
             "    $fcPath = Join-Path $d 'formConditions.js'\n"
             "    $appBytes = if (Test-Path -LiteralPath $appPath -PathType Leaf) { (Get-Item -LiteralPath $appPath).Length } else { -1 }\n"
             "    $fcBytes = if (Test-Path -LiteralPath $fcPath -PathType Leaf) { (Get-Item -LiteralPath $fcPath).Length } else { -1 }\n"
+            "    $hasCfg = ($appBytes -ge 0 -or $fcBytes -ge 0)\n"
+            "    if (-not $hasCfg -and (-not $allowEmpty -or $null -ne $firstDir)) { continue }\n"
             "    $writable = $false\n"
             "    try {\n"
             "      $tf = Join-Path $d ('.imnid_wtest_' + [guid]::NewGuid().ToString('N'))\n"
             "      [IO.File]::WriteAllText($tf, '')\n"
             "      Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue\n"
             "      $writable = $true\n"
+            "      if ($appBytes -ge 0 -and ((Get-Item -LiteralPath $appPath).Attributes -band [IO.FileAttributes]::ReadOnly)) { $writable = $false }\n"
             "    } catch { $writable = $false }\n"
             "    $obj = [ordered]@{ found = $true; dir = $d; app_bytes = $appBytes; fc_bytes = $fcBytes; writable = $writable }\n"
-            "    Write-Output ($obj | ConvertTo-Json -Compress)\n"
-            "    exit 0\n"
+            "    if ($hasCfg) { $best = $obj; break }\n"
+            "    if ($null -eq $firstDir) { $firstDir = $obj }\n"
             "  }\n"
             "}\n"
-            "Write-Output '{\"found\":false}'\n"
+            "$pick = if ($null -ne $best) { $best } elseif ($allowEmpty -and $null -ne $firstDir) { $firstDir } else { $null }\n"
+            "if ($null -ne $pick) { Write-Output ($pick | ConvertTo-Json -Compress) }\n"
+            "else { Write-Output '{\"found\":false}' }\n"
         )
         rc_d, out_d, _ = _exec_powershell(cli, chk_ps)
         if rc_d != 0:
@@ -1656,30 +1935,25 @@ def _discover_windows_docker_target(
 
     def _probe_win_container_dir(cname: str, candidate_dirs: List[str]) -> Optional[Tuple[str, int, int]]:
         dirs_ps = ", ".join(_ps_quote(d) for d in candidate_dirs)
+        # Use a SINGLE-QUOTED PowerShell template + .Replace() so POSIX `$(wc -c < ...)` is NEVER
+        # parsed as a PowerShell subexpression (which previously caused a fatal `<` ParserError).
         chk_ps = (
-            "$ErrorActionPreference = 'SilentlyContinue'\n"
+            "$ErrorActionPreference='SilentlyContinue'\n"
             + _windows_find_docker_ps_snippet() + "\n"
-            f"$cname = {_ps_quote(cname)}\n"
-            f"$dirs = @({dirs_ps})\n"
-            "foreach ($d in $dirs) {\n"
-            "  $shCmd = \"if [ -d '$d' ] && ( [ -f '$d/app.json' ] || [ -f '$d/formConditions.js' ] ); then "
-            "echo HIT=$d; "
-            "[ -f '$d/app.json' ] && echo APP_BYTES=$(wc -c < '$d/app.json') || echo APP_BYTES=-1; "
-            "[ -f '$d/formConditions.js' ] && echo FC_BYTES=$(wc -c < '$d/formConditions.js') || echo FC_BYTES=-1; fi\"\n"
-            "  $out = & $dockerExe exec $cname sh -c $shCmd 2>$null\n"
-            "  if ($LASTEXITCODE -eq 0 -and ($out -join \"`n\") -match 'HIT=') {\n"
-            "    $hit = ''; $ab = -1; $fb = -1\n"
-            "    foreach ($l in $out) {\n"
-            "      if ($l -like 'HIT=*') { $hit = $l.Substring(4).Trim() }\n"
-            "      elseif ($l -like 'APP_BYTES=*') { [void][int]::TryParse($l.Substring(10).Trim(), [ref]$ab) }\n"
-            "      elseif ($l -like 'FC_BYTES=*') { [void][int]::TryParse($l.Substring(9).Trim(), [ref]$fb) }\n"
-            "    }\n"
-            "    if ($hit) {\n"
-            "      Write-Output (@{ hit = $hit; app_bytes = $ab; fc_bytes = $fb } | ConvertTo-Json -Compress)\n"
-            "      exit 0\n"
-            "    }\n"
-            "  }\n"
-            "}\n"
+            f"$cname={_ps_quote(cname)};$dirs=@({dirs_ps})\n"
+            "function Parse-Hit($o){$h='';$a=-1;$f=-1;foreach($l in $o){"
+            "if($l -like 'HIT=*'){$h=$l.Substring(4).Trim()}"
+            "elseif($l -like 'APP_BYTES=*'){[void][int]::TryParse($l.Substring(10).Trim(),[ref]$a)}"
+            "elseif($l -like 'FC_BYTES=*'){[void][int]::TryParse($l.Substring(9).Trim(),[ref]$f)}};"
+            "if($h){Write-Output(@{hit=$h;app_bytes=$a;fc_bytes=$f}|ConvertTo-Json -Compress);exit 0}}\n"
+            "$tpl='d=\"__DIR__\";if [ -d \"$d\" ] && ([ -f \"$d/app.json\" ] || [ -f \"$d/formConditions.js\" ]);then "
+            "echo \"HIT=$d\";[ -f \"$d/app.json\" ] && echo \"APP_BYTES=$(wc -c < \"$d/app.json\"|tr -d \" \")\" || echo APP_BYTES=-1;"
+            "[ -f \"$d/formConditions.js\" ] && echo \"FC_BYTES=$(wc -c < \"$d/formConditions.js\"|tr -d \" \")\" || echo FC_BYTES=-1;fi'\n"
+            "foreach($d in $dirs){$o=& $dockerExe exec $cname sh -c ($tpl.Replace('__DIR__',$d)) 2>$null;if($LASTEXITCODE -eq 0 -and ($o -join \"`n\") -match 'HIT='){Parse-Hit $o}}\n"
+            "$fc='p=$(find /usr/local/apache2/htdocs /var/www /etc/bahmni /bahmni_config /openmrs /opt -maxdepth 6 -path \"*/openmrs/apps/clinical/app.json\" 2>/dev/null|head -n 1);"
+            "if [ -n \"$p\" ];then d=$(dirname \"$p\");echo \"HIT=$d\";echo \"APP_BYTES=$(wc -c < \"$d/app.json\"|tr -d \" \")\";"
+            "[ -f \"$d/formConditions.js\" ] && echo \"FC_BYTES=$(wc -c < \"$d/formConditions.js\"|tr -d \" \")\" || echo FC_BYTES=-1;fi'\n"
+            "$o2=& $dockerExe exec $cname sh -c $fc 2>$null;if($LASTEXITCODE -eq 0 -and ($o2 -join \"`n\") -match 'HIT='){Parse-Hit $o2}\n"
             "Write-Output '{}'\n"
         )
         rc_c, out_c, _ = _exec_powershell(cli, chk_ps)
@@ -1699,7 +1973,7 @@ def _discover_windows_docker_target(
 
     # 1. Explicit Windows host path override
     if explicit_host_dir:
-        hinfo = _probe_win_host_dir(explicit_host_dir)
+        hinfo = _probe_win_host_dir(explicit_host_dir, allow_empty=True)
         if hinfo:
             return {
                 "found": True,
@@ -1797,6 +2071,7 @@ def _discover_windows_docker_target(
 
             # 2a. Prefer writable Windows host bind mounts
             named_volume_dests: List[Tuple[str, str, bool]] = []
+            wsl_bind_dests: List[Tuple[str, str, bool]] = []
             for m in mounts:
                 mtype = str(m.get("type") or "").lower()
                 msrc = str(m.get("source") or "").strip()
@@ -1806,50 +2081,43 @@ def _discover_windows_docker_target(
                 if not mdst:
                     continue
                 if mtype == "bind" and msrc:
-                    if not (
-                        "bahmni" in mdst.lower()
-                        or "clinical" in mdst.lower()
-                        or "config" in mdst.lower()
-                        or "openmrs" in mdst.lower()
-                        or "htdocs" in mdst.lower()
-                        or "www" in mdst.lower()
-                        or "bahmni" in msrc.lower()
-                        or "config" in msrc.lower()
-                    ):
-                        continue
                     win_src = _normalize_windows_host_path(msrc)
-                    hinfo = _probe_win_host_dir(win_src)
-                    if hinfo and (hinfo["app_bytes"] >= 0 or hinfo["fc_bytes"] >= 0):
-                        if not mrw:
-                            notes.append(
-                                f"Container '{cname}' mounts '{hinfo['dir']}' as read-only (:ro) inside container, "
-                                "editing Windows host path directly so changes persist."
-                            )
-                        return {
-                            "found": True,
-                            "kind": "windows_bind_mount",
-                            "host_dir": hinfo["dir"],
-                            "container": cname,
-                            "container_dir": mdst,
-                            "persistent": True,
-                            "can_write": hinfo["writable"],
-                            "app_bytes": hinfo["app_bytes"],
-                            "fc_bytes": hinfo["fc_bytes"],
-                            "hostname": hostname,
-                            "docker_ok": True,
-                            "containers": [c[0] for c in containers],
-                            "display_target": f"{hinfo['dir']} (Windows bind mount of {cname})",
-                            "notes": notes,
-                        }
+                    if _is_windows_filesystem_path(win_src):
+                        hinfo = _probe_win_host_dir(win_src)
+                        if hinfo and (hinfo["app_bytes"] >= 0 or hinfo["fc_bytes"] >= 0):
+                            if not mrw:
+                                notes.append(
+                                    f"Container '{cname}' mounts '{hinfo['dir']}' as read-only (:ro) inside container, "
+                                    "editing Windows host path directly so changes persist."
+                                )
+                            return {
+                                "found": True,
+                                "kind": "windows_bind_mount",
+                                "host_dir": hinfo["dir"],
+                                "container": cname,
+                                "container_dir": mdst,
+                                "persistent": True,
+                                "can_write": hinfo["writable"],
+                                "app_bytes": hinfo["app_bytes"],
+                                "fc_bytes": hinfo["fc_bytes"],
+                                "hostname": hostname,
+                                "docker_ok": True,
+                                "containers": [c[0] for c in containers],
+                                "display_target": f"{hinfo['dir']} (Windows bind mount of {cname})",
+                                "notes": notes,
+                            }
+                    # Bind mount resides inside WSL2 Linux filesystem (e.g. /home/ubuntu/bahmni-config)
+                    # or wasn't directly readable via Windows path -> track destination for Step 2b.
+                    wsl_bind_dests.append((mdst, msrc, mrw))
                 elif mtype == "volume":
                     named_volume_dests.append((mdst, mname, mrw))
 
-            # 2b. Check inside container (persistent if inside a named Docker volume, else ephemeral fallback)
+            # 2b. Check inside container (persistent if inside a named Docker volume or WSL2 bind mount, else ephemeral fallback)
             cand_dirs = [spec_cdir] if spec_cdir else list(DOCKER_IN_CONTAINER_CLINICAL_DIRS)
-            for mdst, _mname, _mrw in named_volume_dests:
+            for mdst, _mname, _mrw in (named_volume_dests + wsl_bind_dests):
                 if mdst.lower().endswith("/openmrs/apps/clinical"):
                     cand_dirs.insert(0, mdst)
-                elif any(k in mdst.lower() for k in ("bahmni_config", "bahmni-config", "config", "htdocs")):
+                elif any(k in mdst.lower() for k in ("bahmni_config", "bahmni-config", "config", "htdocs", "www")):
                     cand_dirs.insert(0, mdst + "/openmrs/apps/clinical")
                     cand_dirs.insert(1, mdst + "/bahmni_config/openmrs/apps/clinical")
             # Deduplicate preserving priority
@@ -1881,6 +2149,34 @@ def _discover_windows_docker_target(
                         "containers": [c[0] for c in containers],
                         "display_target": f"docker:{cname}:{hit_dir} (Docker volume '{vol_name}')",
                         "notes": notes,
+                    }
+                matched_wsl_bind = None
+                for mdst, msrc, mrw in wsl_bind_dests:
+                    if hit_dir == mdst or hit_dir.startswith(mdst.rstrip("/") + "/"):
+                        matched_wsl_bind = (mdst, msrc, mrw)
+                        break
+                if matched_wsl_bind is not None:
+                    wsl_notes = list(notes)
+                    if not matched_wsl_bind[2]:
+                        wsl_notes.append(
+                            f"Container '{cname}' mounts WSL2 path '{matched_wsl_bind[1]}' as read-only (:ro). "
+                            "Make the mount read-write (:rw) or connect via Ubuntu Docker SSH to edit the WSL2 path directly."
+                        )
+                    return {
+                        "found": True,
+                        "kind": "windows_docker_volume",
+                        "host_dir": None,
+                        "container": cname,
+                        "container_dir": hit_dir,
+                        "persistent": True,
+                        "can_write": bool(matched_wsl_bind[2]),
+                        "app_bytes": ab,
+                        "fc_bytes": fb,
+                        "hostname": hostname,
+                        "docker_ok": True,
+                        "containers": [c[0] for c in containers],
+                        "display_target": f"docker:{cname}:{hit_dir} (WSL2 bind mount '{matched_wsl_bind[1]}')",
+                        "notes": wsl_notes,
                     }
                 if in_container_fallback is None:
                     in_container_fallback = {
@@ -1914,7 +2210,7 @@ def _discover_windows_docker_target(
         "C:\\bahmni_config\\openmrs\\apps\\clinical",
     ):
         hinfo = _probe_win_host_dir(fallback_win)
-        if hinfo:
+        if hinfo and (hinfo["app_bytes"] >= 0 or hinfo["fc_bytes"] >= 0):
             return {
                 "found": True,
                 "kind": "windows_host",
@@ -1935,7 +2231,8 @@ def _discover_windows_docker_target(
     if not docker_ok:
         notes.append(
             "Docker Desktop CLI ('docker.exe') was not reachable or Docker Desktop is not running for this Windows user. "
-            "Ensure Docker Desktop is running, or enter the explicit Windows host path (e.g. C:\\bahmni-config\\openmrs\\apps\\clinical)."
+            "Ensure Docker Desktop is running, switch to 'Ubuntu (Docker)' if running native Docker Engine inside WSL2 Ubuntu, "
+            "or enter the explicit Windows host path (e.g. C:\\bahmni-config\\openmrs\\apps\\clinical)."
         )
     elif not containers:
         notes.append(f"Docker Desktop is reachable on {hostname}, but no running containers were found.")
@@ -2196,6 +2493,7 @@ def _fetch_configs_via_ssh_windows_docker(
     eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
     warnings: List[str] = []
 
+    linux_fallback = False
     with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=timeout, local_mode=local_mode) as cli:
         tgt = _discover_windows_docker_target(
             cli,
@@ -2203,42 +2501,47 @@ def _fetch_configs_via_ssh_windows_docker(
             docker_container=docker_container,
         )
         if tgt.get("linux_fallback"):
-            if local_mode:
-                raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
-            return _fetch_configs_via_ssh_docker(
-                host=host,
-                username=username,
-                password=password,
-                port=port,
-                remote_clinical_dir=remote_clinical_dir,
-                docker_container=docker_container,
-                timeout=timeout,
-            )
-        if not tgt["found"]:
-            warnings.extend(tgt.get("notes") or [f"Bahmni clinical configs not found on Windows Docker host {clean_host}."])
-            return None, None, warnings
+            linux_fallback = True
+        else:
+            if not tgt["found"]:
+                warnings.extend(tgt.get("notes") or [f"Bahmni clinical configs not found on Windows Docker host {clean_host}."])
+                return None, None, warnings
 
-        warnings.extend(tgt.get("notes") or [])
+            warnings.extend(tgt.get("notes") or [])
 
-        if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
-            hdir = tgt["host_dir"].rstrip("\\")
-            app_text = _win_read_b64_file(cli, f"{hdir}\\app.json")
-            fc_text = _win_read_b64_file(cli, f"{hdir}\\formConditions.js")
+            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                hdir = tgt["host_dir"].rstrip("\\")
+                app_text = _win_read_b64_file(cli, f"{hdir}\\app.json")
+                fc_text = _win_read_b64_file(cli, f"{hdir}\\formConditions.js")
+                if app_text is None:
+                    warnings.append(f"app.json not found at {hdir}\\app.json on {clean_host}")
+                if fc_text is None:
+                    warnings.append(f"formConditions.js not found at {hdir}\\formConditions.js on {clean_host}")
+                return app_text, fc_text, warnings
+
+            cname = tgt["container"]
+            cdir = (tgt["container_dir"] or "").rstrip("/")
+            app_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/app.json")
+            fc_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/formConditions.js")
             if app_text is None:
-                warnings.append(f"app.json not found at {hdir}\\app.json on {clean_host}")
+                warnings.append(f"app.json not found in Windows Docker container {cname}:{cdir}/app.json")
             if fc_text is None:
-                warnings.append(f"formConditions.js not found at {hdir}\\formConditions.js on {clean_host}")
+                warnings.append(f"formConditions.js not found in Windows Docker container {cname}:{cdir}/formConditions.js")
             return app_text, fc_text, warnings
 
-        cname = tgt["container"]
-        cdir = (tgt["container_dir"] or "").rstrip("/")
-        app_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/app.json")
-        fc_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/formConditions.js")
-        if app_text is None:
-            warnings.append(f"app.json not found in Windows Docker container {cname}:{cdir}/app.json")
-        if fc_text is None:
-            warnings.append(f"formConditions.js not found in Windows Docker container {cname}:{cdir}/formConditions.js")
-        return app_text, fc_text, warnings
+    if linux_fallback:
+        if local_mode:
+            raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
+        return _fetch_configs_via_ssh_docker(
+            host=host,
+            username=username,
+            password=password,
+            port=port,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+            timeout=timeout,
+        )
+    return None, None, warnings
 
 
 def _build_windows_http_verify_ps(verify_base_url: Optional[str]) -> str:
@@ -2261,17 +2564,25 @@ def _build_windows_http_verify_ps(verify_base_url: Optional[str]) -> str:
 
     cands_ps = ", ".join(_ps_quote(c) for c in candidates[:6])
     return (
+        "$ErrorActionPreference = 'Continue'\n"
         f"$verifyBases = @({cands_ps})\n"
-        "$httpApp = ''; $httpFc = ''\n"
+        "$httpApp = ''; $httpFc = ''; $hitVb = ''\n"
+        "$hasCurl = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)\n"
         "foreach ($vb in $verifyBases) {\n"
         "  $codeA = ''\n"
-        "  if (Get-Command curl.exe -ErrorAction SilentlyContinue) {\n"
-        "    $codeA = (& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/app.json\" 2>$null)\n"
-        "    if ($codeA -eq '200') {\n"
-        "      $httpApp = $codeA\n"
-        "      $httpFc = (& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/formConditions.js\" 2>$null)\n"
-        "      break\n"
+        "  if ($hasCurl) {\n"
+        "    $codeA = [string](& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/app.json\" 2>$null)\n"
+        "  } else {\n"
+        "    try { [Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; $rA = Invoke-WebRequest -Uri \"$vb/bahmni_config/openmrs/apps/clinical/app.json\" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop; $codeA = [string]$rA.StatusCode } catch { $codeA = '' }\n"
+        "  }\n"
+        "  if ($codeA -eq '200') {\n"
+        "    $httpApp = $codeA; $hitVb = $vb\n"
+        "    if ($hasCurl) {\n"
+        "      $httpFc = [string](& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/formConditions.js\" 2>$null)\n"
+        "    } else {\n"
+        "      try { $rF = Invoke-WebRequest -Uri \"$vb/bahmni_config/openmrs/apps/clinical/formConditions.js\" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop; $httpFc = [string]$rF.StatusCode } catch { $httpFc = '' }\n"
         "    }\n"
+        "    break\n"
         "  }\n"
         "}\n"
         "Write-Output \"HTTP_APP=$httpApp\"\n"
@@ -2292,7 +2603,7 @@ def _deploy_configs_via_ssh_windows_docker(
     timeout: int = 30,
 ) -> Dict[str, Any]:
     """Back up existing configs on Windows host, deploy merged files into Windows bind mount
-    or Docker Desktop volume/container, and verify JSON + HTTP serving."""
+    or Docker Desktop volume/container, verify JSON + HTTP serving, and auto-rollback on error."""
     clean_host = parse_ssh_host(host)
     if not clean_host:
         raise ValueError("SSH host/IP is required.")
@@ -2302,11 +2613,20 @@ def _deploy_configs_via_ssh_windows_docker(
     if not local_mode and not password:
         raise ValueError("SSH password is required.")
 
+    _validate_local_deploy_files({
+        "app.json": merged_app_path,
+        "formConditions.js": merged_fc_path,
+    })
+
     eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     token = uuid.uuid4().hex[:8]
     deployed_files: List[str] = []
     persistence_warning = ""
+    linux_fallback = False
+    out2 = ""
+    effective_dir = ""
+    tgt: Dict[str, Any] = {}
 
     with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=timeout, local_mode=local_mode) as cli:
         tgt = _discover_windows_docker_target(
@@ -2315,143 +2635,165 @@ def _deploy_configs_via_ssh_windows_docker(
             docker_container=docker_container,
         )
         if tgt.get("linux_fallback"):
-            if local_mode:
-                raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
-            res = _deploy_configs_via_ssh_docker(
-                host=host,
-                username=username,
-                password=password,
-                merged_app_path=merged_app_path,
-                merged_fc_path=merged_fc_path,
-                port=port,
-                remote_clinical_dir=remote_clinical_dir,
-                docker_container=docker_container,
-                verify_base_url=verify_base_url,
-                timeout=timeout,
-            )
-            res["deployment_type"] = "windows_docker"
-            return res
-
-        if not tgt["found"]:
-            detail = " ".join(tgt.get("notes") or []) or "Bahmni clinical config directory not found on Windows Docker host."
-            raise RuntimeError(detail)
-
-        # Stage uploaded files in user's SSH home directory (works reliably with Windows OpenSSH SFTP)
-        stage_app_name = f"imnid_deploy_{token}_app.json"
-        stage_fc_name = f"imnid_deploy_{token}_formConditions.js"
-
-        if merged_app_path and os.path.isfile(merged_app_path):
-            cli.upload_file(merged_app_path, stage_app_name)
-            deployed_files.append("app.json")
-        if merged_fc_path and os.path.isfile(merged_fc_path):
-            cli.upload_file(merged_fc_path, stage_fc_name)
-            deployed_files.append("formConditions.js")
-
-        if not deployed_files:
-            raise ValueError("No readable merged config files found to deploy.")
-
-        verify_http_ps = _build_windows_http_verify_ps(verify_base_url)
-
-        if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
-            hdir = tgt["host_dir"].rstrip("\\")
-            deploy_ps = (
-                "$ErrorActionPreference = 'Stop'\n"
-                f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
-                "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
-                f"$hdir = {_ps_quote(hdir)}\n"
-                "foreach ($f in @('app.json', 'formConditions.js')) {\n"
-                "  $src = Join-Path $hdir $f\n"
-                "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force }\n"
-                "}\n"
-                f"$stApp = Join-Path $env:USERPROFILE {_ps_quote(stage_app_name)}\n"
-                f"$stFc = Join-Path $env:USERPROFILE {_ps_quote(stage_fc_name)}\n"
-                + (
-                    "if (Test-Path -LiteralPath $stApp -PathType Leaf) {\n"
-                    "  [IO.File]::WriteAllBytes((Join-Path $hdir 'app.json'), [IO.File]::ReadAllBytes($stApp))\n"
-                    "}\n"
-                    if "app.json" in deployed_files
-                    else ""
-                )
-                + (
-                    "if (Test-Path -LiteralPath $stFc -PathType Leaf) {\n"
-                    "  [IO.File]::WriteAllBytes((Join-Path $hdir 'formConditions.js'), [IO.File]::ReadAllBytes($stFc))\n"
-                    "}\n"
-                    if "formConditions.js" in deployed_files
-                    else ""
-                )
-                + "Remove-Item -LiteralPath $stApp, $stFc -Force -ErrorAction SilentlyContinue\n"
-                "Write-Output \"BACKUP_DIR=$bdir\"\n"
-                "$jsonValid = '0'\n"
-                "$appDst = Join-Path $hdir 'app.json'\n"
-                "if (Test-Path -LiteralPath $appDst -PathType Leaf) {\n"
-                "  try { $null = [IO.File]::ReadAllText($appDst, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json; $jsonValid = '1' } catch { $jsonValid = '0' }\n"
-                "}\n"
-                "Write-Output \"JSON_VALID=$jsonValid\"\n"
-                + verify_http_ps
-            )
-            rc, out2, err2 = _exec_powershell(cli, deploy_ps)
-            if rc != 0:
-                raise RuntimeError(
-                    f"Windows Docker host deployment to '{hdir}' failed (exit {rc}): {(err2 or out2).strip()}"
-                )
-            effective_dir = hdir
+            linux_fallback = True
         else:
-            cname = tgt["container"]
-            cdir = (tgt["container_dir"] or "").rstrip("/")
-            deploy_ps = (
-                "$ErrorActionPreference = 'Stop'\n"
-                + _windows_find_docker_ps_snippet() + "\n"
-                "if (-not $dockerExe) { throw 'docker.exe not found on Windows host' }\n"
-                f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
-                "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
-                f"$cname = {_ps_quote(cname)}\n"
-                f"$cdir = {_ps_quote(cdir)}\n"
-                "& $dockerExe cp \"${cname}:${cdir}/app.json\" (Join-Path $bdir 'app.json') 2>$null | Out-Null\n"
-                "& $dockerExe cp \"${cname}:${cdir}/formConditions.js\" (Join-Path $bdir 'formConditions.js') 2>$null | Out-Null\n"
-                f"$stApp = Join-Path $env:USERPROFILE {_ps_quote(stage_app_name)}\n"
-                f"$stFc = Join-Path $env:USERPROFILE {_ps_quote(stage_fc_name)}\n"
-                + (
-                    "if (Test-Path -LiteralPath $stApp -PathType Leaf) {\n"
-                    "  & $dockerExe cp $stApp \"${cname}:${cdir}/app.json\"\n"
-                    "  if ($LASTEXITCODE -ne 0) { throw \"docker cp app.json failed ($LASTEXITCODE)\" }\n"
-                    "  & $dockerExe exec $cname chmod 0644 \"${cdir}/app.json\" 2>$null | Out-Null\n"
+            if not tgt["found"]:
+                detail = " ".join(tgt.get("notes") or []) or "Bahmni clinical config directory not found on Windows Docker host."
+                raise RuntimeError(detail)
+
+            stage_app_name = f"imnid_deploy_{token}_app.json"
+            stage_fc_name = f"imnid_deploy_{token}_formConditions.js"
+
+            if merged_app_path and os.path.isfile(merged_app_path):
+                cli.upload_file(merged_app_path, stage_app_name)
+                deployed_files.append("app.json")
+            if merged_fc_path and os.path.isfile(merged_fc_path):
+                cli.upload_file(merged_fc_path, stage_fc_name)
+                deployed_files.append("formConditions.js")
+
+            if not deployed_files:
+                raise ValueError("No readable merged config files found to deploy.")
+
+            verify_http_ps = _build_windows_http_verify_ps(verify_base_url)
+
+            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                hdir = tgt["host_dir"].rstrip("\\")
+                write_steps = []
+                if "app.json" in deployed_files:
+                    write_steps.append(
+                        f"  $stApp = Resolve-ImnidStage {_ps_quote(stage_app_name)}\n"
+                        "  $stList += $stApp\n"
+                        "  [IO.File]::WriteAllBytes((Join-Path $hdir 'app.json'), [IO.File]::ReadAllBytes($stApp))\n"
+                        "  $written += 'app.json'\n"
+                    )
+                if "formConditions.js" in deployed_files:
+                    write_steps.append(
+                        f"  $stFc = Resolve-ImnidStage {_ps_quote(stage_fc_name)}\n"
+                        "  $stList += $stFc\n"
+                        "  [IO.File]::WriteAllBytes((Join-Path $hdir 'formConditions.js'), [IO.File]::ReadAllBytes($stFc))\n"
+                        "  $written += 'formConditions.js'\n"
+                    )
+                deploy_ps = (
+                    "$ErrorActionPreference = 'Stop'\n"
+                    + _ps_json_validator_fn() + "\n"
+                    + _ps_resolve_stage_fn() + "\n"
+                    f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
+                    "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                    f"$hdir = {_ps_quote(hdir)}\n"
+                    "$backed = @{}; $written = @(); $stList = @()\n"
+                    "foreach ($f in @('app.json', 'formConditions.js')) {\n"
+                    "  $src = Join-Path $hdir $f\n"
+                    "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force; $backed[$f] = $true }\n"
                     "}\n"
+                    "$jsonValid = '1'\n"
+                    "try {\n"
+                    + "".join(write_steps)
+                    + (
+                        "  if (-not (Test-ImnidJson (Join-Path $hdir 'app.json'))) { $jsonValid = '0'; throw 'Deployed app.json failed JSON validation.' }\n"
+                        if "app.json" in deployed_files
+                        else ""
+                    )
+                    + "} catch {\n"
+                    "  foreach ($wf in $written) {\n"
+                    "    $dst = Join-Path $hdir $wf; $bk = Join-Path $bdir $wf\n"
+                    "    try {\n"
+                    "      if ($backed.ContainsKey($wf) -and (Test-Path -LiteralPath $bk -PathType Leaf)) { [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($bk)) }\n"
+                    "      elseif (-not $backed.ContainsKey($wf)) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }\n"
+                    "    } catch {}\n"
+                    "  }\n"
+                    "  Write-Output 'ROLLED_BACK=1'\n"
+                    "  Write-Output \"BACKUP_DIR=$bdir\"\n"
+                    "  throw\n"
+                    "} finally {\n"
+                    "  foreach ($sf in $stList) { Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue }\n"
+                    "}\n"
+                    "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                    "Write-Output \"JSON_VALID=$jsonValid\"\n"
+                )
+                rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+                if rc != 0:
+                    rb_note = " Automatic rollback restored original files." if "ROLLED_BACK=1" in out2 else ""
+                    raise RuntimeError(
+                        f"Windows Docker host deployment to '{hdir}' failed (exit {rc}): {(err2 or out2).strip()}.{rb_note}"
+                    )
+                if "HTTP_APP=" not in out2:
+                    _, http_out, _ = _exec_powershell(cli, verify_http_ps)
+                    if http_out:
+                        out2 = out2.rstrip() + "\n" + http_out
+                effective_dir = hdir
+            else:
+                cname = tgt["container"]
+                cdir = (tgt["container_dir"] or "").rstrip("/")
+                staged_pairs = []
+                if "app.json" in deployed_files:
+                    staged_pairs.append(f"@('app.json',{_ps_quote(stage_app_name)})")
+                if "formConditions.js" in deployed_files:
+                    staged_pairs.append(f"@('formConditions.js',{_ps_quote(stage_fc_name)})")
+                verify_json_step = (
+                    f"$vt=Join-Path $env:TEMP 'imnid_v_{token}.json';"
+                    "$null=DCp \"${cname}:${cdir}/app.json\" $vt;"
+                    "if($LASTEXITCODE -or !(Test-ImnidJson $vt)){$jv='0';throw 'app.json invalid'}\n"
                     if "app.json" in deployed_files
                     else ""
                 )
-                + (
-                    "if (Test-Path -LiteralPath $stFc -PathType Leaf) {\n"
-                    "  & $dockerExe cp $stFc \"${cname}:${cdir}/formConditions.js\"\n"
-                    "  if ($LASTEXITCODE -ne 0) { throw \"docker cp formConditions.js failed ($LASTEXITCODE)\" }\n"
-                    "  & $dockerExe exec $cname chmod 0644 \"${cdir}/formConditions.js\" 2>$null | Out-Null\n"
-                    "}\n"
-                    if "formConditions.js" in deployed_files
-                    else ""
+                deploy_ps = (
+                    "$ErrorActionPreference='Stop'\n"
+                    + _windows_find_docker_ps_snippet() + "\n"
+                    + _ps_json_validator_fn() + "\n"
+                    + _ps_resolve_stage_fn() + "\n"
+                    "function DCp($a,$b){$ErrorActionPreference='Continue';& $dockerExe cp $a $b 2>&1}\n"
+                    "function DEx{$ErrorActionPreference='Continue';& $dockerExe exec @args 2>$null}\n"
+                    "if(!$dockerExe){throw 'docker.exe not found'}\n"
+                    f"$bdir=Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}';$null=mkdir -Force $bdir\n"
+                    f"$cname={_ps_quote(cname)};$cdir={_ps_quote(cdir)};$bk=@{{}};$wr=@();$st=@();$vt=$null;$jv='1'\n"
+                    "foreach($f in @('app.json','formConditions.js')){$d=Join-Path $bdir $f;$null=DCp \"${cname}:${cdir}/$f\" $d;if(!$LASTEXITCODE -and(Test-Path -Lit $d -PathType Leaf)){$bk[$f]=1}}\n"
+                    "try{\n"
+                    f"foreach($pr in @({','.join(staged_pairs)})){{"
+                    "$fn=$pr[0];$sp=Resolve-ImnidStage $pr[1];$st+=$sp;$co=DCp $sp \"${cname}:${cdir}/$fn\";"
+                    "if($LASTEXITCODE){throw \"docker cp $fn failed: $co\"};$wr+=$fn;"
+                    "$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$fn\";if($LASTEXITCODE){$null=DEx $cname chmod 0644 \"${cdir}/$fn\"}}\n"
+                    + verify_json_step
+                    + "}catch{"
+                    "foreach($w in $wr){$bf=Join-Path $bdir $w;if($bk[$w]){$null=DCp $bf \"${cname}:${cdir}/$w\";$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$w\"}else{$null=DEx -u 0 $cname rm -f \"${cdir}/$w\"}};"
+                    "echo ROLLED_BACK=1;echo \"BACKUP_DIR=$bdir\";throw}"
+                    "finally{foreach($s in $st){ri -Lit $s -Force -EA SilentlyContinue};if($vt){ri -Lit $vt -Force -EA SilentlyContinue}}\n"
+                    "echo \"BACKUP_DIR=$bdir\";echo \"JSON_VALID=$jv\"\n"
                 )
-                + "Remove-Item -LiteralPath $stApp, $stFc -Force -ErrorAction SilentlyContinue\n"
-                "Write-Output \"BACKUP_DIR=$bdir\"\n"
-                "$jsonValid = '0'\n"
-                f"$vtmp = Join-Path $env:TEMP 'imnid_verify_{token}_app.json'\n"
-                "& $dockerExe cp \"${cname}:${cdir}/app.json\" $vtmp 2>$null | Out-Null\n"
-                "if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $vtmp -PathType Leaf)) {\n"
-                "  try { $null = [IO.File]::ReadAllText($vtmp, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json; $jsonValid = '1' } catch { $jsonValid = '0' }\n"
-                "  Remove-Item -LiteralPath $vtmp -Force -ErrorAction SilentlyContinue\n"
-                "}\n"
-                "Write-Output \"JSON_VALID=$jsonValid\"\n"
-                + verify_http_ps
-            )
-            rc, out2, err2 = _exec_powershell(cli, deploy_ps)
-            if rc != 0:
-                raise RuntimeError(
-                    f"Windows Docker container deployment ('docker cp') failed (exit {rc}): {(err2 or out2).strip()}"
-                )
-            effective_dir = f"docker:{cname}:{cdir}"
-            if not tgt["persistent"]:
-                persistence_warning = (
-                    f"Deployed directly into Windows Docker container '{cname}' ({cdir}) because no Windows bind-mount "
-                    "or named Docker volume was detected. Changes take effect immediately, but recreating this container "
-                    "without a volume would reset them."
-                )
+                rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+                if rc != 0:
+                    rb_note = " Automatic rollback restored original files." if "ROLLED_BACK=1" in out2 else ""
+                    raise RuntimeError(
+                        f"Windows Docker container deployment ('docker cp') failed (exit {rc}): {(err2 or out2).strip()}.{rb_note}"
+                    )
+                if "HTTP_APP=" not in out2:
+                    _, http_out, _ = _exec_powershell(cli, verify_http_ps)
+                    if http_out:
+                        out2 = out2.rstrip() + "\n" + http_out
+                effective_dir = f"docker:{cname}:{cdir}"
+                if not tgt["persistent"]:
+                    persistence_warning = (
+                        f"Deployed directly into Windows Docker container '{cname}' ({cdir}) because no Windows bind-mount "
+                        "or named Docker volume was detected. Changes take effect immediately, but recreating this container "
+                        "without a volume would reset them."
+                    )
+
+    if linux_fallback:
+        if local_mode:
+            raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
+        res = _deploy_configs_via_ssh_docker(
+            host=host,
+            username=username,
+            password=password,
+            merged_app_path=merged_app_path,
+            merged_fc_path=merged_fc_path,
+            port=port,
+            remote_clinical_dir=remote_clinical_dir,
+            docker_container=docker_container,
+            verify_base_url=verify_base_url,
+            timeout=timeout,
+        )
+        res["deployment_type"] = "windows_docker"
+        return res
 
     kv: Dict[str, str] = {}
     for ln in out2.splitlines():
@@ -2579,6 +2921,7 @@ def test_ssh_connection(
 
     return {
         "ok": True,
+        "deployment_type": "centos",
         "host": clean_host,
         "port": int(port or 22),
         "username": username.strip(),
@@ -2640,10 +2983,10 @@ def fetch_configs_via_ssh(
     warnings: List[str] = []
 
     with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
-        app_text = cli.read_file(f"{rdir}/app.json")
+        app_text = _read_host_file_with_sudo_fallback(cli, f"{rdir}/app.json", use_sudo=True)
         if app_text is None:
             warnings.append(f"app.json not found at {rdir}/app.json on {clean_host}")
-        fc_text = cli.read_file(f"{rdir}/formConditions.js")
+        fc_text = _read_host_file_with_sudo_fallback(cli, f"{rdir}/formConditions.js", use_sudo=True)
         if fc_text is None:
             warnings.append(f"formConditions.js not found at {rdir}/formConditions.js on {clean_host}")
     return app_text, fc_text, warnings
@@ -2697,6 +3040,11 @@ def deploy_configs_via_ssh(
     if not merged_app_path and not merged_fc_path:
         raise ValueError("No merged config files to deploy.")
 
+    _validate_local_deploy_files({
+        "app.json": merged_app_path,
+        "formConditions.js": merged_fc_path,
+    })
+
     rdir = _clean_remote_dir(remote_clinical_dir)
     qdir = shlex.quote(rdir)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -2736,15 +3084,24 @@ def deploy_configs_via_ssh(
         used_sudo = (uid_num != "0" and can_write != "1")
 
         # 2. Upload merged files to /tmp and write in-place (preserves SELinux httpd_sys_content_t!)
+        # If sudo is needed, include a backup-if-missing step at the start of the single sudo script
+        # so even non-world-readable (0600) hospital files are backed up before any modification.
         tmp_app = f"/tmp/imnid_deploy_{token}_app.json"
         tmp_fc = f"/tmp/imnid_deploy_{token}_formConditions.js"
         install_cmds: List[str] = []
+        if used_sudo:
+            qbdir = shlex.quote(remote_backup_dir)
+            install_cmds.append(
+                f"([ -f {qdir}/app.json ] && [ ! -f {qbdir}/app.json ] && cp -p {qdir}/app.json {qbdir}/app.json 2>/dev/null || true); "
+                f"([ -f {qdir}/formConditions.js ] && [ ! -f {qbdir}/formConditions.js ] && cp -p {qdir}/formConditions.js {qbdir}/formConditions.js 2>/dev/null || true)"
+            )
 
         if merged_app_path and os.path.isfile(merged_app_path):
             cli.upload_file(merged_app_path, tmp_app)
             install_cmds.append(
                 f"if [ -f {qdir}/app.json ]; then cat {shlex.quote(tmp_app)} > {qdir}/app.json; "
                 f"else cp {shlex.quote(tmp_app)} {qdir}/app.json && chmod 0644 {qdir}/app.json && "
+                f"(chown --reference={qdir} {qdir}/app.json 2>/dev/null || true) && "
                 f"(command -v restorecon >/dev/null 2>&1 && restorecon {qdir}/app.json || true); fi"
             )
             deployed_files.append("app.json")
@@ -2754,6 +3111,7 @@ def deploy_configs_via_ssh(
             install_cmds.append(
                 f"if [ -f {qdir}/formConditions.js ]; then cat {shlex.quote(tmp_fc)} > {qdir}/formConditions.js; "
                 f"else cp {shlex.quote(tmp_fc)} {qdir}/formConditions.js && chmod 0644 {qdir}/formConditions.js && "
+                f"(chown --reference={qdir}/app.json {qdir}/formConditions.js 2>/dev/null || chown --reference={qdir} {qdir}/formConditions.js 2>/dev/null || true) && "
                 f"(command -v restorecon >/dev/null 2>&1 && restorecon {qdir}/formConditions.js || true); fi"
             )
             deployed_files.append("formConditions.js")
@@ -2763,7 +3121,7 @@ def deploy_configs_via_ssh(
 
         rc_inst, out_inst, err_inst = cli.exec_privileged(install_script, use_sudo=used_sudo)
         if rc_inst != 0:
-            # Best-effort cleanup of temp files if install failed
+            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
             try:
                 cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
             except Exception:
@@ -2773,22 +3131,35 @@ def deploy_configs_via_ssh(
                 if used_sudo
                 else ""
             )
+            rb_note = " Automatic rollback restored original files." if rolled else ""
             raise RuntimeError(
-                f"Remote deployment command failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}"
+                f"Remote deployment command failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}{rb_note}"
             )
 
-        # 3. Verify JSON syntax & Apache HTTPS serving on the remote server
+        # 3. Verify JSON syntax & Apache HTTPS serving on the remote server (honors verify_base_url)
+        verify_curl = _build_docker_verify_curl_cmd(verify_base_url)
         verify_cmds = [
             f"ls -laZ {qdir}/app.json {qdir}/formConditions.js 2>/dev/null || ls -la {qdir}/app.json {qdir}/formConditions.js 2>/dev/null || true",
-            f"(python3 -m json.tool {qdir}/app.json >/dev/null 2>&1 || python -m json.tool {qdir}/app.json >/dev/null 2>&1) && echo JSON_VALID=1 || echo JSON_VALID=0",
-            "if command -v curl >/dev/null 2>&1; then "
-            "echo HTTP_APP=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/app.json || echo 000); "
-            "echo HTTP_FC=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/formConditions.js || echo 000); "
-            "fi",
+            f"{_posix_json_check_cmd(f'{qdir}/app.json')} && echo JSON_VALID=1 || echo JSON_VALID=0",
+            verify_curl,
         ]
         rc2, out2, err2 = cli.exec("; ".join(verify_cmds))
+        if used_sudo and "app.json" in deployed_files and "JSON_VALID=1" not in out2:
+            # Retry read-check via sudo if existing app.json kept 0600 permissions on in-place overwrite
+            rc2_s, out2_s, err2_s = cli.exec_privileged("; ".join(verify_cmds), use_sudo=True)
+            if "JSON_VALID=" in out2_s:
+                rc2, out2, err2 = rc2_s, out2_s, err2_s
         if rc2 != 0 and "JSON_VALID=" not in out2:
-            raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
+            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rb_note = " Automatic rollback restored original files." if rolled else ""
+            raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
+        if "app.json" in deployed_files and "JSON_VALID=1" not in out2:
+            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rb_note = " Automatic rollback restored original files." if rolled else ""
+            raise RuntimeError(
+                f"Deployed app.json failed JSON validation on {clean_host}. "
+                f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
+            )
 
     kv: Dict[str, str] = {}
     ls_lines: List[str] = []
@@ -2808,6 +3179,7 @@ def deploy_configs_via_ssh(
 
     return {
         "ok": True,
+        "deployment_type": "centos",
         "host": clean_host,
         "port": int(port or 22),
         "remote_clinical_dir": rdir,
@@ -2856,6 +3228,7 @@ def fetch_clinical_files_via_ssh(
     if mode == "windows_docker":
         local_mode = is_local_windows_docker(clean_host, "windows_docker")
         eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        linux_fallback = False
         with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 30), local_mode=local_mode) as cli:
             tgt = _discover_windows_docker_target(
                 cli,
@@ -2863,39 +3236,43 @@ def fetch_clinical_files_via_ssh(
                 docker_container=docker_container,
             )
             if tgt.get("linux_fallback"):
-                if local_mode:
-                    raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
-                return fetch_clinical_files_via_ssh(
-                    host=host,
-                    username=username,
-                    password=password,
-                    filenames=tuple(safe_names),
-                    port=port,
-                    remote_clinical_dir=remote_clinical_dir,
-                    timeout=timeout,
-                    deployment_type="docker",
-                    docker_container=docker_container,
-                )
-            if not tgt["found"]:
-                warnings.extend(tgt.get("notes") or [f"Bahmni clinical configs not found on Windows Docker host {clean_host}."])
-                return results, warnings
-            warnings.extend(tgt.get("notes") or [])
-            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
-                hdir = tgt["host_dir"].rstrip("\\")
+                linux_fallback = True
+            else:
+                if not tgt["found"]:
+                    warnings.extend(tgt.get("notes") or [f"Bahmni clinical configs not found on Windows Docker host {clean_host}."])
+                    return results, warnings
+                warnings.extend(tgt.get("notes") or [])
+                if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                    hdir = tgt["host_dir"].rstrip("\\")
+                    for fn in safe_names:
+                        txt = _win_read_b64_file(cli, f"{hdir}\\{fn}")
+                        results[fn] = txt
+                        if txt is None:
+                            warnings.append(f"{fn} not found at {hdir}\\{fn} on {clean_host}")
+                    return results, warnings
+                cname = tgt["container"]
+                cdir = (tgt["container_dir"] or "").rstrip("/")
                 for fn in safe_names:
-                    txt = _win_read_b64_file(cli, f"{hdir}\\{fn}")
+                    txt = _win_read_docker_cp_file(cli, cname, f"{cdir}/{fn}")
                     results[fn] = txt
                     if txt is None:
-                        warnings.append(f"{fn} not found at {hdir}\\{fn} on {clean_host}")
+                        warnings.append(f"{fn} not found in Windows Docker container {cname}:{cdir}/{fn}")
                 return results, warnings
-            cname = tgt["container"]
-            cdir = (tgt["container_dir"] or "").rstrip("/")
-            for fn in safe_names:
-                txt = _win_read_docker_cp_file(cli, cname, f"{cdir}/{fn}")
-                results[fn] = txt
-                if txt is None:
-                    warnings.append(f"{fn} not found in Windows Docker container {cname}:{cdir}/{fn}")
-            return results, warnings
+        if linux_fallback:
+            if local_mode:
+                raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
+            return fetch_clinical_files_via_ssh(
+                host=host,
+                username=username,
+                password=password,
+                filenames=tuple(safe_names),
+                port=port,
+                remote_clinical_dir=remote_clinical_dir,
+                timeout=timeout,
+                deployment_type="docker",
+                docker_container=docker_container,
+            )
+        return results, warnings
 
     if mode == "docker":
         with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
@@ -2930,11 +3307,11 @@ def fetch_clinical_files_via_ssh(
                     warnings.append(f"{fn} not found at {cname}:{cdir}/{fn} on {clean_host}")
             return results, warnings
 
-    # CentOS bare-metal
+    # CentOS bare-metal (with sudo cat read fallback for non-world-readable files)
     rdir = _clean_remote_dir(remote_clinical_dir)
     with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
         for fn in safe_names:
-            txt = cli.read_file(f"{rdir}/{fn}")
+            txt = _read_host_file_with_sudo_fallback(cli, f"{rdir}/{fn}", use_sudo=True)
             results[fn] = txt
             if txt is None:
                 warnings.append(f"{fn} not found at {rdir}/{fn} on {clean_host}")
@@ -2966,16 +3343,11 @@ def deploy_clinical_files_via_ssh(
         safe_fn = _validate_clinical_filename(fname)
         if not local_path or not os.path.isfile(local_path):
             continue
-        if safe_fn.lower().endswith(".json"):
-            try:
-                with open(local_path, "r", encoding="utf-8-sig") as fh:
-                    json.load(fh)
-            except Exception as exc:
-                raise ValueError(f"Merged {safe_fn} is not valid JSON: {exc}")
         validated_files[safe_fn] = local_path
 
     if not validated_files:
         raise ValueError("No readable merged config files found to deploy.")
+    _validate_local_deploy_files(validated_files)
 
     mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -2991,6 +3363,9 @@ def deploy_clinical_files_via_ssh(
         if not local_mode and not password:
             raise ValueError("SSH password is required.")
         eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        linux_fallback = False
+        out2 = ""
+        effective_dir = ""
 
         with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 35), local_mode=local_mode) as cli:
             tgt = _discover_windows_docker_target(
@@ -2999,139 +3374,147 @@ def deploy_clinical_files_via_ssh(
                 docker_container=docker_container,
             )
             if tgt.get("linux_fallback"):
-                if local_mode:
-                    raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
-                res = deploy_clinical_files_via_ssh(
-                    host=host,
-                    username=username,
-                    password=password,
-                    files=validated_files,
-                    port=port,
-                    remote_clinical_dir=remote_clinical_dir,
-                    timeout=timeout,
-                    deployment_type="docker",
-                    docker_container=docker_container,
-                    verify_base_url=verify_base_url,
-                )
-                res["deployment_type"] = "windows_docker"
-                return res
-            if not tgt["found"]:
-                detail = " ".join(tgt.get("notes") or []) or "Bahmni clinical config directory not found on Windows Docker host."
-                raise RuntimeError(detail)
-
-            staged: Dict[str, str] = {}
-            for fn, lp in validated_files.items():
-                sname = f"imnid_deploy_{token}_{fn}"
-                cli.upload_file(lp, sname)
-                staged[fn] = sname
-
-            verify_http_ps = _build_windows_http_verify_ps(verify_base_url)
-            extra_dash_http = (
-                "if ($httpApp -eq '200' -and $vb) {\n"
-                "  $httpDash = (& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$vb/bahmni_config/openmrs/apps/clinical/dashboard.json\" 2>$null)\n"
-                "  Write-Output \"HTTP_DASH=$httpDash\"\n"
-                "}\n"
-            )
-
-            if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
-                hdir = tgt["host_dir"].rstrip("\\")
-                fn_list_ps = ", ".join(_ps_quote(fn) for fn in deployed_files)
-                copy_lines = []
-                rm_vars = []
-                for idx, (fn, sname) in enumerate(staged.items()):
-                    v = f"$st{idx}"
-                    rm_vars.append(v)
-                    copy_lines.append(
-                        f"{v} = Join-Path $env:USERPROFILE {_ps_quote(sname)}\n"
-                        f"if (Test-Path -LiteralPath {v} -PathType Leaf) {{\n"
-                        f"  [IO.File]::WriteAllBytes((Join-Path $hdir {_ps_quote(fn)}), [IO.File]::ReadAllBytes({v}))\n"
-                        f"}}\n"
-                    )
-                json_check_lines = ["$jsonValid = '1'"]
-                for fn in json_files:
-                    json_check_lines.append(
-                        f"$jp = Join-Path $hdir {_ps_quote(fn)}\n"
-                        "if (Test-Path -LiteralPath $jp -PathType Leaf) {\n"
-                        "  try { $null = [IO.File]::ReadAllText($jp, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json } catch { $jsonValid = '0' }\n"
-                        "} else { $jsonValid = '0' }"
-                    )
-                deploy_ps = (
-                    "$ErrorActionPreference = 'Stop'\n"
-                    f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
-                    "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
-                    f"$hdir = {_ps_quote(hdir)}\n"
-                    f"foreach ($f in @({fn_list_ps})) {{\n"
-                    "  $src = Join-Path $hdir $f\n"
-                    "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force }\n"
-                    "}\n"
-                    + "".join(copy_lines)
-                    + f"Remove-Item -LiteralPath {', '.join(rm_vars)} -Force -ErrorAction SilentlyContinue\n"
-                    + "Write-Output \"BACKUP_DIR=$bdir\"\n"
-                    + "\n".join(json_check_lines) + "\n"
-                    + "Write-Output \"JSON_VALID=$jsonValid\"\n"
-                    + verify_http_ps
-                    + extra_dash_http
-                )
-                rc, out2, err2 = _exec_powershell(cli, deploy_ps)
-                if rc != 0:
-                    raise RuntimeError(f"Windows Docker host deployment to '{hdir}' failed (exit {rc}): {(err2 or out2).strip()}")
-                effective_dir = hdir
+                linux_fallback = True
             else:
-                cname = tgt["container"]
-                cdir = (tgt["container_dir"] or "").rstrip("/")
-                backup_lines = [
-                    f"& $dockerExe cp \"${{cname}}:${{cdir}}/{fn}\" (Join-Path $bdir {_ps_quote(fn)}) 2>$null | Out-Null"
-                    for fn in deployed_files
-                ]
-                copy_lines = []
-                rm_vars = []
-                for idx, (fn, sname) in enumerate(staged.items()):
-                    v = f"$st{idx}"
-                    rm_vars.append(v)
-                    copy_lines.append(
-                        f"{v} = Join-Path $env:USERPROFILE {_ps_quote(sname)}\n"
-                        f"if (Test-Path -LiteralPath {v} -PathType Leaf) {{\n"
-                        f"  & $dockerExe cp {v} \"${{cname}}:${{cdir}}/{fn}\"\n"
-                        f"  if ($LASTEXITCODE -ne 0) {{ throw \"docker cp {fn} failed ($LASTEXITCODE)\" }}\n"
-                        f"  & $dockerExe exec $cname chmod 0644 \"${{cdir}}/{fn}\" 2>$null | Out-Null\n"
-                        f"}}\n"
-                    )
-                json_check_lines = ["$jsonValid = '1'"]
-                for idx, fn in enumerate(json_files):
-                    json_check_lines.append(
-                        f"$vtmp{idx} = Join-Path $env:TEMP {_ps_quote(f'imnid_verify_{token}_{fn}')}\n"
-                        f"& $dockerExe cp \"${{cname}}:${{cdir}}/{fn}\" $vtmp{idx} 2>$null | Out-Null\n"
-                        f"if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $vtmp{idx} -PathType Leaf)) {{\n"
-                        f"  try {{ $null = [IO.File]::ReadAllText($vtmp{idx}, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json }} catch {{ $jsonValid = '0' }}\n"
-                        f"  Remove-Item -LiteralPath $vtmp{idx} -Force -ErrorAction SilentlyContinue\n"
-                        "} else { $jsonValid = '0' }"
-                    )
-                deploy_ps = (
-                    "$ErrorActionPreference = 'Stop'\n"
-                    + _windows_find_docker_ps_snippet() + "\n"
-                    "if (-not $dockerExe) { throw 'docker.exe not found on Windows host' }\n"
-                    f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
-                    "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
-                    f"$cname = {_ps_quote(cname)}\n"
-                    f"$cdir = {_ps_quote(cdir)}\n"
-                    + "\n".join(backup_lines) + "\n"
-                    + "".join(copy_lines)
-                    + f"Remove-Item -LiteralPath {', '.join(rm_vars)} -Force -ErrorAction SilentlyContinue\n"
-                    + "Write-Output \"BACKUP_DIR=$bdir\"\n"
-                    + "\n".join(json_check_lines) + "\n"
-                    + "Write-Output \"JSON_VALID=$jsonValid\"\n"
-                    + verify_http_ps
-                    + extra_dash_http
+                if not tgt["found"]:
+                    detail = " ".join(tgt.get("notes") or []) or "Bahmni clinical config directory not found on Windows Docker host."
+                    raise RuntimeError(detail)
+
+                staged: Dict[str, str] = {}
+                for fn, lp in validated_files.items():
+                    sname = f"imnid_deploy_{token}_{fn}"
+                    cli.upload_file(lp, sname)
+                    staged[fn] = sname
+
+                verify_http_ps = _build_windows_http_verify_ps(verify_base_url)
+                extra_dash_http = (
+                    "if ($httpApp -eq '200' -and $hitVb) {\n"
+                    "  if ($hasCurl) { $httpDash = [string](& curl.exe -sk -m 5 -o NUL -w '%{http_code}' \"$hitVb/bahmni_config/openmrs/apps/clinical/dashboard.json\" 2>$null) }\n"
+                    "  else { try { $rD = Invoke-WebRequest -Uri \"$hitVb/bahmni_config/openmrs/apps/clinical/dashboard.json\" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop; $httpDash = [string]$rD.StatusCode } catch { $httpDash = '' } }\n"
+                    "  Write-Output \"HTTP_DASH=$httpDash\"\n"
+                    "}\n"
                 )
-                rc, out2, err2 = _exec_powershell(cli, deploy_ps)
-                if rc != 0:
-                    raise RuntimeError(f"Windows Docker container deployment failed (exit {rc}): {(err2 or out2).strip()}")
-                effective_dir = f"docker:{cname}:{cdir}"
-                if not tgt["persistent"]:
-                    persistence_warning = (
-                        f"Files were copied into running container '{cname}'. If the container is recreated without a "
-                        "persistent bahmni-config volume, re-deploy after recreating."
+
+                fn_list_ps = ", ".join(_ps_quote(fn) for fn in deployed_files)
+                json_list_ps = ", ".join(_ps_quote(fn) for fn in json_files)
+                staged_pairs_ps = ", ".join(f"@({_ps_quote(fn)}, {_ps_quote(sn)})" for fn, sn in staged.items())
+
+                if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                    hdir = tgt["host_dir"].rstrip("\\")
+                    deploy_ps = (
+                        "$ErrorActionPreference = 'Stop'\n"
+                        + _ps_json_validator_fn() + "\n"
+                        + _ps_resolve_stage_fn() + "\n"
+                        f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}'\n"
+                        "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                        f"$hdir = {_ps_quote(hdir)}\n"
+                        "$backed = @{}; $written = @(); $stList = @()\n"
+                        f"foreach ($f in @({fn_list_ps})) {{\n"
+                        "  $src = Join-Path $hdir $f\n"
+                        "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force; $backed[$f] = $true }\n"
+                        "}\n"
+                        "$jsonValid = '1'\n"
+                        "try {\n"
+                        f"  foreach ($pair in @({staged_pairs_ps})) {{\n"
+                        "    $fn = $pair[0]; $sp = Resolve-ImnidStage $pair[1]; $stList += $sp\n"
+                        "    [IO.File]::WriteAllBytes((Join-Path $hdir $fn), [IO.File]::ReadAllBytes($sp))\n"
+                        "    $written += $fn\n"
+                        "  }\n"
+                        + (
+                            f"  foreach ($jf in @({json_list_ps})) {{\n"
+                            "    if (-not (Test-ImnidJson (Join-Path $hdir $jf))) { $jsonValid = '0'; throw \"Deployed $jf failed JSON validation.\" }\n"
+                            "  }\n"
+                            if json_files
+                            else ""
+                        )
+                        + "} catch {\n"
+                        "  foreach ($wf in $written) {\n"
+                        "    $dst = Join-Path $hdir $wf; $bk = Join-Path $bdir $wf\n"
+                        "    try {\n"
+                        "      if ($backed.ContainsKey($wf) -and (Test-Path -LiteralPath $bk -PathType Leaf)) { [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($bk)) }\n"
+                        "      elseif (-not $backed.ContainsKey($wf)) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }\n"
+                        "    } catch {}\n"
+                        "  }\n"
+                        "  Write-Output 'ROLLED_BACK=1'; Write-Output \"BACKUP_DIR=$bdir\"; throw\n"
+                        "} finally {\n"
+                        "  foreach ($sf in $stList) { Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue }\n"
+                        "}\n"
+                        "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                        "Write-Output \"JSON_VALID=$jsonValid\"\n"
                     )
+                    rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+                    if rc != 0:
+                        rb_note = " Automatic rollback restored original files." if "ROLLED_BACK=1" in out2 else ""
+                        raise RuntimeError(f"Windows Docker host deployment to '{hdir}' failed (exit {rc}): {(err2 or out2).strip()}.{rb_note}")
+                    if "HTTP_APP=" not in out2:
+                        _, http_out, _ = _exec_powershell(cli, verify_http_ps + extra_dash_http)
+                        if http_out:
+                            out2 = out2.rstrip() + "\n" + http_out
+                    effective_dir = hdir
+                else:
+                    cname = tgt["container"]
+                    cdir = (tgt["container_dir"] or "").rstrip("/")
+                    deploy_ps = (
+                        "$ErrorActionPreference='Stop'\n"
+                        + _windows_find_docker_ps_snippet() + "\n"
+                        + _ps_json_validator_fn() + "\n"
+                        + _ps_resolve_stage_fn() + "\n"
+                        "function DCp($a,$b){$ErrorActionPreference='Continue';& $dockerExe cp $a $b 2>&1}\n"
+                        "function DEx{$ErrorActionPreference='Continue';& $dockerExe exec @args 2>$null}\n"
+                        "if(!$dockerExe){throw 'docker.exe not found'}\n"
+                        f"$bdir=Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}';$null=mkdir -Force $bdir\n"
+                        f"$cname={_ps_quote(cname)};$cdir={_ps_quote(cdir)};$bk=@{{}};$wr=@();$st=@();$vts=@();$jv='1'\n"
+                        f"foreach($f in @({fn_list_ps})){{$d=Join-Path $bdir $f;$null=DCp \"${{cname}}:${{cdir}}/$f\" $d;if(!$LASTEXITCODE -and(Test-Path -Lit $d -PathType Leaf)){{$bk[$f]=1}}}}\n"
+                        "try{\n"
+                        f"foreach($pr in @({staged_pairs_ps})){{"
+                        "$fn=$pr[0];$sp=Resolve-ImnidStage $pr[1];$st+=$sp;$co=DCp $sp \"${cname}:${cdir}/$fn\";"
+                        "if($LASTEXITCODE){throw \"docker cp $fn failed: $co\"};$wr+=$fn;"
+                        "$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$fn\";if($LASTEXITCODE){$null=DEx $cname chmod 0644 \"${cdir}/$fn\"}}\n"
+                        + (
+                            f"foreach($jf in @({json_list_ps})){{"
+                            f"$vt=Join-Path $env:TEMP ('imnid_v_{token}_'+$jf);$vts+=$vt;$null=DCp \"${{cname}}:${{cdir}}/$jf\" $vt;"
+                            "if($LASTEXITCODE -or !(Test-ImnidJson $vt)){$jv='0';throw \"$jf invalid\"}}\n"
+                            if json_files
+                            else ""
+                        )
+                        + "}catch{"
+                        "foreach($w in $wr){$bf=Join-Path $bdir $w;if($bk[$w]){$null=DCp $bf \"${cname}:${cdir}/$w\";$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$w\"}else{$null=DEx -u 0 $cname rm -f \"${cdir}/$w\"}};"
+                        "echo ROLLED_BACK=1;echo \"BACKUP_DIR=$bdir\";throw}"
+                        "finally{foreach($s in ($st+$vts)){ri -Lit $s -Force -EA SilentlyContinue}}\n"
+                        "echo \"BACKUP_DIR=$bdir\";echo \"JSON_VALID=$jv\"\n"
+                    )
+                    rc, out2, err2 = _exec_powershell(cli, deploy_ps)
+                    if rc != 0:
+                        rb_note = " Automatic rollback restored original files." if "ROLLED_BACK=1" in out2 else ""
+                        raise RuntimeError(f"Windows Docker container deployment failed (exit {rc}): {(err2 or out2).strip()}.{rb_note}")
+                    if "HTTP_APP=" not in out2:
+                        _, http_out, _ = _exec_powershell(cli, verify_http_ps + extra_dash_http)
+                        if http_out:
+                            out2 = out2.rstrip() + "\n" + http_out
+                    effective_dir = f"docker:{cname}:{cdir}"
+                    if not tgt["persistent"]:
+                        persistence_warning = (
+                            f"Files were copied into running container '{cname}'. If the container is recreated without a "
+                            "persistent bahmni-config volume, re-deploy after recreating."
+                        )
+
+        if linux_fallback:
+            if local_mode:
+                raise RuntimeError("Local PowerShell executable (powershell.exe / pwsh) was not found on this Windows machine.")
+            res = deploy_clinical_files_via_ssh(
+                host=host,
+                username=username,
+                password=password,
+                files=validated_files,
+                port=port,
+                remote_clinical_dir=remote_clinical_dir,
+                timeout=timeout,
+                deployment_type="docker",
+                docker_container=docker_container,
+                verify_base_url=verify_base_url,
+            )
+            res["deployment_type"] = "windows_docker"
+            return res
 
         kv = {}
         remote_backup_dir = f"%USERPROFILE%\\bahmni_config_backup_{ts}"
@@ -3190,13 +3573,7 @@ def deploy_clinical_files_via_ssh(
                 cli.upload_file(lp, tp)
                 tmps[fn] = tp
 
-            verify_curl = _build_docker_verify_curl_cmd(verify_base_url)
-            dash_curl = (
-                "if command -v curl >/dev/null 2>&1; then "
-                "for B in https://localhost/bahmni_config/openmrs/apps/clinical http://localhost/bahmni_config/openmrs/apps/clinical; do "
-                "CD=$(curl -sk -m 5 -o /dev/null -w '%{http_code}' \"$B/dashboard.json\" 2>/dev/null || echo 000); "
-                "if [ \"$CD\" = 200 ]; then echo HTTP_DASH=200; break; fi; done; fi"
-            )
+            verify_curl = _build_docker_verify_curl_cmd(verify_base_url, include_dashboard=True)
 
             if tgt["host_dir"]:
                 hdir = tgt["host_dir"]
@@ -3210,27 +3587,36 @@ def deploy_clinical_files_via_ssh(
 
                 install_cmds = [
                     f"if [ -f {qhdir}/{fn} ]; then cat {shlex.quote(tp)} > {qhdir}/{fn}; "
-                    f"else cp {shlex.quote(tp)} {qhdir}/{fn} && chmod 0644 {qhdir}/{fn}; fi"
+                    f"else cp {shlex.quote(tp)} {qhdir}/{fn} && chmod 0644 {qhdir}/{fn} && "
+                    f"(chown --reference={qhdir}/app.json {qhdir}/{fn} 2>/dev/null || chown --reference={qhdir} {qhdir}/{fn} 2>/dev/null || true); fi"
                     for fn, tp in tmps.items()
                 ]
                 install_cmds.append("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
                 rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
                 if rc_inst != 0:
+                    rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
                     try:
                         cli.exec("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
                     except Exception:
                         pass
+                    rb_note = " Automatic rollback restored original files." if rolled else ""
                     raise RuntimeError(
-                        f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}"
+                        f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{rb_note}"
                     )
                 json_checks = [
-                    f"(python3 -m json.tool {qhdir}/{fn} >/dev/null 2>&1 || python -m json.tool {qhdir}/{fn} >/dev/null 2>&1 || jq empty {qhdir}/{fn} >/dev/null 2>&1)"
+                    _posix_json_check_cmd(f"{qhdir}/{fn}")
                     for fn in json_files
                 ]
                 json_cmd = (" && ".join(json_checks) + " && echo JSON_VALID=1 || echo JSON_VALID=0") if json_checks else "echo JSON_VALID=1"
-                rc2, out2, err2 = cli.exec_privileged("; ".join([json_cmd, verify_curl, dash_curl]), use_sudo=used_sudo)
+                rc2, out2, err2 = cli.exec_privileged("; ".join([json_cmd, verify_curl]), use_sudo=used_sudo)
                 if rc2 != 0 and "JSON_VALID=" not in out2:
-                    raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
+                    rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                    rb_note = " Automatic rollback restored original files." if rolled else ""
+                    raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
+                if json_files and "JSON_VALID=1" not in out2:
+                    rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                    rb_note = " Automatic rollback restored original files." if rolled else ""
+                    raise RuntimeError(f"Deployed JSON failed validation on {clean_host}. Backup at {remote_backup_dir}.{rb_note}")
                 effective_dir = hdir
             else:
                 cname = tgt["container"]
@@ -3244,21 +3630,47 @@ def deploy_clinical_files_via_ssh(
                 ]
                 cli.exec_privileged("; ".join(backup_cmds), use_sudo=used_sudo)
                 install_cmds = [
+                    f"(chmod 0644 {shlex.quote(tp)} 2>/dev/null || true) && "
                     f"docker cp {shlex.quote(tp)} {shlex.quote(f'{cname}:{cdir}/{fn}')} "
-                    f"&& (docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null || true)"
+                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null "
+                    f"|| docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null || true)"
                     for fn, tp in tmps.items()
                 ]
                 install_cmds.append("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
                 rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
                 if rc_inst != 0:
+                    rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                    try:
+                        cli.exec("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
+                    except Exception:
+                        pass
+                    rb_note = " Automatic rollback restored original files." if rolled else ""
                     raise RuntimeError(
-                        f"Ubuntu Docker container deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}"
+                        f"Ubuntu Docker container deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{rb_note}"
                     )
-                rc2, out2, err2 = cli.exec_privileged("; ".join(["echo JSON_VALID=1", verify_curl, dash_curl]), use_sudo=used_sudo)
+                v_checks = []
+                for idx_j, fn in enumerate(json_files):
+                    vtmp = f"/tmp/imnid_verify_{token}_{idx_j}_{fn}"
+                    qvtmp = shlex.quote(vtmp)
+                    v_checks.append(
+                        f"(docker cp {shlex.quote(f'{cname}:{cdir}/{fn}')} {qvtmp} >/dev/null 2>&1 "
+                        f"&& {_posix_json_check_cmd(qvtmp)}; RC=$?; rm -f {qvtmp}; [ \"$RC\" = 0 ])"
+                    )
+                json_cmd = (" && ".join(v_checks) + " && echo JSON_VALID=1 || echo JSON_VALID=0") if v_checks else "echo JSON_VALID=1"
+                rc2, out2, err2 = cli.exec_privileged("; ".join([json_cmd, verify_curl]), use_sudo=used_sudo)
+                if rc2 != 0 and "JSON_VALID=" not in out2:
+                    rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                    rb_note = " Automatic rollback restored original files." if rolled else ""
+                    raise RuntimeError(f"Docker container verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
+                if json_files and "JSON_VALID=1" not in out2:
+                    rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                    rb_note = " Automatic rollback restored original files." if rolled else ""
+                    raise RuntimeError(f"Deployed JSON failed validation on {clean_host}. Backup at {remote_backup_dir}.{rb_note}")
                 effective_dir = f"docker:{cname}:{cdir}"
-                persistence_warning = (
-                    f"Files were copied into running container '{cname}'. Re-deploy if container is recreated without a mounted config volume."
-                )
+                if not tgt["persistent"]:
+                    persistence_warning = (
+                        f"Files were copied into running container '{cname}'. Re-deploy if container is recreated without a mounted config volume."
+                    )
 
         kv = {}
         for ln in out2.splitlines():
@@ -3313,6 +3725,14 @@ def deploy_clinical_files_via_ssh(
 
         tmps = {}
         install_cmds = []
+        if used_sudo:
+            qbdir = shlex.quote(remote_backup_dir)
+            install_cmds.append(
+                "; ".join(
+                    f"([ -f {qdir}/{fn} ] && [ ! -f {qbdir}/{fn} ] && cp -p {qdir}/{fn} {qbdir}/{fn} 2>/dev/null || true)"
+                    for fn in deployed_files
+                )
+            )
         for fn, lp in validated_files.items():
             tp = f"/tmp/imnid_deploy_{token}_{fn}"
             cli.upload_file(lp, tp)
@@ -3320,33 +3740,37 @@ def deploy_clinical_files_via_ssh(
             install_cmds.append(
                 f"if [ -f {qdir}/{fn} ]; then cat {shlex.quote(tp)} > {qdir}/{fn}; "
                 f"else cp {shlex.quote(tp)} {qdir}/{fn} && chmod 0644 {qdir}/{fn} && "
+                f"(chown --reference={qdir}/app.json {qdir}/{fn} 2>/dev/null || chown --reference={qdir} {qdir}/{fn} 2>/dev/null || true) && "
                 f"(command -v restorecon >/dev/null 2>&1 && restorecon {qdir}/{fn} || true); fi"
             )
         install_cmds.append("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
         rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
         if rc_inst != 0:
+            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
             try:
                 cli.exec("rm -f " + " ".join(shlex.quote(tp) for tp in tmps.values()))
             except Exception:
                 pass
-            raise RuntimeError(f"Remote deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}")
+            rb_note = " Automatic rollback restored original files." if rolled else ""
+            raise RuntimeError(f"Remote deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{rb_note}")
 
-        json_checks = [
-            f"(python3 -m json.tool {qdir}/{fn} >/dev/null 2>&1 || python -m json.tool {qdir}/{fn} >/dev/null 2>&1)"
-            for fn in json_files
-        ]
+        json_checks = [_posix_json_check_cmd(f"{qdir}/{fn}") for fn in json_files]
         json_cmd = (" && ".join(json_checks) + " && echo JSON_VALID=1 || echo JSON_VALID=0") if json_checks else "echo JSON_VALID=1"
-        verify_cmds = [
-            json_cmd,
-            "if command -v curl >/dev/null 2>&1; then "
-            "echo HTTP_APP=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/app.json || echo 000); "
-            "echo HTTP_DASH=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/dashboard.json || echo 000); "
-            "echo HTTP_FC=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bahmni_config/openmrs/apps/clinical/formConditions.js || echo 000); "
-            "fi",
-        ]
+        verify_curl = _build_docker_verify_curl_cmd(verify_base_url, include_dashboard=True)
+        verify_cmds = [json_cmd, verify_curl]
         rc2, out2, err2 = cli.exec("; ".join(verify_cmds))
+        if used_sudo and json_files and "JSON_VALID=1" not in out2:
+            rc2_s, out2_s, err2_s = cli.exec_privileged("; ".join(verify_cmds), use_sudo=True)
+            if "JSON_VALID=" in out2_s:
+                rc2, out2, err2 = rc2_s, out2_s, err2_s
         if rc2 != 0 and "JSON_VALID=" not in out2:
-            raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}")
+            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rb_note = " Automatic rollback restored original files." if rolled else ""
+            raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
+        if json_files and "JSON_VALID=1" not in out2:
+            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rb_note = " Automatic rollback restored original files." if rolled else ""
+            raise RuntimeError(f"Deployed JSON failed validation on {clean_host}. Original backup at {remote_backup_dir}.{rb_note}")
 
     kv = {}
     for ln in out2.splitlines():
@@ -3370,4 +3794,164 @@ def deploy_clinical_files_via_ssh(
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_dashboard_status": kv.get("HTTP_DASH", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),
+    }
+
+
+def rollback_configs_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    backup_dir: str,
+    *,
+    filenames: Tuple[str, ...] = ("app.json", "formConditions.js", "dashboard.json"),
+    port: int = 22,
+    remote_clinical_dir: str = DEFAULT_CLINICAL_DIR,
+    timeout: int = 30,
+    deployment_type: Optional[str] = None,
+    docker_container: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Restore previously backed-up Bahmni clinical configs from a timestamped remote backup directory
+    across CentOS Bare-Metal, Ubuntu Docker, and Windows Docker (local or remote SSH)."""
+    bdir = (backup_dir or "").strip()
+    if not bdir or "bahmni_config_backup_" not in bdir:
+        raise ValueError("backup_dir must point to a valid IMNID 'bahmni_config_backup_<timestamp>' directory.")
+    safe_names = [_validate_clinical_filename(fn) for fn in filenames]
+    mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    clean_host = parse_ssh_host(host)
+    if not clean_host:
+        raise ValueError("SSH host/IP is required.")
+
+    if mode == "windows_docker":
+        local_mode = is_local_windows_docker(clean_host, "windows_docker")
+        if not local_mode and not password:
+            raise ValueError("SSH password is required.")
+        eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        linux_fallback = False
+        restored: List[str] = []
+        with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=timeout, local_mode=local_mode) as cli:
+            tgt = _discover_windows_docker_target(cli, remote_clinical_dir=remote_clinical_dir, docker_container=docker_container)
+            if tgt.get("linux_fallback"):
+                linux_fallback = True
+            else:
+                if not tgt["found"]:
+                    raise RuntimeError("Could not locate Bahmni clinical configs on Windows Docker host.")
+                fn_list_ps = ", ".join(_ps_quote(fn) for fn in safe_names)
+                if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                    hdir = tgt["host_dir"].rstrip("\\")
+                    rb_ps = (
+                        "$ErrorActionPreference = 'Stop'\n"
+                        f"$bdir = {_ps_quote(bdir)}; $hdir = {_ps_quote(hdir)}\n"
+                        "if (-not (Test-Path -LiteralPath $bdir -PathType Container)) { throw \"Backup directory not found: $bdir\" }\n"
+                        f"foreach ($f in @({fn_list_ps})) {{\n"
+                        "  $src = Join-Path $bdir $f\n"
+                        "  if (Test-Path -LiteralPath $src -PathType Leaf) {\n"
+                        "    [IO.File]::WriteAllBytes((Join-Path $hdir $f), [IO.File]::ReadAllBytes($src))\n"
+                        "    Write-Output \"RESTORED=$f\"\n"
+                        "  }\n"
+                        "}\n"
+                    )
+                    rc, out, err = _exec_powershell(cli, rb_ps)
+                    if rc != 0:
+                        raise RuntimeError(f"Windows host rollback failed (exit {rc}): {(err or out).strip()}")
+                    effective_dir = hdir
+                else:
+                    cname = tgt["container"]
+                    cdir = (tgt["container_dir"] or "").rstrip("/")
+                    rb_ps = (
+                        "$ErrorActionPreference = 'Stop'\n"
+                        + _windows_find_docker_ps_snippet() + "\n"
+                        "if (-not $dockerExe) { throw 'docker.exe not found on Windows host' }\n"
+                        f"$bdir = {_ps_quote(bdir)}; $cname = {_ps_quote(cname)}; $cdir = {_ps_quote(cdir)}\n"
+                        "if (-not (Test-Path -LiteralPath $bdir -PathType Container)) { throw \"Backup directory not found: $bdir\" }\n"
+                        f"foreach ($f in @({fn_list_ps})) {{\n"
+                        "  $src = Join-Path $bdir $f\n"
+                        "  if (Test-Path -LiteralPath $src -PathType Leaf) {\n"
+                        "    $ErrorActionPreference = 'Continue'\n"
+                        "    & $dockerExe cp $src \"${cname}:${cdir}/$f\" 2>&1 | Out-Null; $cpRc = $LASTEXITCODE\n"
+                        "    if ($cpRc -ne 0) { throw \"docker cp restore $f failed ($cpRc)\" }\n"
+                        "    & $dockerExe exec -u 0 $cname chmod 0644 \"${cdir}/$f\" 2>$null | Out-Null\n"
+                        "    $ErrorActionPreference = 'Stop'\n"
+                        "    Write-Output \"RESTORED=$f\"\n"
+                        "  }\n"
+                        "}\n"
+                    )
+                    rc, out, err = _exec_powershell(cli, rb_ps)
+                    if rc != 0:
+                        raise RuntimeError(f"Windows Docker rollback failed (exit {rc}): {(err or out).strip()}")
+                    effective_dir = f"docker:{cname}:{cdir}"
+                restored = [ln.split("=", 1)[1].strip() for ln in out.splitlines() if ln.startswith("RESTORED=")]
+        if linux_fallback:
+            res = rollback_configs_via_ssh(
+                host=host, username=username, password=password, backup_dir=backup_dir,
+                filenames=tuple(safe_names), port=port, remote_clinical_dir=remote_clinical_dir,
+                timeout=timeout, deployment_type="docker", docker_container=docker_container,
+            )
+            res["deployment_type"] = "windows_docker"
+            return res
+        return {
+            "ok": True,
+            "deployment_type": "windows_docker",
+            "host": clean_host,
+            "remote_clinical_dir": effective_dir,
+            "backup_dir": bdir,
+            "restored_files": restored,
+        }
+
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        qbdir = shlex.quote(bdir)
+        if mode == "docker":
+            tgt = _discover_docker_target(cli, clean_host, remote_clinical_dir=remote_clinical_dir, docker_container=docker_container)
+            if not tgt["found"]:
+                raise RuntimeError(f"Could not locate Bahmni clinical configs on Ubuntu Docker host {clean_host}.")
+            if tgt["host_dir"]:
+                hdir = tgt["host_dir"]
+                qhdir = shlex.quote(hdir)
+                use_sudo = (not tgt["is_root"]) and (not tgt["can_write_direct"])
+                cmds = [f"if [ ! -d {qbdir} ]; then echo ERR_NO_BDIR; exit 1; fi"]
+                for fn in safe_names:
+                    qfn = shlex.quote(fn)
+                    cmds.append(f"if [ -f {qbdir}/{qfn} ]; then cat {qbdir}/{qfn} > {qhdir}/{qfn} && echo RESTORED={fn}; fi")
+                rc, out, err = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+                if rc != 0 or "ERR_NO_BDIR" in out:
+                    raise RuntimeError(f"Ubuntu Docker rollback failed (exit {rc}): {(err or out).strip()}")
+                effective_dir = hdir
+            else:
+                cname, cdir = tgt["container"], tgt["container_dir"]
+                assert cname and cdir
+                qc = shlex.quote(cname)
+                use_sudo = bool(tgt["use_sudo_docker"])
+                cmds = [f"if [ ! -d {qbdir} ]; then echo ERR_NO_BDIR; exit 1; fi"]
+                for fn in safe_names:
+                    qfn = shlex.quote(fn)
+                    cmds.append(
+                        f"if [ -f {qbdir}/{qfn} ]; then chmod 0644 {qbdir}/{qfn} 2>/dev/null || true; "
+                        f"docker cp {qbdir}/{qfn} {shlex.quote(f'{cname}:{cdir}/{fn}')} && "
+                        f"(docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null || true) && echo RESTORED={fn}; fi"
+                    )
+                rc, out, err = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+                if rc != 0 or "ERR_NO_BDIR" in out:
+                    raise RuntimeError(f"Ubuntu Docker container rollback failed (exit {rc}): {(err or out).strip()}")
+                effective_dir = f"docker:{cname}:{cdir}"
+        else:
+            rdir = _clean_remote_dir(remote_clinical_dir)
+            qdir = shlex.quote(rdir)
+            rc_p, out_p, _ = cli.exec(f"echo UID_NUM=$(id -u); [ -w {qdir} ] && echo CAN_WRITE=1 || echo CAN_WRITE=0")
+            use_sudo = ("UID_NUM=0" not in out_p and "CAN_WRITE=1" not in out_p)
+            cmds = [f"if [ ! -d {qbdir} ]; then echo ERR_NO_BDIR; exit 1; fi"]
+            for fn in safe_names:
+                qfn = shlex.quote(fn)
+                cmds.append(f"if [ -f {qbdir}/{qfn} ]; then cat {qbdir}/{qfn} > {qdir}/{qfn} && echo RESTORED={fn}; fi")
+            rc, out, err = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+            if rc != 0 or "ERR_NO_BDIR" in out:
+                raise RuntimeError(f"CentOS rollback failed (exit {rc}): {(err or out).strip()}")
+            effective_dir = rdir
+
+    restored = [ln.split("=", 1)[1].strip() for ln in out.splitlines() if ln.startswith("RESTORED=")]
+    return {
+        "ok": True,
+        "deployment_type": mode,
+        "host": clean_host,
+        "remote_clinical_dir": effective_dir,
+        "backup_dir": bdir,
+        "restored_files": restored,
     }

@@ -2590,7 +2590,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         def _read_opt(p: Optional[str]) -> Optional[str]:
                             if not p or not os.path.isfile(p):
                                 return None
-                            with open(p, encoding="utf-8") as _fh:
+                            with open(p, encoding="utf-8-sig") as _fh:
                                 return _fh.read()
 
                         new_ui_txt = _read_opt(ui_gen_p)

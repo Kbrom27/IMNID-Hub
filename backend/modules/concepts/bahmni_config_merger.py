@@ -117,6 +117,7 @@ _DEFAULT_IMNID_FORM_NAMES: Tuple[str, ...] = (
     "Instrumental Delivery form",
     "Investigation sheet",
     "KMC ward follow up sheet",
+    "Laboratory",
     "Labour Management",
     "Latent Phase followup",
     "MGSO4 follow up",
@@ -130,6 +131,7 @@ _DEFAULT_IMNID_FORM_NAMES: Tuple[str, ...] = (
     "PREECLAMPSIA CHART",
     "PROM chart",
     "Pain Management",
+    "Physical Examination",
     "Physicians Medication Order",
     "Postpartum care",
     "Progress care form for Referral Hospitals",
@@ -144,13 +146,17 @@ _LEGACY_MANUAL_MERGE_RE = re.compile(
     re.S,
 )
 _MARKER_BLOCK_RE = re.compile(
-    r"\n*" + re.escape(IMNID_START_MARKER) + r".*?" + re.escape(IMNID_END_MARKER) + r"\r?\n?",
+    r"(?:\r?\n)*" + re.escape(IMNID_START_MARKER) + r".*?" + re.escape(IMNID_END_MARKER) + r"\r?\n?",
     re.S,
 )
 
 _IIFE_MARKER = "Bahmni.ConceptSet.FormConditions.rules = (function () {"
+_IIFE_START_RE = re.compile(
+    r"Bahmni\.ConceptSet\.FormConditions\.rules\s*=\s*\(\s*function\s*\(\s*\)\s*\{",
+    re.S,
+)
 _OBJ_ASSIGN_RE = re.compile(
-    r"Bahmni\.ConceptSet\.FormConditions\.rules\s*=\s*(\{.*\})\s*;?\s*$",
+    r"Bahmni\.ConceptSet\.FormConditions\.rules\s*=\s*(\{.*\})\s*;?\s*(?://[^\n]*\s*|/\*.*?\*/\s*)*$",
     re.S,
 )
 _TOP_LEVEL_RULE_KEY_RE = re.compile(
@@ -298,6 +304,15 @@ def fetch_live_bahmni_configs(
     candidates = derive_bahmni_config_urls(base_url)
     if not candidates:
         return None, None, None, ["No valid Bahmni server URL provided for config fetch."]
+    # Also fall back to plain HTTP if only HTTPS was derived (e.g., Docker containers serving HTTP
+    # when user entered a bare IP or https:// without an explicit non-default HTTPS port).
+    for c_url in list(candidates):
+        if c_url.lower().startswith("https://"):
+            p_c = urllib.parse.urlparse(c_url)
+            if p_c.port is None:
+                http_alt = urllib.parse.urlunparse(("http", p_c.netloc, p_c.path, "", "", ""))
+                if http_alt not in candidates:
+                    candidates.append(http_alt)
 
     warnings: List[str] = []
     last_errors: List[str] = []
@@ -401,14 +416,18 @@ def merge_app_json(
             elif isinstance(prev, dict) and isinstance(val, dict):
                 combined = {**prev, **val}
                 # If the new IMNID entry switches a coded field to dropdown or plain multiSelect
-                # (without autocomplete), clear any stale autocomplete: true from an earlier merge
-                # so Bahmni 0.93 renders the requested dropdown / button multi-select control.
+                # (without autocomplete), clear any stale autocomplete/mutually-exclusive control
+                # flags from an earlier merge so Bahmni 0.93 renders the requested UI widget cleanly.
                 if (
                     (val.get("dropdown") is True or val.get("multiSelect") is True)
                     and not val.get("autocomplete")
                     and combined.get("autocomplete") is True
                 ):
                     combined.pop("autocomplete", None)
+                if val.get("dropdown") is True and not val.get("multiSelect") and combined.get("multiSelect") is True:
+                    combined.pop("multiSelect", None)
+                if val.get("multiSelect") is True and not val.get("dropdown") and combined.get("dropdown") is True:
+                    combined.pop("dropdown", None)
                 if combined == prev:
                     unchanged += 1
                     entries.append(MergeEntry(
@@ -530,24 +549,38 @@ def _extract_imnid_rules_expr(new_fc_text: str) -> Tuple[str, str]:
     text = (new_fc_text or "").lstrip("\ufeff").strip()
 
     # If someone passes a previously merged file as the "new" file, extract just the IMNID inner block
+    # while preserving any embedded IMNID metadata comment headers.
     if IMNID_START_MARKER in text and IMNID_END_MARKER in text:
         m = _MARKER_BLOCK_RE.search(text)
         if m:
             inner = m.group(0)
             im = re.search(r"var _imnidRules = (\(\s*function\s*\(\)\s*\{.*?\}\s*\)\(\));", inner, re.S)
             if im:
-                return "// Extracted IMNID rules block", im.group(1)
+                meta_lines = [
+                    ln for ln in inner.splitlines()
+                    if ln.lstrip().startswith((
+                        "// IMNID_FORM_NAMES:",
+                        "// IMNID_CROSS_SECTIONS:",
+                        "// IMNID_REPEATABLE_SECTIONS:",
+                    ))
+                ]
+                hdr = "\n".join(meta_lines) if meta_lines else "// Extracted IMNID rules block"
+                return hdr, im.group(1)
 
-    if _IIFE_MARKER in text:
-        idx = text.index(_IIFE_MARKER)
-        header = text[:idx].rstrip()
-        tail = text[idx + len(_IIFE_MARKER):].rstrip()
-        if tail.endswith("})();"):
-            body = tail[:-5]
-        elif tail.endswith("}());"):
-            body = tail[:-5]
-        elif tail.endswith("})()"):
-            body = tail[:-4]
+    m_iife = _IIFE_START_RE.search(text)
+    if m_iife:
+        header = text[:m_iife.start()].rstrip()
+        tail = text[m_iife.end():].rstrip()
+        # Strip trailing single-line or block comments after the IIFE closing
+        tail_clean = re.sub(r"(?:\s*(?://[^\n]*|/\*.*?\*/))+\s*$", "", tail, flags=re.S).rstrip()
+        if tail_clean.endswith("})();"):
+            body = tail_clean[:-5]
+        elif tail_clean.endswith("}());"):
+            body = tail_clean[:-5]
+        elif tail_clean.endswith("})()"):
+            body = tail_clean[:-4]
+        elif tail_clean.endswith("}())"):
+            body = tail_clean[:-4]
         else:
             raise ValueError("Unsupported IIFE closing in generated formConditions.js.")
         return header, "(function () {" + body + "})()"
@@ -665,7 +698,7 @@ def merge_form_conditions_js(
         block_lines.append(header_comments)
 
     block_lines.extend([
-        "(function () {",
+        ";(function () {",
         "  Bahmni = typeof Bahmni !== 'undefined' ? Bahmni : {};",
         "  Bahmni.ConceptSet = Bahmni.ConceptSet || {};",
         "  Bahmni.ConceptSet.FormConditions = Bahmni.ConceptSet.FormConditions || {};",
@@ -895,6 +928,7 @@ def write_merged_configs(
     base_url: Optional[str] = None,
     insecure: bool = True,
     timeout: int = 15,
+    deployment_type: str = "centos",
 ) -> MergeResult:
     """Fetch existing hospital configs (when not supplied directly) and write merged + backup files."""
     os.makedirs(out_dir, exist_ok=True)
@@ -917,6 +951,21 @@ def write_merged_configs(
             existing_app_text = fetched_app
         if need_fc and fetched_fc is not None:
             existing_fc_text = fetched_fc
+        elif (
+            need_fc
+            and fetched_fc is None
+            and fetched_app is not None
+            and any("HTTP 404" in str(w) and "formConditions.js" in str(w) for w in fetch_warns)
+        ):
+            # Server's clinical config endpoint is live (app.json returned 200) and confirmed
+            # formConditions.js does not yet exist (HTTP 404). Initialize a clean empty rules stub
+            # so fresh CentOS/Ubuntu/Windows Bahmni servers receive skip patterns safely without
+            # ever risking overwriting an existing file on network/500 errors.
+            existing_fc_text = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+            res.warnings.append(
+                "Server confirmed no existing formConditions.js (HTTP 404); initialized a fresh empty "
+                "rules stub so IMNID skip patterns can be merged safely."
+            )
     elif existing_app_text is not None or existing_fc_text is not None:
         res.source_description = "Loaded from uploaded/local existing hospital config file(s)"
 
@@ -956,6 +1005,10 @@ def write_merged_configs(
             _atomic_write_text(merged_fc, merged_fc_text)
             js_err = validate_js_syntax(merged_fc)
             if js_err:
+                try:
+                    os.unlink(merged_fc)
+                except OSError:
+                    pass
                 raise ValueError(f"Merged formConditions.js failed syntax validation: {js_err}")
             res.merged_fc_path = merged_fc
             res.rules_existing_count = fc_stats["existing_count"]
@@ -1012,12 +1065,27 @@ def write_merged_configs(
         summary_lines.append("Warnings:")
         for w_msg in res.warnings:
             summary_lines.append(f"  - {w_msg}")
+    dep_norm = (deployment_type or "centos").strip().lower()
+    if dep_norm == "windows_docker":
+        deploy_target_hint = (
+            "  2. Copy merged/app.json -> <bahmni-config>\\openmrs\\apps\\clinical\\app.json (or via docker cp)\n"
+            "  3. Copy merged/formConditions.js -> <bahmni-config>\\openmrs\\apps\\clinical\\formConditions.js (or via docker cp)"
+        )
+    elif dep_norm == "docker":
+        deploy_target_hint = (
+            "  2. Copy merged/app.json -> <bahmni-config>/openmrs/apps/clinical/app.json (bind mount, named volume, or docker cp)\n"
+            "  3. Copy merged/formConditions.js -> <bahmni-config>/openmrs/apps/clinical/formConditions.js (bind mount, named volume, or docker cp)"
+        )
+    else:
+        deploy_target_hint = (
+            "  2. Copy merged/app.json -> /var/www/bahmni_config/openmrs/apps/clinical/app.json\n"
+            "  3. Copy merged/formConditions.js -> /var/www/bahmni_config/openmrs/apps/clinical/formConditions.js"
+        )
     summary_lines.extend([
         "",
         "Deployment instructions on the hospital Bahmni server:",
         "  1. Keep backup/app.json and backup/formConditions.js safe for rollback.",
-        "  2. Copy merged/app.json -> /var/www/bahmni_config/openmrs/apps/clinical/app.json",
-        "  3. Copy merged/formConditions.js -> /var/www/bahmni_config/openmrs/apps/clinical/formConditions.js",
+        deploy_target_hint,
         "  4. Hard-refresh browser (Ctrl+Shift+R) in Bahmni Clinical Consultation.",
     ])
     summary_path = os.path.join(out_dir, "merge_summary.txt")

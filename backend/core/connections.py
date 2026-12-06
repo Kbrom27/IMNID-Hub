@@ -57,6 +57,12 @@ def normalize_container_url(url: str) -> str:
         return url
     url = url.strip()
     if url.lower().startswith("ssh://"):
+        if is_running_in_docker():
+            m_ssh = re.match(r"^(ssh://(?:[^@]+@)?)(localhost|127\.0\.0\.1)(:\d+)?(/.*)?$", url, re.I)
+            if m_ssh:
+                prefix, _host, port_str, rest = m_ssh.groups()
+                target_host = "host.docker.internal" if can_resolve_host("host.docker.internal") else "172.17.0.1"
+                return f"{prefix}{target_host}{port_str or ''}{rest or ''}"
         return url
     if re.match(r"^https?:[^\/]", url):
         url = re.sub(r"^(https?):", r"\1://", url)
@@ -298,13 +304,19 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
             if deploy_mode == "windows_docker"
             else ("Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)")
         )
+        can_write = bool(info.get("can_write_direct")) or bool(info.get("can_sudo"))
         details: Dict[str, Any] = {
             "platform": platform_name,
             "hostname": info.get("remote_hostname", host),
             "clinical_dir": info.get("remote_clinical_dir") or remote_dir,
             "app_json_bytes": info.get("app_json_bytes", 0),
             "formConditions_js_bytes": info.get("form_conditions_bytes", 0),
+            "writable": can_write,
         }
+        if not can_write:
+            details["warning"] = (
+                "Connected read-only: user cannot write clinical configs directly and does not have sudo."
+            )
         if info.get("transport") == "local_windows":
             details["transport"] = "Local Windows (no SSH)"
         if is_docker_mode:

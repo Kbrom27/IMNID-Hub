@@ -977,6 +977,144 @@ console.log('NODE_SKIP_RULES_OK:{case_name}');
         self.assertEqual(len(out.encode("utf-8")), len(payload))
         self.assertFalse(fake_chan.exit_called_before_drained)
 
+    def test_cross_platform_asi_safety_auto_rollback_centos_sanitize_and_upload_isolation(self):
+        """Regression suite ensuring existing hospital configs are never broken across
+        CentOS, Ubuntu Docker, and Windows Docker:
+        - Hospital formConditions.js omitting trailing semicolon runs cleanly in Node.js (no ASI crash)
+        - Mutually exclusive dropdown/multiSelect flags clean up cleanly on IMNID keys
+        - sanitize_remote_dir_for_mode prevents /auto or Windows paths leaking into CentOS
+        - Automatic rollback restores backed-up files on CentOS & Ubuntu Docker if post-deploy validation fails
+        - /api/concepts/upload never overwrites same-basename uploads (CM-16 Upload mode collision)."""
+        import subprocess
+        from backend.modules.concepts import bahmni_config_merger as M
+
+        # 1. JS ASI safety: hospital formConditions.js WITHOUT trailing semicolon + trailing comment in IMNID file
+        hosp_no_semi = (
+            "Bahmni.ConceptSet.FormConditions.rules = {\n"
+            "  'Hospital Existing Q': function (formName, f) {\n"
+            "    return f['Hospital Existing Q'] === 'Yes' ? { show: ['Hospital Target'] } : { hide: ['Hospital Target'] };\n"
+            "  }\n"
+            "}\n"
+        )
+        imnid_with_trailing_comment = (
+            "Bahmni.ConceptSet.FormConditions.rules = (function () {\n"
+            "  return {\n"
+            "    'IMNID Trigger': function (formName, f) {\n"
+            "      return f['IMNID Trigger'] === 'Yes' ? { show: ['IMNID Target'] } : { hide: ['IMNID Target'] };\n"
+            "    }\n"
+            "  };\n"
+            "})();\n"
+            "// trailing comment after IIFE\n"
+        )
+        merged_fc, _, stats = M.merge_form_conditions_js(hosp_no_semi, imnid_with_trailing_comment)
+        self.assertIn(";(function () {", merged_fc)
+        self.assertEqual(stats["existing_count"], 1)
+        self.assertEqual(stats["imnid_count"], 1)
+
+        # Execute merged JS in real Node.js vm to prove zero ASI TypeError and both rules work!
+        node_script = (
+            "const vm = require('vm');\n"
+            "const ctx = { Bahmni: { ConceptSet: { FormConditions: {} } } };\n"
+            "vm.createContext(ctx);\n"
+            f"vm.runInContext({json.dumps(merged_fc)}, ctx);\n"
+            "const r = ctx.Bahmni.ConceptSet.FormConditions.rules;\n"
+            "const hOut = r['Hospital Existing Q']('Hospital Form', { 'Hospital Existing Q': 'Yes' });\n"
+            "const iOut = r['IMNID Trigger']('Delivery summary', { 'IMNID Trigger': 'Yes' });\n"
+            "console.log(JSON.stringify({ hOut, iOut }));\n"
+        )
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, msg=f"Node execution failed: {proc.stderr}")
+        out_obj = json.loads(proc.stdout.strip())
+        self.assertEqual(out_obj["hOut"]["show"], ["Hospital Target"])
+        self.assertEqual(out_obj["iOut"]["show"], ["IMNID Target"])
+
+        # 2. Mutually exclusive conceptSetUI flags clear stale dropdown <-> multiSelect cleanly
+        ex_app = json.dumps({"id": "bahmni.clinical", "config": {"conceptSetUI": {"Mode of Delivery": {"dropdown": True}, "Hospital Custom": {"autocomplete": True}}}})
+        new_ui = json.dumps({"Mode of Delivery": {"multiSelect": True}})
+        m_app, _, _ = M.merge_app_json(ex_app, new_ui)
+        parsed_ui = json.loads(m_app)["config"]["conceptSetUI"]
+        self.assertEqual(parsed_ui["Mode of Delivery"], {"multiSelect": True})
+        self.assertEqual(parsed_ui["Hospital Custom"], {"autocomplete": True})
+
+        # 3. CentOS remote_dir sanitizer prevents /auto, docker:..., and C:\... from breaking CentOS
+        self.assertEqual(Ssh.sanitize_remote_dir_for_mode("/auto", "centos"), Ssh.DEFAULT_CLINICAL_DIR)
+        self.assertEqual(Ssh.sanitize_remote_dir_for_mode("docker:bahmni-proxy", "centos"), Ssh.DEFAULT_CLINICAL_DIR)
+        self.assertEqual(Ssh.sanitize_remote_dir_for_mode(r"C:\bahmni-config", "centos"), Ssh.DEFAULT_CLINICAL_DIR)
+        self.assertEqual(Ssh.sanitize_remote_dir_for_mode("/opt/custom/clinical", "centos"), "/opt/custom/clinical")
+        self.assertEqual(Ssh.sanitize_remote_dir_for_mode("/auto", "docker"), "/auto")
+
+        # 4. Ubuntu Docker _expand_clinical_candidates prioritizes openmrs/apps/clinical over bare mount root
+        cands = Ssh._expand_clinical_candidates("/srv/bahmni-config")
+        self.assertEqual(cands[0], "/srv/bahmni-config/openmrs/apps/clinical")
+        self.assertEqual(cands[-1], "/srv/bahmni-config")
+        # Container-only spec `docker:<container>` (without `:path`) must not crash with None.strip()
+        self.assertEqual(Ssh.parse_docker_remote_spec("docker:bahmni-proxy"), ("bahmni-proxy", None))
+
+        # 5. CentOS automatic rollback runs when post-deploy JSON validation fails
+        rollback_cmds = []
+
+        class FailingVerifyCentOS:
+            def __init__(self, *a, **kw): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def upload_file(self, lp, rp): pass
+            def exec(self, cmd, stdin_data=None, get_pty=False):
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "UID_NUM=0\nCAN_WRITE=1\nBACKUP_DIR=/root/bahmni_config_backup_20261206\n", ""
+                if "JSON_VALID=" in cmd:
+                    return 0, "JSON_VALID=0\nHTTP_APP=200\n", ""
+                rollback_cmds.append(cmd)
+                return 0, "", ""
+            def exec_privileged(self, script, use_sudo=False):
+                rollback_cmds.append(script)
+                return 0, "", ""
+
+        with tempfile.TemporaryDirectory() as td:
+            app_p = os.path.join(td, "app.json")
+            Path(app_p).write_text('{"id":"bahmni.clinical"}', encoding="utf-8")
+            with patch.object(Ssh, "_SSHClient", FailingVerifyCentOS):
+                with self.assertRaises(RuntimeError) as ctx_err:
+                    Ssh.deploy_configs_via_ssh(
+                        "172.16.75.128", "root", "pw", merged_app_path=app_p, deployment_type="centos"
+                    )
+            self.assertIn("Automatic rollback restored original files", str(ctx_err.exception))
+            self.assertTrue(
+                any("cat /root/bahmni_config_backup_20261206/app.json >" in c for c in rollback_cmds),
+                f"Expected rollback cat command in {rollback_cmds}",
+            )
+
+        # 6. Fresh server HTTP 404 on formConditions.js + HTTP 200 on app.json initializes stub automatically
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(
+                M,
+                "fetch_live_bahmni_configs",
+                return_value=(ex_app, None, "https://hospital.local/bahmni_config/openmrs/apps/clinical", ["Could not fetch formConditions.js: HTTP 404 from https://hospital.local/..."]),
+            ):
+                m_res = M.write_merged_configs(
+                    out_dir=td,
+                    new_ui_text=new_ui,
+                    new_fc_text=imnid_with_trailing_comment,
+                    base_url="https://hospital.local/openmrs",
+                    deployment_type="centos",
+                )
+            self.assertIsNotNone(m_res.merged_app_path)
+            self.assertIsNotNone(m_res.merged_fc_path)
+            self.assertTrue(os.path.isfile(m_res.merged_fc_path))
+
+        # 7. Upload endpoint never overwrites same-basename files (e.g. hospital + generated formConditions.js)
+        import asyncio
+        import io
+        from fastapi import UploadFile
+        from backend.modules.concepts import router as concepts_router
+
+        u1 = UploadFile(filename="formConditions.js", file=io.BytesIO(b"// hospital rules\n"))
+        u2 = UploadFile(filename="formConditions.js", file=io.BytesIO(b"// imnid rules\n"))
+        r1 = asyncio.run(concepts_router.upload_concept_file(file=u1, current_user={"role": "admin"}))
+        r2 = asyncio.run(concepts_router.upload_concept_file(file=u2, current_user={"role": "admin"}))
+        self.assertNotEqual(r1["filepath"], r2["filepath"])
+        self.assertEqual(Path(r1["filepath"]).read_text(encoding="utf-8"), "// hospital rules\n")
+        self.assertEqual(Path(r2["filepath"]).read_text(encoding="utf-8"), "// imnid rules\n")
+
 
 if __name__ == "__main__":
     unittest.main()

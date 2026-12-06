@@ -588,14 +588,18 @@ console.log('WIN_DOCKER_SKIP_RULES_OK');
                         "docker_ok": True,
                         "containers": ["bahmni-standard-proxy-1|bahmni/proxy:latest|0.0.0.0:8186->80/tcp"],
                     }), ""
-                if "inspect --format '{{json .Mounts}}'" in ps:
-                    return 0, json.dumps([
-                        {
-                            "Type": "bind",
-                            "Source": "/run/desktop/mnt/host/c/bahmni-docker/bahmni-config",
-                            "Destination": "/usr/local/apache2/htdocs/bahmni_config",
-                        }
-                    ]), ""
+                if "inspect 'bahmni-standard-proxy-1'" in ps:
+                    return 0, json.dumps({
+                        "mounts": [
+                            {
+                                "type": "bind",
+                                "source": "/run/desktop/mnt/host/c/bahmni-docker/bahmni-config",
+                                "dest": "/usr/local/apache2/htdocs/bahmni_config",
+                                "rw": True,
+                                "name": "",
+                            }
+                        ]
+                    }), ""
                 if ".imnid_wtest_" in ps:
                     return 0, json.dumps({
                         "found": True,
@@ -637,6 +641,7 @@ console.log('WIN_DOCKER_SKIP_RULES_OK');
             self.assertTrue(info["ok"])
             self.assertTrue(info["dir_exists"])
             self.assertEqual(info["transport"], "local_windows")
+            self.assertEqual(info["target_kind"], "windows_bind_mount")
             self.assertIn("direct local mode", info["message"].lower())
             self.assertEqual(info["remote_clinical_dir"], "C:\\bahmni-docker\\bahmni-config\\openmrs\\apps\\clinical")
 
@@ -728,6 +733,147 @@ console.log('WIN_DOCKER_SKIP_RULES_OK');
             mock_test.assert_called_once()
             self.assertTrue(res_local["ok"])
             self.assertEqual(res_local["details"]["transport"], "Local Windows (no SSH)")
+
+    def test_windows_powershell_scripts_probe_order_no_parser_error_and_auto_rollback(self):
+        """Regression suite for real Windows PowerShell 5.1 / 7+ and WSL2 safety:
+        - _probe_win_host_dir puts openmrs\\apps\\clinical BEFORE parent mount dir and never exits early on empty parent
+        - _probe_win_container_dir has ZERO unescaped `$(wc -c < ...)` inside PowerShell double quotes
+        - WSL2 UNC & ext4 bind-mount translation and Linux `pwsh` fallback work cleanly
+        - Deploy scripts validate via Test-ImnidJson, resolve staging via Resolve-ImnidStage,
+          set Continue around native docker.exe, stay under cmd.exe 8191-char limit, and include auto-rollback."""
+        # 1. WSL2 UNC path normalization
+        self.assertEqual(
+            Ssh._normalize_windows_host_path("/run/desktop/mnt/host/wsl/Ubuntu/home/bahmni/bahmni-config"),
+            r"\\wsl.localhost\Ubuntu\home\bahmni\bahmni-config",
+        )
+        self.assertEqual(
+            Ssh._normalize_windows_host_path(r"\\wsl.localhost\Ubuntu\home\bahmni"),
+            r"\\wsl.localhost\Ubuntu\home\bahmni",
+        )
+
+        # 2. Capture real PowerShell scripts emitted during bind-mount & container discovery + deploy
+        captured_ps = []
+
+        class InspectClient:
+            def __init__(self, *a, **kw):
+                self.host = "10.0.0.88"
+                self.username = "Administrator"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def exec(self, command, get_pty=False):
+                # Enforce cmd.exe 8191-char ceiling on all generated PowerShell commands
+                assert len(command) < 8000, f"PowerShell command too long for cmd.exe: {len(command)} chars"
+                ps = _decode_ps_cmd(command)
+                captured_ps.append(ps)
+                if "ps --format" in ps:
+                    return 0, json.dumps({
+                        "is_windows": True,
+                        "hostname": "WIN-BAHMNI",
+                        "user": "Administrator",
+                        "home": r"C:\Users\Administrator",
+                        "docker_ok": True,
+                        "containers": ["bahmni-proxy|bahmni/proxy:latest|0.0.0.0:443->443/tcp"],
+                    }), ""
+                if "inspect 'bahmni-proxy'" in ps:
+                    return 0, json.dumps({
+                        "mounts": [
+                            {
+                                "type": "bind",
+                                "source": "/home/ubuntu/bahmni-docker/bahmni-config",
+                                "dest": "/usr/local/apache2/htdocs/bahmni_config",
+                                "rw": True,
+                                "name": "",
+                            },
+                            {
+                                "type": "bind",
+                                "source": "/run/desktop/mnt/host/c/bahmni-docker/bahmni-config",
+                                "dest": "/srv/other",
+                                "rw": True,
+                                "name": "",
+                            },
+                        ]
+                    }), ""
+                if "Test-Path -LiteralPath $d -PathType Container" in ps:
+                    # Simulate Windows host mount having no configs -> falls through to WSL2 bind mount Step 2b
+                    return 0, json.dumps({"found": False}), ""
+                if "HIT=" in ps:
+                    return 0, json.dumps({
+                        "hit": "/usr/local/apache2/htdocs/bahmni_config/openmrs/apps/clinical",
+                        "app_bytes": 120,
+                        "fc_bytes": -1,
+                    }), ""
+                if "bahmni_config_backup_" in ps or "imnid_ps_" in ps:
+                    return 0, (
+                        "BACKUP_DIR=C:\\Users\\Administrator\\bahmni_config_backup_ts\n"
+                        "JSON_VALID=1\n"
+                        "HTTP_APP=200\n"
+                        "HTTP_FC=200\n"
+                    ), ""
+                return 0, "", ""
+
+            def upload_file(self, lp, rp):
+                if rp.endswith(".ps1"):
+                    captured_ps.append(Path(lp).read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as td:
+            app_p = str(Path(td) / "app.json")
+            fc_p = str(Path(td) / "formConditions.js")
+            Path(app_p).write_text('{"id":"bahmni.clinical","config":{"conceptSetUI":{"Temperature":{},"temperature":{}}}}', encoding="utf-8")
+            Path(fc_p).write_text("Bahmni.ConceptSet.FormConditions.rules = {};\n", encoding="utf-8")
+
+            with patch.object(Ssh, "_SSHClient", InspectClient), \
+                 patch.object(Ssh, "_is_windows_host", return_value=False):
+                dep = Ssh.deploy_configs_via_ssh(
+                    host="10.0.0.88",
+                    username="Administrator",
+                    password="pw",
+                    merged_app_path=app_p,
+                    merged_fc_path=fc_p,
+                    remote_clinical_dir="/auto",
+                    deployment_type="windows_docker",
+                )
+        self.assertTrue(dep["ok"])
+        # WSL2 bind mount discovered cleanly as persistent!
+        self.assertTrue(dep["persistent"])
+        self.assertEqual(dep["target_kind"], "windows_docker_volume")
+
+        host_probe_ps = next(p for p in captured_ps if "Test-Path -LiteralPath $d -PathType Container" in p)
+        # Specific clinical subpath MUST come before bare parent mount path
+        self.assertLess(
+            host_probe_ps.index(r"\openmrs\apps\clinical'"),
+            host_probe_ps.index(r"'C:\bahmni-docker\bahmni-config'"),
+        )
+        self.assertNotIn("exit 0", host_probe_ps)
+
+        cont_probe_ps = next(p for p in captured_ps if "HIT=" in p)
+        # Must NOT have PowerShell double-quoted `$(wc -c < ...)` syntax error!
+        self.assertIn("$tpl='", cont_probe_ps)
+        self.assertIn("$tpl.Replace('__DIR__',$d)", cont_probe_ps)
+        self.assertIn("-path \"*/openmrs/apps/clinical/app.json\"", cont_probe_ps)
+
+        deploy_ps = next(p for p in captured_ps if "bahmni_config_backup_" in p)
+        self.assertIn("Resolve-ImnidStage", deploy_ps)
+        self.assertIn("Test-ImnidJson", deploy_ps)
+        self.assertIn("ROLLED_BACK=1", deploy_ps)
+        self.assertIn("$ErrorActionPreference='Continue'", deploy_ps)
+        self.assertIn("DEx -u 0", deploy_ps)
+
+        # 3. Linux pwsh installed inside WSL2 triggers linux_fallback cleanly
+        class LinuxPwshClient:
+            host = "10.0.0.99"
+            username = "ubuntu"
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def exec(self, command, get_pty=False):
+                return 0, json.dumps({"is_windows": False, "hostname": "", "user": "", "home": "", "docker_ok": False, "containers": []}), ""
+
+        tgt_linux = Ssh._discover_windows_docker_target(LinuxPwshClient())
+        self.assertTrue(tgt_linux.get("linux_fallback"))
 
 
 if __name__ == "__main__":

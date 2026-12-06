@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon } from 'lucide-react';
+import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon, RotateCcw } from 'lucide-react';
 import {
   PageHeader,
   Card,
@@ -45,7 +45,9 @@ const Legacy21ToolsPage = () => {
   const [sshTestResult, setSshTestResult] = useState(null);
   const [localSavedSummary, setLocalSavedSummary] = useState('');
   const [savedSshConn, setSavedSshConn] = useState(null);
+  const [savedBahmniConn, setSavedBahmniConn] = useState(null);
   const [showSshOverride, setShowSshOverride] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
 
   const eventSourceRef = useRef(null);
   const autoSavedOutputJobsRef = useRef(new Set());
@@ -55,6 +57,8 @@ const Legacy21ToolsPage = () => {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data)) {
+          const bahmniEntry = data.find((c) => c.system === 'bahmni');
+          if (bahmniEntry) setSavedBahmniConn(bahmniEntry);
           const sshEntry = data.find((c) => c.system === 'bahmni_ssh');
           if (sshEntry) {
             setSavedSshConn(sshEntry);
@@ -172,6 +176,57 @@ const Legacy21ToolsPage = () => {
     savedSshConn?.host_os === 'windows' &&
     inputs.cm16_deployment_type === 'windows_docker' &&
     isLocalHostTarget(inputs.cm16_ssh_host?.trim() || savedSshConn?.base_url || '');
+  const isCm13LocalWindowsDocker =
+    savedSshConn?.host_os === 'windows' &&
+    inputs.cm13_deployment_type === 'windows_docker' &&
+    isLocalHostTarget(savedSshConn?.base_url || '');
+  const isCm17LocalWindowsDocker =
+    savedSshConn?.host_os === 'windows' &&
+    inputs.cm17_deployment_type === 'windows_docker' &&
+    isLocalHostTarget(savedSshConn?.base_url || '');
+  const savedBahmniHostLabel = (() => {
+    const raw = String(savedBahmniConn?.base_url || '').trim();
+    if (!raw) return 'Saved Connection';
+    try {
+      return new URL(raw).host || raw;
+    } catch {
+      return raw.replace(/^https?:\/\//i, '').split('/')[0] || 'Saved Connection';
+    }
+  })();
+
+  const handleRollbackBackup = async (dep) => {
+    if (!dep?.remote_backup_dir || rollingBack || isViewer) return;
+    const confirmed = window.confirm(
+      `Restore original hospital config files from backup "${dep.remote_backup_dir}" on ${dep.host} (${dep.remote_clinical_dir})?`
+    );
+    if (!confirmed) return;
+    setRollingBack(true);
+    try {
+      const res = await fetch('/api/concepts/legacy-ssh-rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({
+          backup_dir: dep.remote_backup_dir,
+          ssh_host: dep.host || null,
+          ssh_port: dep.port || null,
+          ssh_remote_dir: dep.remote_clinical_dir || null,
+          deployment_type: dep.deployment_type || null,
+          docker_container: dep.docker_container || null,
+          filenames: Array.isArray(dep.deployed_files) && dep.deployed_files.length > 0 ? dep.deployed_files : null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `Rollback failed (HTTP ${res.status})`);
+      }
+      const restoredList = (data.restored_files || []).join(', ') || 'backup files';
+      showToast(`Rolled back ${restoredList} from ${dep.remote_backup_dir}. Hard-refresh Bahmni (Ctrl+Shift+R).`, 'success');
+    } catch (err) {
+      showToast(`Rollback failed: ${err.message}`, 'error');
+    } finally {
+      setRollingBack(false);
+    }
+  };
 
   const handleInputChange = (field, value) => {
     setInputs((prev) => ({ ...prev, [field]: value }));
@@ -554,7 +609,9 @@ const Legacy21ToolsPage = () => {
       submitJob('/api/concepts/legacy-export', {
         server_type: inputs.cm11_server_type || 'bahmni',
         deployment_type: inputs.cm11_deployment_type || 'centos',
-        base_url: inputs.cm11_base_url?.trim() || null,
+        base_url: isDockerMode(inputs.cm11_deployment_type)
+          ? inputs.cm11_base_url?.trim() || null
+          : null,
         output_dir: inputs.cm11_output_dir || null,
         filename: inputs.cm11_filename || 'concepts.csv',
       });
@@ -589,10 +646,7 @@ const Legacy21ToolsPage = () => {
           isDockerMode(inputs.cm13_deployment_type)
             ? inputs.cm13_docker_container?.trim() || null
             : null,
-        ssh_remote_dir:
-          isDockerMode(inputs.cm13_deployment_type)
-            ? inputs.cm13_ssh_remote_dir?.trim() || null
-            : null,
+        ssh_remote_dir: inputs.cm13_ssh_remote_dir?.trim() || null,
         check_only: Boolean(inputs.cm13_check_only),
         delay_ms: Number(inputs.cm13_delay_ms) || 200,
         batch_size: Number(inputs.cm13_batch_size) || 100,
@@ -641,11 +695,17 @@ const Legacy21ToolsPage = () => {
         showToast('Please configure "Bahmni Server (SSH)" in Settings & Connections, or expand Override SSH Settings to enter a password.', 'warning');
         return;
       }
+      const cm16WillSshDeploy =
+        inputs.cm16_source_mode === 'ssh'
+          ? Boolean(inputs.cm16_ssh_deploy)
+          : inputs.cm16_source_mode === 'live'
+          ? Boolean(inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))
+          : false;
       submitJob('/api/concepts/legacy-config-merge', {
         source_mode: inputs.cm16_source_mode || 'live',
         server_type: inputs.cm16_server_type || 'bahmni',
         deployment_type: inputs.cm16_deployment_type || 'centos',
-        base_url: inputs.cm16_base_url?.trim() || null,
+        base_url: inputs.cm16_source_mode === 'live' ? inputs.cm16_base_url?.trim() || null : null,
         existing_app_file: inputs.cm16_source_mode === 'upload' ? inputs.cm16_existing_app_file || null : null,
         existing_fc_file: inputs.cm16_source_mode === 'upload' ? inputs.cm16_existing_fc_file || null : null,
         generated_zip_file: cm16GeneratedSource === 'zip' ? inputs.cm16_generated_zip_file || null : null,
@@ -656,17 +716,15 @@ const Legacy21ToolsPage = () => {
         ssh_port: inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_port ? Number(inputs.cm16_ssh_port) : null,
         ssh_user: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_user?.trim() || null : null,
         ssh_password: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_password || null : null,
-        ssh_remote_dir: inputs.cm16_source_mode === 'ssh' ? inputs.cm16_ssh_remote_dir?.trim() || null : null,
+        ssh_remote_dir:
+          inputs.cm16_source_mode === 'ssh' || cm16WillSshDeploy
+            ? inputs.cm16_ssh_remote_dir?.trim() || null
+            : null,
         docker_container:
-          isDockerMode(inputs.cm16_deployment_type)
+          inputs.cm16_source_mode !== 'upload' && isDockerMode(inputs.cm16_deployment_type)
             ? inputs.cm16_docker_container?.trim() || null
             : null,
-        ssh_deploy:
-          inputs.cm16_source_mode === 'ssh'
-            ? Boolean(inputs.cm16_ssh_deploy)
-            : inputs.cm16_source_mode === 'live'
-            ? Boolean(inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))
-            : false,
+        ssh_deploy: cm16WillSshDeploy,
       });
     } else if (selectedToolId === 'cm17_tabular_import') {
       if (!inputs.cm17_folder) {
@@ -692,10 +750,7 @@ const Legacy21ToolsPage = () => {
           isDockerMode(inputs.cm17_deployment_type)
             ? inputs.cm17_docker_container?.trim() || null
             : null,
-        ssh_remote_dir:
-          isDockerMode(inputs.cm17_deployment_type)
-            ? inputs.cm17_ssh_remote_dir?.trim() || null
-            : null,
+        ssh_remote_dir: inputs.cm17_ssh_remote_dir?.trim() || null,
         delay_ms: Number(inputs.cm17_delay_ms) || 200,
         batch_size: Number(inputs.cm17_batch_size) || 100,
       });
@@ -815,7 +870,7 @@ const Legacy21ToolsPage = () => {
                         <option value="bahmni">
                           {isDockerMode(inputs.cm11_deployment_type)
                             ? `Bahmni (Saved Connection — ${platformLabel(inputs.cm11_deployment_type)})`
-                            : 'Bahmni 0.93 (CentOS: 172.16.75.128)'}
+                            : `Bahmni 0.93 (CentOS: ${savedBahmniHostLabel})`}
                         </option>
                         <option value="openmrs">OpenMRS 3.x (Localhost)</option>
                       </select>
@@ -961,7 +1016,7 @@ const Legacy21ToolsPage = () => {
                             {inputs.cm13_server_type === 'bahmni'
                               ? isDockerMode(inputs.cm13_deployment_type)
                                 ? `Bahmni / OpenMRS 2.x (${platformLabel(inputs.cm13_deployment_type)})`
-                                : 'Bahmni 0.93 / OpenMRS 2.x (CentOS: 172.16.75.128)'
+                                : `Bahmni 0.93 / OpenMRS 2.x (CentOS: ${savedBahmniHostLabel})`
                               : 'OpenMRS 3.x (Localhost)'}
                           </strong>
                         </span>
@@ -1012,52 +1067,60 @@ const Legacy21ToolsPage = () => {
                           <option value="bahmni">
                             {isDockerMode(inputs.cm13_deployment_type)
                               ? `Bahmni (Saved Connection — ${platformLabel(inputs.cm13_deployment_type)})`
-                              : 'Bahmni 0.93 (CentOS: 172.16.75.128)'}
+                              : `Bahmni 0.93 (CentOS: ${savedBahmniHostLabel})`}
                           </option>
                           <option value="openmrs">OpenMRS 3.x (Localhost)</option>
                         </select>
                       </div>
                     </div>
 
-                    {isDockerMode(inputs.cm13_deployment_type) && (
-                      <details
-                        open={Boolean(inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir)}
-                        className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70 group"
-                      >
-                        <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
-                          <span>Advanced Docker / SSH Path Overrides (Optional)</span>
-                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                            {inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir
-                              ? 'Custom override active'
-                              : 'Using auto-discovery defaults'}
-                          </span>
-                        </summary>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5">
-                          <TextInput
-                            label={`Optional ${platformLabel(inputs.cm13_deployment_type)} URL Override`}
-                            value={inputs.cm13_base_url}
-                            onChange={(e) => handleInputChange('cm13_base_url', e.target.value)}
-                            placeholder="Blank = saved Bahmni URL"
-                          />
+                    <details
+                      open={Boolean(inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir)}
+                      className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70 group"
+                    >
+                      <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
+                        <span>
+                          {isDockerMode(inputs.cm13_deployment_type)
+                            ? 'Advanced Docker / SSH Path Overrides (Optional)'
+                            : 'Advanced Server URL / SSH Path Overrides (Optional)'}
+                        </span>
+                        <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir
+                            ? 'Custom override active'
+                            : isDockerMode(inputs.cm13_deployment_type)
+                            ? 'Using auto-discovery defaults'
+                            : 'Using saved CentOS defaults'}
+                        </span>
+                      </summary>
+                      <div className={`grid grid-cols-1 ${isDockerMode(inputs.cm13_deployment_type) ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3 pt-2.5`}>
+                        <TextInput
+                          label={`Optional ${platformLabel(inputs.cm13_deployment_type)} URL Override`}
+                          value={inputs.cm13_base_url}
+                          onChange={(e) => handleInputChange('cm13_base_url', e.target.value)}
+                          placeholder="Blank = saved Bahmni URL"
+                        />
+                        {isDockerMode(inputs.cm13_deployment_type) && (
                           <TextInput
                             label="Docker Container Override (Optional)"
                             value={inputs.cm13_docker_container}
                             onChange={(e) => handleInputChange('cm13_docker_container', e.target.value)}
                             placeholder="Blank = Auto-Discover container"
                           />
-                          <TextInput
-                            label="Config Path Override (Optional)"
-                            value={inputs.cm13_ssh_remote_dir}
-                            onChange={(e) => handleInputChange('cm13_ssh_remote_dir', e.target.value)}
-                            placeholder={
-                              inputs.cm13_deployment_type === 'windows_docker'
-                                ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
-                                : 'Blank = Auto-Discover mount/volume'
-                            }
-                          />
-                        </div>
-                      </details>
-                    )}
+                        )}
+                        <TextInput
+                          label="Config Path Override (Optional)"
+                          value={inputs.cm13_ssh_remote_dir}
+                          onChange={(e) => handleInputChange('cm13_ssh_remote_dir', e.target.value)}
+                          placeholder={
+                            inputs.cm13_deployment_type === 'windows_docker'
+                              ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                              : inputs.cm13_deployment_type === 'docker'
+                              ? 'Blank = Auto-Discover mount/volume'
+                              : 'Blank = /var/www/bahmni_config/openmrs/apps/clinical'
+                          }
+                        />
+                      </div>
+                    </details>
                   </div>
                 )}
 
@@ -1428,9 +1491,9 @@ const Legacy21ToolsPage = () => {
                         </div>
                       </div>
 
-                      {sshReady ? (
+                      {sshReady || isCm16LocalWindowsDocker ? (
                         <div
-                          className={`p-3 rounded-xl border transition-all ${
+                          className={`p-3 rounded-xl border transition-all space-y-2.5 ${
                             inputs.cm16_live_ssh_deploy
                               ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
                               : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
@@ -1446,16 +1509,18 @@ const Legacy21ToolsPage = () => {
                                 }`}
                               >
                                 {inputs.cm16_live_ssh_deploy
-                                  ? `⚠️ Deploy Merged Configs to Server via SSH (${platformLabel(inputs.cm16_deployment_type)}) After HTTPS Merge`
+                                  ? `⚠️ Deploy Merged Configs to Server (${platformLabel(inputs.cm16_deployment_type)}) After HTTP(S) Merge`
                                   : isDockerMode(inputs.cm16_deployment_type)
-                                  ? `🛡️ Local Merge Only (HTTP(S) Cannot Write to ${platformLabel(inputs.cm16_deployment_type)} Without SSH)`
+                                  ? `🛡️ Local Merge Only (HTTP(S) Cannot Write to ${platformLabel(inputs.cm16_deployment_type)} Without SSH/Docker)`
                                   : '🛡️ Local Merge Only (HTTPS Cannot Write to CentOS Without SSH)'}
                               </span>
                               <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                                 {inputs.cm16_live_ssh_deploy
-                                  ? isDockerMode(inputs.cm16_deployment_type)
-                                    ? `Uses saved SSH (${savedSshConn.username || (inputs.cm16_deployment_type === 'windows_docker' ? 'Administrator' : 'ubuntu')} @ ${savedSshConn.base_url}) to auto-discover the Docker mount/volume/container, back up originals, deploy, and verify HTTP(S).`
-                                    : `Apache serves /bahmni_config/ read-only over HTTPS. Uses saved SSH (${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}) to back up originals, deploy, and verify HTTP 200.`
+                                  ? isCm16LocalWindowsDocker && !savedSshConn?.has_secret
+                                    ? 'Uses direct Local Windows Docker mode (no SSH password required) to auto-discover, back up originals, deploy, and auto-rollback on validation errors.'
+                                    : isDockerMode(inputs.cm16_deployment_type)
+                                    ? `Uses saved SSH (${savedSshConn?.username || (inputs.cm16_deployment_type === 'windows_docker' ? 'Administrator' : 'root')} @ ${savedSshConn?.base_url || 'localhost'}) to auto-discover the Docker mount/volume/container, back up originals, deploy, and verify HTTP(S).`
+                                    : `Apache serves /bahmni_config/ read-only over HTTPS. Uses saved SSH (${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url || savedBahmniHostLabel}) to back up originals, deploy, and verify HTTP 200.`
                                   : 'Saves merged files locally only. Enable this toggle to apply them directly to the Bahmni server via SSH.'}
                               </p>
                             </div>
@@ -1469,6 +1534,30 @@ const Legacy21ToolsPage = () => {
                               <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
                             </label>
                           </div>
+                          {inputs.cm16_live_ssh_deploy && (
+                            <div className={`grid grid-cols-1 ${isDockerMode(inputs.cm16_deployment_type) ? 'md:grid-cols-2' : ''} gap-2.5 pt-2 border-t border-amber-200/70 dark:border-amber-800/60`}>
+                              {isDockerMode(inputs.cm16_deployment_type) && (
+                                <TextInput
+                                  label="Docker Container Override (Optional)"
+                                  value={inputs.cm16_docker_container}
+                                  onChange={(e) => handleInputChange('cm16_docker_container', e.target.value)}
+                                  placeholder="Blank = Auto-Discover container"
+                                />
+                              )}
+                              <TextInput
+                                label="Remote Config Path Override (Optional)"
+                                value={inputs.cm16_ssh_remote_dir}
+                                onChange={(e) => handleInputChange('cm16_ssh_remote_dir', e.target.value)}
+                                placeholder={
+                                  inputs.cm16_deployment_type === 'windows_docker'
+                                    ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                                    : inputs.cm16_deployment_type === 'docker'
+                                    ? 'Blank = Auto-Discover mount/volume'
+                                    : 'Blank = /var/www/bahmni_config/openmrs/apps/clinical'
+                                }
+                              />
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
@@ -1492,14 +1581,14 @@ const Legacy21ToolsPage = () => {
                           <Terminal className="w-4 h-4 shrink-0 mt-0.5 text-teal-600 dark:text-teal-400" />
                           <div className="space-y-0.5">
                             <div className="font-semibold">
-                              {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
-                                ? `Using Local Windows Docker (Direct): ${savedSshConn.base_url}`
+                              {(savedSshConn?.local_windows_docker || isCm16LocalWindowsDocker) && !savedSshConn?.has_secret
+                                ? `Using Local Windows Docker (Direct): ${inputs.cm16_ssh_host?.trim() || savedSshConn?.base_url || 'localhost'}`
                                 : savedSshConn?.has_secret
                                 ? `Using Saved SSH Connection: ${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}`
                                 : 'Bahmni Server (SSH) password is not saved in Settings & Connections yet'}
                             </div>
                             <div className="text-[11px] opacity-80">
-                              {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
+                              {(savedSshConn?.local_windows_docker || isCm16LocalWindowsDocker) && !savedSshConn?.has_secret
                                 ? 'Direct local PowerShell & Docker Desktop mode — no Windows OpenSSH Server or password required.'
                                 : savedSshConn?.has_secret
                                 ? 'Encrypted credentials loaded automatically from Settings & Connections.'
@@ -1891,45 +1980,53 @@ const Legacy21ToolsPage = () => {
                     </div>
                   </div>
 
-                  {isDockerMode(inputs.cm17_deployment_type) && (
-                    <details
-                      open={Boolean(inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir)}
-                      className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70"
-                    >
-                      <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
-                        <span>Advanced Docker / SSH Path Overrides (Optional)</span>
-                        <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                          {inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir
-                            ? 'Custom override active'
-                            : 'Using auto-discovery defaults'}
-                        </span>
-                      </summary>
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5">
-                        <TextInput
-                          label={`Optional ${platformLabel(inputs.cm17_deployment_type)} URL Override`}
-                          value={inputs.cm17_base_url}
-                          onChange={(e) => handleInputChange('cm17_base_url', e.target.value)}
-                          placeholder="Blank = saved Bahmni URL"
-                        />
+                  <details
+                    open={Boolean(inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir)}
+                    className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70"
+                  >
+                    <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
+                      <span>
+                        {isDockerMode(inputs.cm17_deployment_type)
+                          ? 'Advanced Docker / SSH Path Overrides (Optional)'
+                          : 'Advanced Server URL / SSH Path Overrides (Optional)'}
+                      </span>
+                      <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        {inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir
+                          ? 'Custom override active'
+                          : isDockerMode(inputs.cm17_deployment_type)
+                          ? 'Using auto-discovery defaults'
+                          : 'Using saved CentOS defaults'}
+                      </span>
+                    </summary>
+                    <div className={`grid grid-cols-1 ${isDockerMode(inputs.cm17_deployment_type) ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3 pt-2.5`}>
+                      <TextInput
+                        label={`Optional ${platformLabel(inputs.cm17_deployment_type)} URL Override`}
+                        value={inputs.cm17_base_url}
+                        onChange={(e) => handleInputChange('cm17_base_url', e.target.value)}
+                        placeholder="Blank = saved Bahmni URL"
+                      />
+                      {isDockerMode(inputs.cm17_deployment_type) && (
                         <TextInput
                           label="Docker Container Override (Optional)"
                           value={inputs.cm17_docker_container}
                           onChange={(e) => handleInputChange('cm17_docker_container', e.target.value)}
                           placeholder="Blank = Auto-Discover container"
                         />
-                        <TextInput
-                          label="Config Path Override (Optional)"
-                          value={inputs.cm17_ssh_remote_dir}
-                          onChange={(e) => handleInputChange('cm17_ssh_remote_dir', e.target.value)}
-                          placeholder={
-                            inputs.cm17_deployment_type === 'windows_docker'
-                              ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
-                              : 'Blank = Auto-Discover mount/volume'
-                          }
-                        />
-                      </div>
-                    </details>
-                  )}
+                      )}
+                      <TextInput
+                        label="Config Path Override (Optional)"
+                        value={inputs.cm17_ssh_remote_dir}
+                        onChange={(e) => handleInputChange('cm17_ssh_remote_dir', e.target.value)}
+                        placeholder={
+                          inputs.cm17_deployment_type === 'windows_docker'
+                            ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                            : inputs.cm17_deployment_type === 'docker'
+                            ? 'Blank = Auto-Discover mount/volume'
+                            : 'Blank = /var/www/bahmni_config/openmrs/apps/clinical'
+                        }
+                      />
+                    </div>
+                  </details>
                 </div>
 
                 {/* Package ZIP / Folder + Optional Server Export Snapshot */}
@@ -1990,8 +2087,9 @@ const Legacy21ToolsPage = () => {
                       />
                     )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Auto-detects package <code className="text-[11px]">config/app_conceptSetUI_snippet.json</code> &amp;{' '}
-                      <code className="text-[11px]">config/dashboard_snippet.json</code> (or synthesizes them if absent).
+                      Auto-detects package <code className="text-[11px]">config/app_conceptSetUI_snippet.json</code>,{' '}
+                      <code className="text-[11px]">config/dashboard_snippet.json</code> &amp; optional{' '}
+                      <code className="text-[11px]">formConditions.js</code> (or synthesizes UI snippets if absent).
                     </p>
                   </div>
 
@@ -2105,15 +2203,15 @@ const Legacy21ToolsPage = () => {
                         className="w-4 h-4 mt-0.5 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
                       />
                       <span>
-                        Merge &amp; deploy <strong>app.json</strong> + <strong>dashboard.json</strong> via SSH / Docker
+                        Merge &amp; deploy <strong>app.json</strong> + <strong>dashboard.json</strong> (and optional <strong>formConditions.js</strong>) via SSH / Docker
                         <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                          {sshReady ? (
+                          {sshReady || isCm17LocalWindowsDocker ? (
                             <>
                               Backs up originals and deploys to{' '}
                               <code className="text-[11px]">
-                                {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
-                                  ? `Local Windows Docker (${savedSshConn.base_url})`
-                                  : `${savedSshConn.username || 'root'} @ ${savedSshConn.base_url}`}
+                                {(savedSshConn?.local_windows_docker || isCm17LocalWindowsDocker) && !savedSshConn?.has_secret
+                                  ? `Local Windows Docker (${savedSshConn?.base_url || 'localhost'})`
+                                  : `${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url}`}
                               </code>.
                             </>
                           ) : (
@@ -2163,7 +2261,7 @@ const Legacy21ToolsPage = () => {
                   ? 'Operation in Progress...'
                   : selectedToolId === 'cm13_legacy_import'
                   ? inputs.cm13_apply
-                    ? inputs.cm13_deploy_configs_ssh && sshReady
+                    ? inputs.cm13_deploy_configs_ssh && (sshReady || isCm13LocalWindowsDocker)
                       ? 'Execute Live Import & Deploy Configs'
                       : 'Execute Live Bulk Import'
                     : 'Run Safe Dry-Run Plan'
@@ -2171,7 +2269,7 @@ const Legacy21ToolsPage = () => {
                   ? inputs.cm17_apply
                     ? inputs.cm17_config_only
                       ? 'Apply & Deploy Table View Configs'
-                      : inputs.cm17_deploy_configs_ssh && sshReady
+                      : inputs.cm17_deploy_configs_ssh && (sshReady || isCm17LocalWindowsDocker)
                       ? 'Execute Live Tabular Import & Deploy Table View'
                       : 'Execute Live Tabular Import'
                     : 'Run Safe Tabular Dry-Run Plan'
@@ -2214,28 +2312,42 @@ const Legacy21ToolsPage = () => {
         {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import') &&
           jobState?.artifacts?.ssh_deployment?.ok && (
           <Card className="border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20">
-            <CardHeader>
-              <CardTitle className="text-sm text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                SSH Deployment Verified on {jobState.artifacts.ssh_deployment.host}
-              </CardTitle>
-              <CardDescription>
-                Deployed <code className="text-xs">{(jobState.artifacts.ssh_deployment.deployed_files || []).join(', ')}</code> to{' '}
-                <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_clinical_dir}</code>. Remote backup saved at{' '}
-                <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_backup_dir}</code>.
-                {jobState.artifacts.ssh_deployment.http_app_status
-                  ? ` HTTP check: app.json=${jobState.artifacts.ssh_deployment.http_app_status}${
-                      jobState.artifacts.ssh_deployment.http_dashboard_status
-                        ? `, dashboard.json=${jobState.artifacts.ssh_deployment.http_dashboard_status}`
-                        : ''
-                    }${
-                      jobState.artifacts.ssh_deployment.http_fc_status
-                        ? `, formConditions.js=${jobState.artifacts.ssh_deployment.http_fc_status}`
-                        : ''
-                    }.`
-                  : ''}{' '}
-                Hard-refresh Bahmni Clinical Consultation (<strong>Ctrl+Shift+R</strong>).
-              </CardDescription>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-sm text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  SSH Deployment Verified on {jobState.artifacts.ssh_deployment.host}
+                </CardTitle>
+                <CardDescription>
+                  Deployed <code className="text-xs">{(jobState.artifacts.ssh_deployment.deployed_files || []).join(', ')}</code> to{' '}
+                  <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_clinical_dir}</code>. Remote backup saved at{' '}
+                  <code className="text-xs">{jobState.artifacts.ssh_deployment.remote_backup_dir}</code>.
+                  {jobState.artifacts.ssh_deployment.http_app_status
+                    ? ` HTTP check: app.json=${jobState.artifacts.ssh_deployment.http_app_status}${
+                        jobState.artifacts.ssh_deployment.http_dashboard_status
+                          ? `, dashboard.json=${jobState.artifacts.ssh_deployment.http_dashboard_status}`
+                          : ''
+                      }${
+                        jobState.artifacts.ssh_deployment.http_fc_status
+                          ? `, formConditions.js=${jobState.artifacts.ssh_deployment.http_fc_status}`
+                          : ''
+                      }.`
+                    : ''}{' '}
+                  Hard-refresh Bahmni Clinical Consultation (<strong>Ctrl+Shift+R</strong>).
+                </CardDescription>
+              </div>
+              {!isViewer && jobState.artifacts.ssh_deployment.remote_backup_dir && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={rollingBack}
+                  icon={<RotateCcw className="w-3.5 h-3.5 mr-1.5" />}
+                  onClick={() => handleRollbackBackup(jobState.artifacts.ssh_deployment)}
+                  className="shrink-0"
+                >
+                  Rollback to Backup
+                </Button>
+              )}
             </CardHeader>
           </Card>
         )}
@@ -2250,8 +2362,23 @@ const Legacy21ToolsPage = () => {
                 </CardTitle>
                 <CardDescription>
                   Safely merged with this hospital&apos;s existing server configs (all existing rules, tabs, and UI settings preserved; originals saved in{' '}
-                  <code className="text-xs">backup/</code>). Copy merged files to{' '}
-                  <code className="text-xs">/var/www/bahmni_config/openmrs/apps/clinical/</code>.
+                  <code className="text-xs">backup/</code>). Target clinical folder:{' '}
+                  <code className="text-xs">
+                    {(() => {
+                      const activeDep =
+                        selectedToolId === 'cm13_legacy_import'
+                          ? inputs.cm13_deployment_type
+                          : selectedToolId === 'cm17_tabular_import'
+                          ? inputs.cm17_deployment_type
+                          : inputs.cm16_deployment_type;
+                      return activeDep === 'windows_docker'
+                        ? '<bahmni-config>\\openmrs\\apps\\clinical\\'
+                        : activeDep === 'docker'
+                        ? '<bahmni-config>/openmrs/apps/clinical/'
+                        : '/var/www/bahmni_config/openmrs/apps/clinical/';
+                    })()}
+                  </code>
+                  .
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
