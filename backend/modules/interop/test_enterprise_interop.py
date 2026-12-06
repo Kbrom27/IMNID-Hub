@@ -1651,5 +1651,47 @@ def test_dashboard_sync_analytics_all_pathways_and_newborn_counts():
     assert sa["totals"]["newborns_synced"] == 15 + 18 + 14 + 25 + 12 + 11 + 9
     assert sa["totals"]["maternal_or_other_synced"] == 10 + 8
 
+    # Verify 4-domain by_source rollup and daily_series breakdown
+    src_map = {s["id"]: s for s in sa["by_source"]}
+    assert src_map["o3"]["newborns"] == 15 + 18
+    assert src_map["o3"]["rejected"] == 1
+    assert src_map["bahmni"]["newborns"] == 14
+    assert src_map["bahmni"]["maternal_or_other"] == 10
+    assert src_map["smartcare"]["newborns"] == 25
+    assert src_map["data_management"]["newborns"] == 12 + 11 + 9
+
+    today_iso = now[:10]
+    today_row = next(d for d in sa["daily_series"] if d["date"] == today_iso)
+    assert today_row["newborns_synced"] == 15 + 18 + 14 + 25 + 12 + 11 + 9
+    assert today_row["successful"] == sa["totals"]["successful_records"]
+    assert today_row["rejected"] == 1
+    assert today_row["by_source"]["o3"]["newborns"] == 33
+    assert today_row["by_source"]["data_management"]["newborns"] == 32
+
+    # Verify explicit date-window filtering excludes out-of-window dates and source filter isolates module
+    conn = get_db_connection()
+    conn.execute(
+        """
+        INSERT INTO jobs (id, module, action, status, progress, total, success_count, fail_count, message, created_at)
+        VALUES ('j-old-sc', 'smartcare', 'SmartCare to OpenMRS 3.x Migration (Newborn)', 'completed', 100, 10, 7, 3,
+                'Migration completed. Created: 7, Updated: 0, Rejected: 3, Failed: 0', '2026-01-15T10:00:00+00:00')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    r_jan = client.get("/api/dashboard/stats?start_date=2026-01-14&end_date=2026-01-16&source=smartcare")
+    assert r_jan.status_code == 200
+    jan_sa = r_jan.json()["sync_analytics"]
+    assert jan_sa["totals"]["newborns_synced"] == 7
+    assert jan_sa["totals"]["successful_records"] == 7
+    assert jan_sa["totals"]["rejected_records"] == 3
+    assert len(jan_sa["daily_series"]) == 3
+    jan15 = next(d for d in jan_sa["daily_series"] if d["date"] == "2026-01-15")
+    assert jan15["newborns_synced"] == 7
+    assert jan15["rejected"] == 3
+    assert jan15["by_source"]["smartcare"]["rejected"] == 3
+
+
 
 

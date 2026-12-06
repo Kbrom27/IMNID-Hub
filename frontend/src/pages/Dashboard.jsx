@@ -4,20 +4,14 @@ import {
   Server,
   Activity,
   CheckCircle2,
-  XCircle,
-  AlertTriangle,
   RefreshCw,
-  Zap,
-  Database,
-  ArrowLeftRight,
-  Boxes,
-  FileSpreadsheet,
-  Clock,
   ArrowRight,
-  Info,
-  ShieldCheck,
   Play,
-  RotateCcw,
+  Calendar,
+  Download,
+  Filter,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -27,22 +21,61 @@ import {
   OperationsTable,
   AttentionNeeded,
   Tooltip,
-  Skeleton,
   HorizontalBreakdownChart,
   DonutMetricChart,
+  TrendBarAreaChart,
 } from '../ui';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 
+const DATE_PRESETS = [
+  { id: '1', label: 'Today', days: 1 },
+  { id: '7', label: '7D', days: 7 },
+  { id: '14', label: '14D', days: 14 },
+  { id: '30', label: '30D', days: 30 },
+  { id: '90', label: '90D', days: 90 },
+  { id: 'all', label: 'All Time', days: null },
+];
+
+const SOURCE_FILTERS = [
+  { id: 'all', label: 'All Sources' },
+  { id: 'o3', label: 'OpenMRS 3' },
+  { id: 'bahmni', label: 'Bahmni' },
+  { id: 'smartcare', label: 'SmartCare → O3' },
+  { id: 'data_management', label: 'Data Management' },
+];
+
+const DEFAULT_SOURCES = [
+  { id: 'o3', label: 'OpenMRS 3 Pipeline', color: '#0d9488', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'bahmni', label: 'Bahmni Pipeline', color: '#059669', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'smartcare', label: 'SmartCare → O3', color: '#f59e0b', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'data_management', label: 'Data Management', color: '#6366f1', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+];
+
+function fmtIsoDate(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function presetDates(presetId) {
+  if (presetId === 'all') return { start: '', end: '' };
+  const days = Number(presetId) || 14;
+  const end = new Date();
+  const start = new Date();
+  start.setDate(end.getDate() - (days - 1));
+  return { start: fmtIsoDate(start), end: fmtIsoDate(end) };
+}
+
 /**
  * Operations Dashboard Page
- * High-legibility "health-tech operations" cockpit.
- *
- * Scannable in 5 seconds:
- * 1. "Is the system healthy?" -> KPI strip + overall connection counter
- * 2. "What needs my attention?" -> Collapsible "Attention Needed" warning strip
- * 3. "What do I do next?" -> Quick launch module cards + Test All connections
+ * Mature, date-filtered "health-tech operations" cockpit covering:
+ * - System KPIs & Attention Needed alerts
+ * - Unified Date Range + Source Domain filter bar (OpenMRS 3, Bahmni, SmartCare -> O3, Data Management)
+ * - 4 Clickable Domain Scorecards (Newborns, Successful, Rejected, Success Rate %)
+ * - Interactive Daily Sync Timeline (Newborns Synced, Successful, Rejected by Date) + Daily Ledger + CSV Export
+ * - 8-Pathway Pipeline Comparison + Transfer Method Share Donut
+ * - Recent Operations & Live Server Status
  */
 const Dashboard = () => {
   const { authHeader } = useAuth();
@@ -60,14 +93,52 @@ const Dashboard = () => {
   const [stats, setStats] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [loadingStats, setLoadingStats] = useState(true);
-  const [cohortMode, setCohortMode] = useState('newborns'); // 'newborns' | 'all'
 
-  // Load backend stats and job executions
+  // Unified Analytics Filters
+  const [datePreset, setDatePreset] = useState('14');
+  const initialRange = useMemo(() => presetDates('14'), []);
+  const [startDate, setStartDate] = useState(initialRange.start);
+  const [endDate, setEndDate] = useState(initialRange.end);
+  const [sourceFilter, setSourceFilter] = useState('all'); // all | o3 | bahmni | smartcare | data_management
+  const [cohortMode, setCohortMode] = useState('newborns'); // newborns | all
+  const [showLedger, setShowLedger] = useState(true);
+  const [showZeroDays, setShowZeroDays] = useState(false);
+
+  const handleSelectPreset = (presetId) => {
+    setDatePreset(presetId);
+    const { start, end } = presetDates(presetId);
+    setStartDate(start);
+    setEndDate(end);
+  };
+
+  const handleCustomStart = (val) => {
+    setDatePreset('custom');
+    setStartDate(val);
+  };
+
+  const handleCustomEnd = (val) => {
+    setDatePreset('custom');
+    setEndDate(val);
+  };
+
+  // Load backend stats (with active date & source filters) and job executions
   const loadStatsAndJobs = useCallback(async () => {
     try {
       const headers = authHeader();
+      const params = new URLSearchParams();
+      if (sourceFilter && sourceFilter !== 'all') params.set('source', sourceFilter);
+      if (datePreset === 'all') {
+        // omit start/end/days for All Time
+      } else if (startDate || endDate) {
+        if (startDate) params.set('start_date', startDate);
+        if (endDate) params.set('end_date', endDate);
+      } else if (datePreset !== 'custom') {
+        params.set('days', datePreset);
+      }
+      const statsUrl = `/api/dashboard/stats${params.toString() ? `?${params.toString()}` : ''}`;
+
       const [statsRes, jobsRes] = await Promise.all([
-        fetch('/api/dashboard/stats', { headers }),
+        fetch(statsUrl, { headers }),
         fetch('/api/jobs', { headers }),
       ]);
       if (statsRes.ok) setStats(await statsRes.json());
@@ -80,7 +151,7 @@ const Dashboard = () => {
     } finally {
       setLoadingStats(false);
     }
-  }, [authHeader]);
+  }, [authHeader, datePreset, startDate, endDate, sourceFilter]);
 
   useEffect(() => {
     loadStatsAndJobs();
@@ -97,8 +168,6 @@ const Dashboard = () => {
   const totalJobsCount = stats?.job_stats?.total ?? jobs.length;
   const completedJobsCount =
     stats?.job_stats?.completed ?? jobs.filter((j) => j.status === 'completed').length;
-  const failedJobsCount =
-    stats?.job_stats?.failed ?? jobs.filter((j) => j.status === 'failed' || j.status === 'canceled').length;
   const runningJobsCount = jobs.filter((j) => j.status === 'running').length;
 
   const successRate =
@@ -111,8 +180,40 @@ const Dashboard = () => {
   }, [jobs]);
 
   const syncAnalytics = stats?.sync_analytics || null;
+  const sourceCards = syncAnalytics?.by_source || DEFAULT_SOURCES;
+  const dailySeries = useMemo(() => syncAnalytics?.daily_series || [], [syncAnalytics]);
 
-  // Chart 1: Synced Newborns & Patients across all 8 pipelines (O3, Bahmni, SmartCare, DHIS2, NCF/REDCap)
+  // Daily chart points: primary = Newborns, middle = Maternal/Other (when All Patients), secondary = Rejected
+  const dailyChartData = useMemo(() => {
+    return dailySeries.map((day) => ({
+      date: day.date,
+      label: day.label,
+      primary: Number(day.newborns_synced || 0),
+      middle: cohortMode === 'all' ? Number(day.maternal_or_other_synced || 0) : 0,
+      secondary: Number(day.rejected || 0),
+      successful: Number(day.successful || 0),
+      newborns: Number(day.newborns_synced || 0),
+      maternal: Number(day.maternal_or_other_synced || 0),
+      rejected: Number(day.rejected || 0),
+      runs: Number(day.runs || 0),
+      by_source: day.by_source || {},
+    }));
+  }, [dailySeries, cohortMode]);
+
+  // Daily ledger rows (reverse chronological so newest date is on top)
+  const dailyLedgerRows = useMemo(() => {
+    const rev = [...dailySeries].reverse();
+    if (showZeroDays) return rev;
+    return rev.filter(
+      (d) =>
+        Number(d.newborns_synced || 0) > 0 ||
+        Number(d.successful || 0) > 0 ||
+        Number(d.rejected || 0) > 0 ||
+        Number(d.runs || 0) > 0
+    );
+  }, [dailySeries, showZeroDays]);
+
+  // Chart 2: Pathway Breakdown (filtered by date & source)
   const pathwayChartItems = useMemo(() => {
     const pathways = syncAnalytics?.pathways || [
       { id: 'o3_full_sync', label: 'OpenMRS 3 → DHIS2 (Full Sync)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
@@ -157,7 +258,7 @@ const Dashboard = () => {
     });
   }, [syncAnalytics, cohortMode]);
 
-  // Chart 2: Synced Volume Share by Source & Method (Full Sync vs Export/Import vs SmartCare vs Offline->Online DHIS2)
+  // Chart 3: Transfer Method Donut (scoped to active date & source)
   const methodDonutSegments = useMemo(() => {
     const methods = syncAnalytics?.by_method || [
       { id: 'emr_full_sync', label: 'O3 & Bahmni Full Sync', color: '#0d9488', newborns: 0, total: 0 },
@@ -173,12 +274,80 @@ const Dashboard = () => {
     }));
   }, [syncAnalytics, cohortMode]);
 
-  const totalSyncedCenter = useMemo(() => {
-    if (cohortMode === 'newborns') {
-      return Number(syncAnalytics?.totals?.newborns_synced || 0);
-    }
-    return Number(syncAnalytics?.totals?.total_records_synced || 0);
-  }, [syncAnalytics, cohortMode]);
+  const periodTotals = syncAnalytics?.totals || {
+    newborns_synced: 0,
+    maternal_or_other_synced: 0,
+    successful_records: 0,
+    rejected_records: 0,
+    success_rate_pct: 100.0,
+    total_sync_runs: 0,
+  };
+
+  const totalSyncedCenter =
+    cohortMode === 'newborns'
+      ? Number(periodTotals.newborns_synced || 0)
+      : Number(periodTotals.successful_records || 0);
+
+  const handleExportDailyCsv = () => {
+    const headers = [
+      'Date',
+      'Newborns Synced',
+      'Maternal/Other Synced',
+      'Successful Total',
+      'Rejected Total',
+      'Success Rate (%)',
+      'O3 Newborns',
+      'O3 Successful',
+      'O3 Rejected',
+      'Bahmni Newborns',
+      'Bahmni Successful',
+      'Bahmni Rejected',
+      'SmartCare Newborns',
+      'SmartCare Successful',
+      'SmartCare Rejected',
+      'Data Mgmt Newborns',
+      'Data Mgmt Successful',
+      'Data Mgmt Rejected',
+    ];
+    const lines = [headers.join(',')];
+    dailySeries.forEach((d) => {
+      const succ = Number(d.successful || 0);
+      const rej = Number(d.rejected || 0);
+      const rate = succ + rej > 0 ? ((succ / (succ + rej)) * 100).toFixed(1) : '100.0';
+      const s = d.by_source || {};
+      const row = [
+        d.date,
+        d.newborns_synced || 0,
+        d.maternal_or_other_synced || 0,
+        succ,
+        rej,
+        rate,
+        s.o3?.newborns || 0,
+        s.o3?.successful || 0,
+        s.o3?.rejected || 0,
+        s.bahmni?.newborns || 0,
+        s.bahmni?.successful || 0,
+        s.bahmni?.rejected || 0,
+        s.smartcare?.newborns || 0,
+        s.smartcare?.successful || 0,
+        s.smartcare?.rejected || 0,
+        s.data_management?.newborns || 0,
+        s.data_management?.successful || 0,
+        s.data_management?.rejected || 0,
+      ];
+      lines.push(row.join(','));
+    });
+    const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `imnid_daily_sync_report_${startDate || 'all'}_to_${endDate || 'now'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const activeSourceLabel =
+    SOURCE_FILTERS.find((f) => f.id === sourceFilter)?.label || 'All Sources';
 
   return (
     <div className="space-y-6 w-full">
@@ -188,7 +357,6 @@ const Dashboard = () => {
         breadcrumbs={[{ label: t('nav.overview', 'Overview'), to: '/' }]}
         actions={
           <>
-            {/* Refresh Control with Relative Time indicator */}
             <Tooltip content="Refresh telemetry now">
               <button
                 type="button"
@@ -208,7 +376,6 @@ const Dashboard = () => {
               </button>
             </Tooltip>
 
-            {/* Primary Action Button: Test All Connections */}
             <Button
               variant="primary"
               onClick={testAll}
@@ -225,7 +392,6 @@ const Dashboard = () => {
 
       {/* 2. KPI Cards Row (4 Columns in Responsive Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-        {/* KPI 1: Total Executions */}
         <KpiCard
           title={t('dashboard.totalExecutions', 'Total Executions')}
           value={totalJobsCount}
@@ -233,8 +399,6 @@ const Dashboard = () => {
           variant="slate"
           loading={loadingStats}
         />
-
-        {/* KPI 2: Successful Executions with % Rate inline */}
         <KpiCard
           title={t('dashboard.successful', 'Successful')}
           value={completedJobsCount}
@@ -243,8 +407,6 @@ const Dashboard = () => {
           variant="emerald"
           loading={loadingStats}
         />
-
-        {/* KPI 3: Active Workers in Running Threadpool */}
         <KpiCard
           title={t('dashboard.activeWorkers', 'Active Workers')}
           value={runningJobsCount}
@@ -259,8 +421,6 @@ const Dashboard = () => {
             ) : null
           }
         />
-
-        {/* KPI 4: Configured Servers (5/7 with semantic status colors per Section C) */}
         <KpiCard
           title={t('dashboard.configuredServers', 'Configured Servers')}
           value={`${summary.connectedCount}/${summary.totalCount}`}
@@ -270,31 +430,63 @@ const Dashboard = () => {
         />
       </div>
 
-      {/* 3. Attention Needed Strip (Single-line summary bar) */}
+      {/* 3. Attention Needed Strip */}
       <AttentionNeeded
         offlineServers={summary.offlineSystems}
         failedJobs={failedJobsList}
         onTestServer={testSingle}
       />
 
-      {/* 3b. Synced Newborns & Patients by Source Pathway & Method */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6">
-        <div className="lg:col-span-7">
-          <HorizontalBreakdownChart
-            title={
-              cohortMode === 'newborns'
-                ? t('dashboard.pathwayTitleNewborns', 'Newborns Synced by Pipeline & Method')
-                : t('dashboard.pathwayTitleAll', 'Newborns & Patients Synced by Pipeline & Method')
-            }
-            subtitle={t(
-              'dashboard.pathwaySubtitle',
-              'OpenMRS 3, Bahmni (Full Sync & Export/Import), SmartCare → O3, Offline → Online DHIS2 & NCF'
-            )}
-            items={pathwayChartItems}
-            valueSuffix={cohortMode === 'newborns' ? ' nb' : ' rec'}
-            primaryLegend="Newborns (NICU / NCF / NID)"
-            secondaryLegend={cohortMode === 'all' ? 'Maternal / Other Patients' : undefined}
-            headerAction={
+      {/* 4. Mature Date-Filtered Sync Command Center */}
+      <section aria-label="Date-filtered sync analytics" className="space-y-4">
+        {/* 4a. Unified Command Filter Bar (Date Presets + Date Pickers + Source Filter + Cohort + CSV Export) */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 shadow-card space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                Date Window:
+              </span>
+              <div
+                role="group"
+                aria-label="Date range presets"
+                className="inline-flex flex-wrap rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+              >
+                {DATE_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleSelectPreset(p.id)}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      datePreset === p.id
+                        ? 'bg-teal-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 text-xs">
+                <input
+                  type="date"
+                  aria-label="Analytics start date"
+                  value={startDate}
+                  onChange={(e) => handleCustomStart(e.target.value)}
+                  className="h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+                <span className="text-slate-400">to</span>
+                <input
+                  type="date"
+                  aria-label="Analytics end date"
+                  value={endDate}
+                  onChange={(e) => handleCustomEnd(e.target.value)}
+                  className="h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
                 aria-label="Filter synced cohort"
@@ -323,43 +515,279 @@ const Dashboard = () => {
                   All Patients
                 </button>
               </div>
-            }
-          />
-        </div>
-        <div className="lg:col-span-5">
-          <DonutMetricChart
-            title={
-              cohortMode === 'newborns'
-                ? t('dashboard.methodTitleNewborns', 'Newborns Synced by Transfer Method')
-                : t('dashboard.methodTitleAll', 'Synced Records by Transfer Method')
-            }
-            subtitle={t(
-              'dashboard.methodSubtitle',
-              'Share across Full Sync, Export/Import, SmartCare Migration & Offline → Online DHIS2'
-            )}
-            segments={methodDonutSegments}
-            centerValue={totalSyncedCenter.toLocaleString()}
-            centerLabel={cohortMode === 'newborns' ? 'Newborns' : 'Patients'}
-          />
-        </div>
-      </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Download className="w-3.5 h-3.5" />}
+                onClick={handleExportDailyCsv}
+              >
+                Export Daily CSV
+              </Button>
+            </div>
+          </div>
 
-      {/* 4. Two-Column Operational Layout:
-          - Left (7 of 12 columns): Recent Operations Table (8 single-row items)
-          - Right (5 of 12 columns): Server Status (single-row tiles with matching header)
-      */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+                <Filter className="w-3.5 h-3.5" />
+                Pipeline Scope:
+              </span>
+              {SOURCE_FILTERS.map((sf) => (
+                <button
+                  key={sf.id}
+                  type="button"
+                  onClick={() => setSourceFilter(sf.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    sourceFilter === sf.id
+                      ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200 border-teal-400 dark:border-teal-700'
+                      : 'bg-slate-50 dark:bg-slate-850 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {sf.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
+              <span className="text-teal-700 dark:text-teal-400 font-bold">
+                Newborns: {Number(periodTotals.newborns_synced || 0).toLocaleString()}
+              </span>
+              <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                Successful: {Number(periodTotals.successful_records || 0).toLocaleString()}
+              </span>
+              <span className="text-rose-600 dark:text-rose-400 font-bold">
+                Rejected: {Number(periodTotals.rejected_records || 0).toLocaleString()}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
+                {periodTotals.success_rate_pct ?? 100}% rate
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* 4b. 4 Clickable Source-Domain Scorecards (OpenMRS 3, Bahmni, SmartCare -> O3, Data Management) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          {sourceCards.map((sc) => {
+            const isSelected = sourceFilter === sc.id;
+            return (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => setSourceFilter(isSelected ? 'all' : sc.id)}
+                className={`text-left p-4 rounded-xl border transition-all cursor-pointer shadow-card ${
+                  isSelected
+                    ? 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-500 ring-1 ring-teal-500/40'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-teal-400/70 dark:hover:border-teal-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: sc.color }} />
+                    {sc.label}
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full ${
+                      sc.rejected > 0
+                        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                        : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    }`}
+                  >
+                    {sc.success_rate_pct}%
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
+                  <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
+                    <div className="text-sm font-bold text-teal-700 dark:text-teal-400">
+                      {Number(sc.newborns || 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] font-sans text-slate-500">Newborns</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
+                    <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                      {Number(sc.successful || 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] font-sans text-slate-500">Success</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
+                    <div
+                      className={`text-sm font-bold ${
+                        sc.rejected > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {Number(sc.rejected || 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] font-sans text-slate-500">Rejected</div>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 4c. Interactive Daily Sync Timeline (Newborns, Successful & Rejected by Date) */}
+        <TrendBarAreaChart
+          title={`Daily Sync Activity by Date — ${activeSourceLabel}`}
+          subtitle="Day-by-day newborns synced, successful records, and rejected records (hover or click any date bar to pin breakdown)"
+          data={dailyChartData}
+          primaryLabel="Newborns Synced"
+          middleLabel={cohortMode === 'all' ? 'Maternal / Other' : ''}
+          secondaryLabel="Rejected"
+          primaryColor="#0d9488"
+          middleColor="#0284c7"
+          secondaryColor="#e11d48"
+          height={196}
+          emptyText={`No completed sync records found for ${activeSourceLabel} in the selected date window.`}
+          renderPointDetail={(pt) => {
+            const s = pt.by_source || {};
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                <div className="flex flex-wrap items-center gap-3 font-semibold text-slate-800 dark:text-slate-100">
+                  <span className="px-2 py-0.5 rounded bg-teal-600 text-white text-[10px]">
+                    {pt.date}
+                  </span>
+                  <span className="text-teal-700 dark:text-teal-400">Newborns: {pt.newborns}</span>
+                  <span className="text-emerald-700 dark:text-emerald-400">Successful: {pt.successful}</span>
+                  <span className="text-rose-600 dark:text-rose-400">Rejected: {pt.rejected}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                  <span>O3: {s.o3?.newborns || 0}nb/{s.o3?.successful || 0}ok{s.o3?.rejected ? `/${s.o3.rejected}rej` : ''}</span>
+                  <span>·</span>
+                  <span>Bahmni: {s.bahmni?.newborns || 0}nb/{s.bahmni?.successful || 0}ok{s.bahmni?.rejected ? `/${s.bahmni.rejected}rej` : ''}</span>
+                  <span>·</span>
+                  <span>SmartCare: {s.smartcare?.newborns || 0}nb/{s.smartcare?.successful || 0}ok{s.smartcare?.rejected ? `/${s.smartcare.rejected}rej` : ''}</span>
+                  <span>·</span>
+                  <span>Data Mgmt: {s.data_management?.newborns || 0}nb/{s.data_management?.successful || 0}ok{s.data_management?.rejected ? `/${s.data_management.rejected}rej` : ''}</span>
+                </div>
+              </div>
+            );
+          }}
+        />
+
+        {/* 4d. Collapsible Daily Sync Ledger Table (Date -> Newborns / Successful / Rejected / 4 Domains) */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-card overflow-hidden">
+          <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLedger((prev) => !prev)}
+              className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer"
+            >
+              {showLedger ? <ChevronUp className="w-4 h-4 text-teal-600" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+              <span>Daily Sync Breakdown Ledger ({dailyLedgerRows.length} day{dailyLedgerRows.length === 1 ? '' : 's'})</span>
+            </button>
+            {showLedger && (
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showZeroDays}
+                  onChange={(e) => setShowZeroDays(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                />
+                Show inactive dates
+              </label>
+            )}
+          </div>
+
+          {showLedger && (
+            <div className="overflow-x-auto max-h-[260px]">
+              <table className="w-full text-left text-xs font-mono tabular-nums">
+                <thead className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-sans uppercase text-[10px] sticky top-0">
+                  <tr>
+                    <th className="px-4 py-2.5">Date</th>
+                    <th className="px-3 py-2.5 text-right">Newborns</th>
+                    <th className="px-3 py-2.5 text-right">Successful</th>
+                    <th className="px-3 py-2.5 text-right">Rejected</th>
+                    <th className="px-3 py-2.5 text-right">Rate</th>
+                    <th className="px-3 py-2.5 text-right">OpenMRS 3</th>
+                    <th className="px-3 py-2.5 text-right">Bahmni</th>
+                    <th className="px-3 py-2.5 text-right">SmartCare → O3</th>
+                    <th className="px-4 py-2.5 text-right">Data Mgmt</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {dailyLedgerRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-6 text-center font-sans text-slate-400">
+                        No completed sync activity in this date window. Toggle &ldquo;Show inactive dates&rdquo; or widen the date range.
+                      </td>
+                    </tr>
+                  ) : (
+                    dailyLedgerRows.map((d) => {
+                      const succ = Number(d.successful || 0);
+                      const rej = Number(d.rejected || 0);
+                      const rate = succ + rej > 0 ? ((succ / (succ + rej)) * 100).toFixed(1) : '100.0';
+                      const s = d.by_source || {};
+                      const fmtCell = (obj) => {
+                        const nb = Number(obj?.newborns || 0);
+                        const ok = Number(obj?.successful || 0);
+                        const r = Number(obj?.rejected || 0);
+                        if (ok === 0 && r === 0) return '—';
+                        return `${cohortMode === 'newborns' ? nb : ok}${r > 0 ? ` (${r} rej)` : ''}`;
+                      };
+                      return (
+                        <tr key={d.date} className="hover:bg-slate-50/70 dark:hover:bg-slate-850/60">
+                          <td className="px-4 py-2 font-semibold text-slate-800 dark:text-slate-100">{d.date}</td>
+                          <td className="px-3 py-2 text-right font-bold text-teal-700 dark:text-teal-400">{d.newborns_synced || 0}</td>
+                          <td className="px-3 py-2 text-right font-bold text-emerald-700 dark:text-emerald-400">{succ}</td>
+                          <td className={`px-3 py-2 text-right font-bold ${rej > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>{rej}</td>
+                          <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{rate}%</td>
+                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.o3)}</td>
+                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.bahmni)}</td>
+                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.smartcare)}</td>
+                          <td className="px-4 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.data_management)}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* 4e. Two Complementary Pathway & Transfer Method Charts (7/5 Grid) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6">
+          <div className="lg:col-span-7">
+            <HorizontalBreakdownChart
+              title={
+                cohortMode === 'newborns'
+                  ? t('dashboard.pathwayTitleNewborns', 'Newborns Synced by Pipeline & Method')
+                  : t('dashboard.pathwayTitleAll', 'Newborns & Patients Synced by Pipeline & Method')
+              }
+              subtitle={`${activeSourceLabel} • ${startDate && endDate ? `${startDate} to ${endDate}` : 'All Time'}`}
+              items={pathwayChartItems}
+              valueSuffix={cohortMode === 'newborns' ? ' nb' : ' rec'}
+              primaryLegend="Newborns (NICU / NCF / NID)"
+              secondaryLegend={cohortMode === 'all' ? 'Maternal / Other Patients' : undefined}
+            />
+          </div>
+          <div className="lg:col-span-5">
+            <DonutMetricChart
+              title={
+                cohortMode === 'newborns'
+                  ? t('dashboard.methodTitleNewborns', 'Newborns Synced by Transfer Method')
+                  : t('dashboard.methodTitleAll', 'Synced Records by Transfer Method')
+              }
+              subtitle={`${activeSourceLabel} • ${periodTotals.rejected_records || 0} rejected in window`}
+              segments={methodDonutSegments}
+              centerValue={totalSyncedCenter.toLocaleString()}
+              centerLabel={cohortMode === 'newborns' ? 'Newborns' : 'Patients'}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Two-Column Operational Layout: Recent Operations & Server Status */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
-        {/* Left Column: Recent Operations (7 Columns) */}
         <section aria-label="Recent operations" className="lg:col-span-7 xl:col-span-7">
           <OperationsTable jobs={jobs} limit={8} />
         </section>
 
-        {/* Right Column: Server Status (5 Columns) with identical panel styling */}
         <section aria-label="Server status" className="lg:col-span-5 xl:col-span-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
-                Server Status
+                {t('dashboard.serverStatus', 'Server Status')}
               </h2>
               <span className="text-xs font-sans tabular-nums font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                 {summary.totalCount}

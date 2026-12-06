@@ -9,20 +9,34 @@ export const TrendBarAreaChart = ({
   title,
   subtitle,
   primaryLabel = 'Success',
+  middleLabel = '',
   secondaryLabel = 'Failed',
   primaryColor = '#0d9488',
+  middleColor = '#0284c7',
   secondaryColor = '#e11d48',
+  headerAction,
+  renderPointDetail,
   emptyText = 'No operational trend data recorded yet.',
-  height = 176,
+  height = 188,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState(null);
+  const [pinnedIdx, setPinnedIdx] = useState(null);
 
   const safeData = useMemo(() => (Array.isArray(data) ? data : []), [data]);
-  const hasValues = safeData.some((d) => Number(d.primary || 0) > 0 || Number(d.secondary || 0) > 0);
+  const hasValues = safeData.some(
+    (d) =>
+      Number(d.primary || 0) > 0 ||
+      Number(d.middle || 0) > 0 ||
+      Number(d.secondary || 0) > 0
+  );
 
   const maxVal = useMemo(() => {
     const rawMax = safeData.reduce(
-      (acc, d) => Math.max(acc, Number(d.primary || 0) + Number(d.secondary || 0)),
+      (acc, d) =>
+        Math.max(
+          acc,
+          Number(d.primary || 0) + Number(d.middle || 0) + Number(d.secondary || 0)
+        ),
       0
     );
     if (rawMax <= 4) return 4;
@@ -30,15 +44,16 @@ export const TrendBarAreaChart = ({
     return Math.ceil(rawMax / magnitude) * magnitude;
   }, [safeData]);
 
-  const width = 560;
-  const padLeft = 34;
+  const width = 680;
+  const padLeft = 36;
   const padRight = 14;
   const padTop = 14;
   const padBottom = 26;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const activePoint = hoveredIdx !== null && safeData[hoveredIdx] ? safeData[hoveredIdx] : null;
+  const focusedIdx = hoveredIdx !== null ? hoveredIdx : pinnedIdx;
+  const activePoint = focusedIdx !== null && safeData[focusedIdx] ? safeData[focusedIdx] : null;
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3">
@@ -53,33 +68,55 @@ export const TrendBarAreaChart = ({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
           )}
         </div>
-        <div className="flex items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: primaryColor }} />
-            {primaryLabel}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: secondaryColor }} />
-            {secondaryLabel}
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: primaryColor }} />
+              {primaryLabel}
+            </span>
+            {middleLabel && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: middleColor }} />
+                {middleLabel}
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: secondaryColor }} />
+              {secondaryLabel}
+            </span>
+          </div>
+          {headerAction && <div className="shrink-0">{headerAction}</div>}
         </div>
       </div>
 
-      {/* Live hover readout strip */}
-      <div className="h-5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+      {/* Live hover / click-pinned readout strip */}
+      <div className="min-h-[24px] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-850/70 px-3 py-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
         {activePoint ? (
-          <div className="flex items-center gap-3 text-slate-700 dark:text-slate-200 font-semibold">
-            <span>{activePoint.label}</span>
-            <span style={{ color: primaryColor }}>
-              {primaryLabel}: {activePoint.primary}
-            </span>
-            <span style={{ color: secondaryColor }}>
-              {secondaryLabel}: {activePoint.secondary}
-            </span>
-            {activePoint.meta && <span className="text-slate-400 font-normal">({activePoint.meta})</span>}
-          </div>
+          renderPointDetail ? (
+            renderPointDetail(activePoint)
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 text-slate-700 dark:text-slate-200 font-semibold">
+              <span>{activePoint.date || activePoint.label}</span>
+              <span style={{ color: primaryColor }}>
+                {primaryLabel}: {activePoint.primary}
+              </span>
+              {middleLabel && (
+                <span style={{ color: middleColor }}>
+                  {middleLabel}: {activePoint.middle || 0}
+                </span>
+              )}
+              <span style={{ color: secondaryColor }}>
+                {secondaryLabel}: {activePoint.secondary}
+              </span>
+              {activePoint.meta && <span className="text-slate-400 font-normal">({activePoint.meta})</span>}
+            </div>
+          )
         ) : (
-          <span>{hasValues ? 'Hover any bar to inspect exact counts' : ''}</span>
+          <span>
+            {hasValues
+              ? 'Hover or click any date bar to inspect daily newborns synced, successful, and rejected counts by source'
+              : 'No sync records in the selected date window'}
+          </span>
         )}
       </div>
 
@@ -96,7 +133,7 @@ export const TrendBarAreaChart = ({
             viewBox={`0 0 ${width} ${height}`}
             role="img"
             aria-label={title || 'Operational trend chart'}
-            className="w-full h-auto min-w-[320px] select-none"
+            className="w-full h-auto min-w-[360px] select-none"
           >
             {/* Horizontal grid lines & Y-axis labels */}
             {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
@@ -125,41 +162,51 @@ export const TrendBarAreaChart = ({
               );
             })}
 
-            {/* Stacked bars */}
+            {/* Stacked bars (Primary -> Middle -> Secondary) */}
             {safeData.map((d, idx) => {
               const step = plotW / Math.max(safeData.length, 1);
-              const barW = Math.min(26, Math.max(8, step * 0.62));
+              const barW = Math.min(28, Math.max(6, step * 0.64));
               const cx = padLeft + step * idx + step / 2;
               const x = cx - barW / 2;
 
               const pVal = Math.max(0, Number(d.primary || 0));
+              const mVal = Math.max(0, Number(d.middle || 0));
               const sVal = Math.max(0, Number(d.secondary || 0));
               const pH = (pVal / maxVal) * plotH;
+              const mH = (mVal / maxVal) * plotH;
               const sH = (sVal / maxVal) * plotH;
 
               const pY = padTop + plotH - pH;
-              const sY = pY - sH;
-              const isHovered = hoveredIdx === idx;
+              const mY = pY - mH;
+              const sY = mY - sH;
+              const isFocused = focusedIdx === idx;
+              const isPinned = pinnedIdx === idx;
               const showTick =
-                safeData.length <= 8 ||
+                safeData.length <= 10 ||
                 idx === 0 ||
                 idx === safeData.length - 1 ||
-                idx % Math.ceil(safeData.length / 7) === 0;
+                idx % Math.ceil(safeData.length / 8) === 0;
 
               return (
                 <g
-                  key={`${d.label}-${idx}`}
+                  key={`${d.date || d.label}-${idx}`}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
+                  onClick={() => setPinnedIdx((prev) => (prev === idx ? null : idx))}
                   className="cursor-pointer"
                 >
-                  {/* Transparent hit target */}
                   <rect
                     x={padLeft + step * idx}
                     y={padTop}
                     width={step}
                     height={plotH + padBottom}
-                    fill={isHovered ? 'rgba(20, 184, 166, 0.08)' : 'transparent'}
+                    fill={
+                      isPinned
+                        ? 'rgba(13, 148, 136, 0.14)'
+                        : isFocused
+                        ? 'rgba(20, 184, 166, 0.08)'
+                        : 'transparent'
+                    }
                     rx="4"
                   />
                   {pH > 0 && (
@@ -168,9 +215,20 @@ export const TrendBarAreaChart = ({
                       y={pY}
                       width={barW}
                       height={pH}
-                      rx="3"
+                      rx="2.5"
                       fill={primaryColor}
-                      opacity={hoveredIdx === null || isHovered ? 0.92 : 0.45}
+                      opacity={focusedIdx === null || isFocused ? 0.94 : 0.45}
+                    />
+                  )}
+                  {mH > 0 && (
+                    <rect
+                      x={x}
+                      y={mY}
+                      width={barW}
+                      height={mH}
+                      rx="2.5"
+                      fill={middleColor}
+                      opacity={focusedIdx === null || isFocused ? 0.9 : 0.45}
                     />
                   )}
                   {sH > 0 && (
@@ -179,9 +237,9 @@ export const TrendBarAreaChart = ({
                       y={sY}
                       width={barW}
                       height={sH}
-                      rx="3"
+                      rx="2.5"
                       fill={secondaryColor}
-                      opacity={hoveredIdx === null || isHovered ? 0.95 : 0.5}
+                      opacity={focusedIdx === null || isFocused ? 0.95 : 0.5}
                     />
                   )}
                   {showTick && (
@@ -189,7 +247,11 @@ export const TrendBarAreaChart = ({
                       x={cx}
                       y={height - 6}
                       textAnchor="middle"
-                      className="fill-slate-400 dark:fill-slate-500 text-[10px] font-mono"
+                      className={`text-[10px] font-mono ${
+                        isFocused
+                          ? 'fill-teal-700 dark:fill-teal-300 font-bold'
+                          : 'fill-slate-400 dark:fill-slate-500'
+                      }`}
                     >
                       {d.label}
                     </text>

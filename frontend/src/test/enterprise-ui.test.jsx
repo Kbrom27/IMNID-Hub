@@ -16,14 +16,24 @@ describe('Enterprise SVG Charts', () => {
     const { rerender } = render(
       <TrendBarAreaChart
         title="14-Day Trend"
+        primaryLabel="Newborns"
+        middleLabel="Maternal"
+        secondaryLabel="Rejected"
         data={[
-          { label: 'Dec 05', primary: 8, secondary: 1 },
-          { label: 'Dec 06', primary: 12, secondary: 0 },
+          { date: '2026-12-05', label: 'Dec 05', primary: 8, middle: 4, secondary: 1 },
+          { date: '2026-12-06', label: 'Dec 06', primary: 12, middle: 2, secondary: 0 },
         ]}
+        renderPointDetail={(pt) => (
+          <div data-testid="pinned-detail">
+            {pt.date}: {pt.primary} nb / {pt.secondary} rej
+          </div>
+        )}
       />
     );
     expect(screen.getByText('14-Day Trend')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: '14-Day Trend' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Dec 05'));
+    expect(screen.getByTestId('pinned-detail')).toHaveTextContent('2026-12-05: 8 nb / 1 rej');
 
     rerender(<TrendBarAreaChart title="Empty Trend" data={[]} emptyText="Nothing yet" />);
     expect(screen.getByText('Nothing yet')).toBeInTheDocument();
