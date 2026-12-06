@@ -3,13 +3,11 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import InteropIndex from './interop/InteropIndex';
 import BahmniPage from './interop/BahmniPage';
 import Openmrs3Page from './interop/Openmrs3Page';
-import ValueMappingsPage from './interop/ValueMappingsPage';
 import MediatorPage from './interop/MediatorPage';
 
 const SUBPAGES = {
   bahmni: BahmniPage,
   o3: Openmrs3Page,
-  mappings: ValueMappingsPage,
   mediator: MediatorPage,
 };
 

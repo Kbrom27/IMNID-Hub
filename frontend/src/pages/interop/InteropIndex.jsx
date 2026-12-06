@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeftRight, Database, Table, Activity, ArrowRight } from 'lucide-react';
+import { ArrowLeftRight, Database, Activity, ArrowRight } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
 
 const INTEROP_MODULES = [
@@ -21,12 +21,6 @@ const INTEROP_MODULES = [
     title: 'Mediator & Checkpoints',
     icon: Activity,
     path: '/interop/mediator',
-  },
-  {
-    id: 'mappings',
-    title: 'Value Mappings Editor',
-    icon: Table,
-    path: '/interop/mappings',
   },
 ];
 
@@ -56,8 +50,8 @@ const InteropIndex = () => {
         ]}
       />
 
-      {/* Hub Cards Grid - Balanced 2-Column Standard Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+      {/* Hub Cards Grid - Balanced 3-Column Standard Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
         {INTEROP_MODULES.map((item) => {
           const Icon = item.icon;
           return (

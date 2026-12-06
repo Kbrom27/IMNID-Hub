@@ -40,7 +40,6 @@ const SEARCH_ITEMS = [
   { label: 'OpenMRS 3 Pipeline', desc: 'FHIR/REST extraction to DHIS2 Tracker', to: '/interop/o3', icon: ArrowLeftRight, category: 'Interoperability' },
   { label: 'Bahmni Pipeline', desc: 'Legacy Bahmni SQL to DHIS2 sync', to: '/interop/bahmni', icon: ArrowLeftRight, category: 'Interoperability' },
   { label: 'Mediator Control', desc: 'FastAPI sync microservice management', to: '/interop/mediator', icon: Server, category: 'Interoperability' },
-  { label: 'Value Mappings', desc: 'EMR to DHIS2 concept and code mappings', to: '/interop/mappings', icon: ArrowLeftRight, category: 'Interoperability' },
 
   { label: 'SmartCare to OpenMRS 3', desc: 'Demographics and clinical migration pipeline', to: '/smartcare', icon: Zap, category: 'Migration' },
   { label: 'OpenMRS 3.x Schema Tools', desc: 'Forms, schemas, and concept set exporters', to: '/concepts/3x', icon: Boxes, category: 'Concepts' },

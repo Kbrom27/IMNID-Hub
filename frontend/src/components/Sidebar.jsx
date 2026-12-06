@@ -62,12 +62,11 @@ const NAV_GROUPS = [
         to: '/interop',
         label: 'EMR-DHIS2 Pipelines',
         icon: ArrowLeftRight,
-        badgeCount: 4,
+        badgeCount: 3,
         subItems: [
           { label: 'OpenMRS 3 Pipeline', to: '/interop/o3' },
           { label: 'Bahmni Pipeline', to: '/interop/bahmni' },
           { label: 'Mediator Control', to: '/interop/mediator' },
-          { label: 'Value Mappings', to: '/interop/mappings' },
         ],
       },
     ],
