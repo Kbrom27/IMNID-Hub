@@ -25,10 +25,12 @@ export const KpiCard = ({
   badge,
   className = '',
 }) => {
+  const skyIcon = 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border-sky-200 dark:border-sky-900';
   const iconVariants = {
     teal: 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 border-teal-200 dark:border-teal-900',
     emerald: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900',
-    blue: 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900',
+    sky: skyIcon,
+    blue: skyIcon,
     rose: 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-900',
     amber: 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-900',
     slate: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700',
@@ -37,10 +39,21 @@ export const KpiCard = ({
   const textVariants = {
     teal: 'text-teal-700 dark:text-teal-300',
     emerald: 'text-emerald-700 dark:text-emerald-300',
-    blue: 'text-blue-700 dark:text-blue-300',
+    sky: 'text-sky-700 dark:text-sky-300',
+    blue: 'text-sky-700 dark:text-sky-300',
     rose: 'text-rose-700 dark:text-rose-300',
     amber: 'text-amber-700 dark:text-amber-300',
     slate: 'text-slate-900 dark:text-slate-100',
+  };
+
+  const topAccentVariants = {
+    teal: 'before:bg-teal-500/80 dark:before:bg-teal-400/80',
+    emerald: 'before:bg-emerald-500/80 dark:before:bg-emerald-400/80',
+    sky: 'before:bg-sky-500/80 dark:before:bg-sky-400/80',
+    blue: 'before:bg-sky-500/80 dark:before:bg-sky-400/80',
+    rose: 'before:bg-rose-500/80 dark:before:bg-rose-400/80',
+    amber: 'before:bg-amber-500/80 dark:before:bg-amber-400/80',
+    slate: 'before:bg-slate-400/60 dark:before:bg-slate-600/80',
   };
 
   if (loading) {
@@ -57,7 +70,7 @@ export const KpiCard = ({
 
   return (
     <div
-      className={`p-5 sm:p-6 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs hover:shadow-sm transition-shadow min-h-[110px] flex flex-col justify-between ${className}`}
+      className={`relative overflow-hidden p-5 sm:p-6 rounded-xl border border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900 shadow-xs hover:shadow-sm transition-all min-h-[110px] flex flex-col justify-between before:content-[''] before:absolute before:top-0 before:left-0 before:right-0 before:h-[2px] ${topAccentVariants[variant] || topAccentVariants.slate} ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">

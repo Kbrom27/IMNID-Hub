@@ -19,23 +19,26 @@ const Alert = ({
   onClose,
   className = '',
 }) => {
+  const dangerStyle = {
+    bg: 'bg-rose-50/75 dark:bg-rose-950/40 border-rose-200/90 dark:border-rose-900/70 border-l-[3px] border-l-rose-500 dark:border-l-rose-400 text-rose-900 dark:text-rose-200',
+    icon: <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 mt-0.5 flex-shrink-0" />,
+  };
+
   const variants = {
     info: {
-      bg: 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200',
+      bg: 'bg-sky-50/75 dark:bg-sky-950/40 border-sky-200/90 dark:border-sky-900/70 border-l-[3px] border-l-sky-500 dark:border-l-sky-400 text-sky-900 dark:text-sky-200',
       icon: <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 mt-0.5 flex-shrink-0" />,
     },
     success: {
-      bg: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200',
+      bg: 'bg-emerald-50/75 dark:bg-emerald-950/40 border-emerald-200/90 dark:border-emerald-900/70 border-l-[3px] border-l-emerald-500 dark:border-l-emerald-400 text-emerald-900 dark:text-emerald-200',
       icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 flex-shrink-0" />,
     },
     warning: {
-      bg: 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200',
+      bg: 'bg-amber-50/75 dark:bg-amber-950/40 border-amber-200/90 dark:border-amber-900/70 border-l-[3px] border-l-amber-500 dark:border-l-amber-400 text-amber-900 dark:text-amber-200',
       icon: <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0" />,
     },
-    danger: {
-      bg: 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200',
-      icon: <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 mt-0.5 flex-shrink-0" />,
-    },
+    danger: dangerStyle,
+    error: dangerStyle,
   };
 
   const current = variants[variant] || variants.info;
@@ -43,7 +46,7 @@ const Alert = ({
   return (
     <div
       role="alert"
-      className={`flex items-start gap-3 p-3.5 rounded-md border text-xs sm:text-sm ${current.bg} ${className}`}
+      className={`flex items-start gap-3 p-3.5 rounded-lg border text-xs sm:text-sm ${current.bg} ${className}`}
     >
       {current.icon}
       <div className="flex-1 min-w-0">

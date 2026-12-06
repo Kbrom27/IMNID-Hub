@@ -809,7 +809,7 @@ const Legacy21ToolsPage = () => {
             {/* CM-11 */}
             {selectedToolId === 'cm11_legacy_export' && (
               <div className="space-y-5">
-                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-teal-50/50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-sm text-teal-900 dark:text-teal-200">
+                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-teal-500 text-sm text-slate-800 dark:text-slate-200">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                       <Server className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
@@ -877,7 +877,7 @@ const Legacy21ToolsPage = () => {
                     </div>
                   </div>
                   {isDockerMode(inputs.cm11_deployment_type) && (
-                    <div className="pt-2 border-t border-teal-200/70 dark:border-teal-800/70">
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
                       <TextInput
                         label={`Optional ${platformLabel(inputs.cm11_deployment_type)} Bahmni URL Override`}
                         value={inputs.cm11_base_url}
@@ -972,10 +972,10 @@ const Legacy21ToolsPage = () => {
                     </p>
                   </div>
 
-                  <div className={`p-4 rounded-xl border transition-all ${
+                  <div className={`p-4 rounded-xl border border-l-[3px] transition-all ${
                     inputs.cm13_apply
-                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
-                      : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                      ? 'border-amber-200/90 dark:border-amber-800/70 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/25'
+                      : 'border-slate-200 dark:border-slate-800 border-l-teal-500 bg-slate-50/80 dark:bg-slate-900/50'
                   }`}>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-2">
                       Execution Safety Control
@@ -1006,7 +1006,7 @@ const Legacy21ToolsPage = () => {
 
                 {/* Server selection for API mode */}
                 {inputs.cm13_mode === 'api' && (
-                  <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-teal-50/50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-sm text-teal-900 dark:text-teal-200">
+                  <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-teal-500 text-sm text-slate-800 dark:text-slate-200">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5">
                         <Server className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
@@ -1076,7 +1076,7 @@ const Legacy21ToolsPage = () => {
 
                     <details
                       open={Boolean(inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir)}
-                      className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70 group"
+                      className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 group"
                     >
                       <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
                         <span>
@@ -1493,10 +1493,10 @@ const Legacy21ToolsPage = () => {
 
                       {sshReady || isCm16LocalWindowsDocker ? (
                         <div
-                          className={`p-3 rounded-xl border transition-all space-y-2.5 ${
+                          className={`p-3 rounded-xl border border-l-[3px] transition-all space-y-2.5 ${
                             inputs.cm16_live_ssh_deploy
-                              ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
-                              : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                              ? 'border-amber-200/90 dark:border-amber-800/70 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/25'
+                              : 'border-slate-200 dark:border-slate-800 border-l-teal-500 bg-slate-50/80 dark:bg-slate-900/50'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-3">
@@ -1560,7 +1560,7 @@ const Legacy21ToolsPage = () => {
                           )}
                         </div>
                       ) : (
-                        <div className="p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+                        <div className="p-2.5 rounded-lg bg-amber-50/55 dark:bg-amber-950/25 border border-amber-200/90 dark:border-amber-800/70 border-l-[3px] border-l-amber-500 text-[11px] text-amber-900 dark:text-amber-200">
                           <strong>Note:</strong> Apache serves <code className="text-[11px]">/bahmni_config/</code> read-only over HTTPS — HTTPS mode saves merged files locally unless{' '}
                           <Link to="/settings" className="underline font-bold">
                             Bahmni Server (SSH) is configured in Settings &amp; Connections
@@ -1572,10 +1572,10 @@ const Legacy21ToolsPage = () => {
                   ) : inputs.cm16_source_mode === 'ssh' ? (
                     <div className="space-y-4">
                       {/* Saved Vault SSH Connection Banner */}
-                      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
+                      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-l-[3px] text-xs ${
                         sshReady || isCm16LocalWindowsDocker
-                          ? 'bg-teal-50/60 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800 text-teal-900 dark:text-teal-200'
-                          : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                          ? 'bg-slate-50/90 dark:bg-slate-850/80 border-slate-200 dark:border-slate-800 border-l-teal-500 text-slate-800 dark:text-slate-200'
+                          : 'bg-amber-50/45 dark:bg-amber-950/25 border-amber-200/90 dark:border-amber-800/70 border-l-amber-500 text-amber-900 dark:text-amber-200'
                       }`}>
                         <div className="flex items-start gap-2.5">
                           <Terminal className="w-4 h-4 shrink-0 mt-0.5 text-teal-600 dark:text-teal-400" />
@@ -1713,10 +1713,10 @@ const Legacy21ToolsPage = () => {
                         </div>
 
                         <div
-                          className={`p-3 rounded-xl border transition-all ${
+                          className={`p-3 rounded-xl border border-l-[3px] transition-all ${
                             inputs.cm16_ssh_deploy
-                              ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
-                              : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                              ? 'border-amber-200/90 dark:border-amber-800/70 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/25'
+                              : 'border-slate-200 dark:border-slate-800 border-l-teal-500 bg-slate-50/80 dark:bg-slate-900/50'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-3">
@@ -1898,10 +1898,10 @@ const Legacy21ToolsPage = () => {
                     </p>
                   </div>
 
-                  <div className={`p-4 rounded-xl border transition-all ${
+                  <div className={`p-4 rounded-xl border border-l-[3px] transition-all ${
                     inputs.cm17_apply
-                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
-                      : 'border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30'
+                      ? 'border-amber-200/90 dark:border-amber-800/70 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/25'
+                      : 'border-slate-200 dark:border-slate-800 border-l-teal-500 bg-slate-50/80 dark:bg-slate-900/50'
                   }`}>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-2">
                       Execution Safety Control
@@ -1931,7 +1931,7 @@ const Legacy21ToolsPage = () => {
                 </div>
 
                 {/* Target Server & Platform */}
-                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-teal-50/50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-sm text-teal-900 dark:text-teal-200">
+                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-teal-500 text-sm text-slate-800 dark:text-slate-200">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                       <Server className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
@@ -1982,7 +1982,7 @@ const Legacy21ToolsPage = () => {
 
                   <details
                     open={Boolean(inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir)}
-                    className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70"
+                    className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800"
                   >
                     <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
                       <span>

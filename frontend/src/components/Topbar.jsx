@@ -452,7 +452,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                               j.status === 'completed'
                                 ? 'bg-emerald-400'
                                 : j.status === 'running'
-                                ? 'bg-blue-400 animate-pulse'
+                                ? 'bg-sky-400 animate-pulse'
                                 : j.status === 'failed'
                                 ? 'bg-rose-400'
                                 : 'bg-slate-400'

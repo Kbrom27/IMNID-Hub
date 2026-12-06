@@ -1375,8 +1375,8 @@ const SmartcarePage = () => {
                                   <span
                                     className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
                                       meta.gender === 'M'
-                                        ? 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
-                                        : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                                        ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                                        : 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
                                     }`}
                                   >
                                     {meta.gender}

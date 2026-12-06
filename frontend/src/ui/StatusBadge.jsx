@@ -23,9 +23,9 @@ const STATUS_STYLES = {
     label: 'Connected',
   },
   running: {
-    badge: 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800/80',
+    badge: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/80',
     icon: RefreshCw,
-    iconClass: 'text-blue-600 dark:text-blue-400 animate-spin',
+    iconClass: 'text-sky-600 dark:text-sky-400 animate-spin',
     label: 'Running',
   },
   testing: {

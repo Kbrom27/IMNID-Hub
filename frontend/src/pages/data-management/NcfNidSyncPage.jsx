@@ -599,14 +599,14 @@ const NcfNidSyncPage = () => {
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/20">
+          <div className="p-3.5 rounded-xl border border-sky-200 dark:border-sky-900/50 bg-sky-50/70 dark:bg-sky-950/20">
             <div className="flex items-center justify-between">
-              <span className="text-xs uppercase tracking-wider font-semibold text-blue-800 dark:text-blue-300">
+              <span className="text-xs uppercase tracking-wider font-semibold text-sky-800 dark:text-sky-300">
                 Created
               </span>
-              <PlusCircle className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <PlusCircle className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             </div>
-            <div className="text-2xl font-bold font-mono text-blue-700 dark:text-blue-400 mt-1">
+            <div className="text-2xl font-bold font-mono tabular-nums text-sky-700 dark:text-sky-400 mt-1">
               {counters.created ?? 0}
             </div>
           </div>

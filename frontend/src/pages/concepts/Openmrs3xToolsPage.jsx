@@ -1419,7 +1419,7 @@ const Openmrs3xToolsPage = () => {
 
                 {/* 4. Scan Result Summary Card */}
                 {cm05ScanResult && (
-                  <div className="p-3.5 rounded-lg border border-primary-500/30 bg-primary-50/20 dark:bg-primary-950/20 space-y-2">
+                  <div className="p-3.5 rounded-lg border border-teal-500/30 bg-teal-50/40 dark:bg-teal-950/20 space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 text-emerald-500" />
@@ -1431,13 +1431,13 @@ const Openmrs3xToolsPage = () => {
                         <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono font-semibold">
                           {cm05ScanResult.total_concepts} Concepts
                         </span>
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 font-mono font-semibold">
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-700 dark:text-sky-400 font-mono font-semibold">
                           {cm05ScanResult.total_sets} Concept Sets
                         </span>
                         <button
                           type="button"
                           onClick={() => setCm05ShowTree(!cm05ShowTree)}
-                          className="text-xs text-primary-600 hover:underline ml-1"
+                          className="text-xs text-teal-600 dark:text-teal-400 hover:underline ml-1"
                         >
                           {cm05ShowTree ? 'Hide Order' : 'View Import Order'}
                         </button>
@@ -1863,7 +1863,7 @@ const Openmrs3xToolsPage = () => {
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <Code className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <Code className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                             JSON Format (.json)
                           </span>

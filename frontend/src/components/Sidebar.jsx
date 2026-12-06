@@ -329,7 +329,7 @@ export const Sidebar = ({
     <aside
       ref={isDesktop ? asideRef : undefined}
       style={isDesktop ? { width: `${effectiveWidth}px` } : undefined}
-      className={`relative bg-slate-900 text-slate-300 flex flex-col h-full border-r border-slate-800 select-none ${
+      className={`relative bg-slate-950 text-slate-300 flex flex-col h-full border-r border-slate-800/90 select-none ${
         isDesktop
           ? isResizing
             ? 'transition-none'
@@ -340,7 +340,7 @@ export const Sidebar = ({
       {/* Scrollable Navigation Area with edge fades */}
       <div className="relative flex-1 min-h-0 flex flex-col">
         {/* Subtle Top Scroll Edge Fade */}
-        <div className="pointer-events-none absolute top-0 left-0 right-0 h-2 bg-gradient-to-b from-slate-900 to-transparent z-10" />
+        <div className="pointer-events-none absolute top-0 left-0 right-0 h-2 bg-gradient-to-b from-slate-950 to-transparent z-10" />
 
         <nav className="flex-1 overflow-y-auto sidebar-scroll px-3 py-2.5 space-y-3">
           {NAV_GROUPS.map((group) => (
@@ -378,10 +378,10 @@ export const Sidebar = ({
                       onClick={handleLinkClick}
                       className={({ isActive }) => {
                         const active = hasSubs ? isGroupActive : isActive;
-                        return `relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                        return `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                           active
                             ? 'bg-teal-500/15 text-teal-300 font-semibold shadow-xs'
-                            : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                            : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
                         } ${isCollapsed ? 'justify-center px-0' : ''}`;
                       }}
                     >
@@ -394,7 +394,11 @@ export const Sidebar = ({
                               <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] bg-teal-400 rounded-r shadow-xs" />
                             )}
 
-                            <Icon className="w-4.5 h-4.5 flex-shrink-0 text-slate-400 group-hover:text-slate-200" />
+                            <Icon
+                              className={`w-4.5 h-4.5 flex-shrink-0 transition-colors ${
+                                active ? 'text-teal-400' : 'text-slate-400 group-hover:text-slate-200'
+                              }`}
+                            />
                             {!isCollapsed && (
                               <span className="flex-1 min-w-0 truncate text-left text-sm leading-tight">
                                 {tr(item.label)}
@@ -479,18 +483,18 @@ export const Sidebar = ({
         </nav>
 
         {/* Subtle Bottom Scroll Edge Fade */}
-        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-2 bg-gradient-to-t from-slate-900 to-transparent z-10" />
+        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-2 bg-gradient-to-t from-slate-950 to-transparent z-10" />
       </div>
 
       {/* Pinned Administration Block: Always reachable above footer */}
-      <div className="p-2 px-3 border-t border-slate-800 bg-slate-950/40 flex-shrink-0">
+      <div className="p-2 px-3 border-t border-slate-800/90 bg-slate-900/40 flex-shrink-0">
         <NavLink
           to="/settings"
           onClick={handleLinkClick}
-          className={({ isActive }) => `relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+          className={({ isActive }) => `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
             isActive
               ? 'bg-teal-500/15 text-teal-300 font-semibold shadow-xs'
-              : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
           } ${isCollapsed ? 'justify-center px-0' : ''}`}
         >
           {({ isActive }) => (
@@ -498,7 +502,11 @@ export const Sidebar = ({
               {isActive && (
                 <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] bg-teal-400 rounded-r shadow-xs" />
               )}
-              <Settings className="w-4.5 h-4.5 flex-shrink-0 text-slate-400 group-hover:text-slate-200" />
+              <Settings
+                className={`w-4.5 h-4.5 flex-shrink-0 transition-colors ${
+                  isActive ? 'text-teal-400' : 'text-slate-400 group-hover:text-slate-200'
+                }`}
+              />
               {!isCollapsed && (
                 <span className="flex-1 min-w-0 truncate text-left text-sm leading-tight">
                   {t('nav.settings', 'Settings & Connections')}

@@ -321,12 +321,12 @@ const BahmniPage = () => {
 
       {mode === 'system' ? (
         <div className="space-y-2.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/80 rounded-lg text-xs">
-            <div className="flex items-start gap-2 text-teal-900 dark:text-teal-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-teal-500 rounded-lg text-xs">
+            <div className="flex items-start gap-2 text-slate-800 dark:text-slate-200">
               <Info className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold">Using built-in IMNID Bahmni System Mapping</p>
-                <p className="text-[11px] text-teal-700 dark:text-teal-300/80 mt-0.5">
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                   Automatically handles Maternal &amp; Neonatal forms, values with <code>.</code> / <code>..</code>,
                   concepts with <code>?</code> / <code>??</code>, and forms with <code>form</code> / <code>form form</code> suffixes.
                 </p>
@@ -437,7 +437,7 @@ const BahmniPage = () => {
             </div>
 
             {showCredsOverride && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded-xl text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-amber-500 rounded-xl text-xs">
                 <TextInput
                   label="Server URL"
                   value={exportForm.emr_base_url}

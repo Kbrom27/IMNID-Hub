@@ -76,21 +76,30 @@ const Login = () => {
   };
 
   return (
-    <div className="relative min-h-screen bg-slate-900 flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950">
-      <div className="absolute top-4 right-4">
+    <div className="relative min-h-screen bg-slate-950 overflow-hidden flex flex-col justify-center py-12 sm:px-6 lg:px-8">
+      {/* Restrained ambient clinical-teal glow behind brand & auth card */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-28 left-1/2 -translate-x-1/2 w-[36rem] h-[36rem] rounded-full bg-teal-500/10 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-40 -right-24 w-[28rem] h-[28rem] rounded-full bg-sky-500/5 blur-3xl"
+      />
+      <div className="absolute top-4 right-4 z-10">
         <button
           type="button"
           onClick={toggleLocale}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
           aria-label={t('topbar.switchLanguage', 'Switch language')}
         >
           <Languages className="w-3.5 h-3.5 text-teal-400" />
           <span>{locale === 'am' ? 'አማርኛ / EN' : 'EN / አማርኛ'}</span>
         </button>
       </div>
-      <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
+      <div className="relative z-10 sm:mx-auto sm:w-full sm:max-w-md text-center">
         <div className="flex justify-center mb-5">
-          <div className="h-28 px-6 py-2.5 rounded-2xl bg-white border border-slate-700/60 shadow-xl shadow-teal-500/10 flex items-center justify-center">
+          <div className="h-28 px-6 py-2.5 rounded-2xl bg-white border border-slate-800/80 shadow-xl shadow-teal-500/10 flex items-center justify-center">
             <img
               src="/IMNID_Hub_logo.png"
               alt="IMNID Hub Logo"
@@ -101,18 +110,18 @@ const Login = () => {
         <h2 className="text-3xl font-extrabold text-white tracking-tight">IMNID Hub</h2>
       </div>
 
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md px-4 sm:px-0">
-        <div className="bg-slate-800/90 backdrop-blur-md py-8 px-6 shadow-2xl rounded-2xl sm:px-10 border border-slate-700/80">
+      <div className="relative z-10 mt-8 sm:mx-auto sm:w-full sm:max-w-md px-4 sm:px-0">
+        <div className="bg-slate-900/85 backdrop-blur-md py-8 px-6 shadow-2xl rounded-2xl sm:px-10 border border-slate-800">
           {error && (
-            <div className="p-3 mb-5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <div className="p-3 mb-5 rounded-lg bg-rose-500/10 border border-rose-500/30 border-l-[3px] border-l-rose-400 text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-400" />
               <span>{error}</span>
             </div>
           )}
 
           {passwordChangeSuccess && (
-            <div className="p-3 mb-5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+            <div className="p-3 mb-5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 border-l-[3px] border-l-emerald-400 text-emerald-300 text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-400" />
               <span>{passwordChangeSuccess}</span>
             </div>
           )}
@@ -134,7 +143,7 @@ const Login = () => {
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    className="block w-full pl-10 pr-3 py-2.5 bg-slate-900/80 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    className="block w-full pl-10 pr-3 py-2.5 bg-slate-950/75 border border-slate-700/90 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500 transition-colors"
                     placeholder={t('login.usernamePlaceholder', 'Enter your username')}
                   />
                 </div>
@@ -155,7 +164,7 @@ const Login = () => {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="block w-full pl-10 pr-3 py-2.5 bg-slate-900/80 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    className="block w-full pl-10 pr-3 py-2.5 bg-slate-950/75 border border-slate-700/90 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500 transition-colors"
                     placeholder=""
                   />
                 </div>
@@ -164,7 +173,7 @@ const Login = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-teal-500 disabled:opacity-50 transition cursor-pointer"
+                className="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 focus:ring-teal-400 disabled:opacity-50 transition cursor-pointer"
               >
                 {loading ? t('login.authenticating', 'Authenticating...') : t('login.signIn', 'Sign In')}
               </button>
@@ -175,8 +184,8 @@ const Login = () => {
             </form>
           ) : (
             <form className="space-y-5" onSubmit={handlePasswordChangeSubmit}>
-              <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-xs flex items-start gap-2">
-                <KeyRound className="w-4 h-4 mt-0.5 flex-shrink-0" />
+              <div className="p-3 bg-amber-500/10 border border-amber-500/30 border-l-[3px] border-l-amber-400 rounded-lg text-amber-300 text-xs flex items-start gap-2">
+                <KeyRound className="w-4 h-4 mt-0.5 flex-shrink-0 text-amber-400" />
                 <div>
                   <span className="font-semibold block mb-0.5">Password Change Required</span>
                   You must set a new secure password before accessing the system.
@@ -193,7 +202,7 @@ const Login = () => {
                   required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="block w-full px-3 py-2.5 bg-slate-900/80 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  className="block w-full px-3 py-2.5 bg-slate-950/75 border border-slate-700/90 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500 transition-colors"
                   placeholder="Enter new password"
                 />
               </div>
@@ -208,7 +217,7 @@ const Login = () => {
                   required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="block w-full px-3 py-2.5 bg-slate-900/80 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  className="block w-full px-3 py-2.5 bg-slate-950/75 border border-slate-700/90 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500 transition-colors"
                   placeholder="Repeat new password"
                 />
               </div>
@@ -216,7 +225,7 @@ const Login = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-teal-500 disabled:opacity-50 transition cursor-pointer"
+                className="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 focus:ring-teal-400 disabled:opacity-50 transition cursor-pointer"
               >
                 {loading ? 'Updating Password...' : 'Save Password & Continue'}
               </button>

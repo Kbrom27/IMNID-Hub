@@ -314,7 +314,7 @@ const Openmrs3Page = () => {
             </div>
 
             {showCredsOverride && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded-xl text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-amber-500 rounded-xl text-xs">
                 <TextInput
                   label="Server URL"
                   value={exportForm.emr_base_url}
@@ -553,8 +553,8 @@ const Openmrs3Page = () => {
               </div>
 
               {mappingError && (
-                <div className="flex items-center gap-2 p-2 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-lg text-xs text-red-700 dark:text-red-300">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                <div className="flex items-center gap-2 p-2.5 bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 border-l-[3px] border-l-rose-500 rounded-lg text-xs text-rose-800 dark:text-rose-200">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
                   <span>{mappingError}</span>
                 </div>
               )}
@@ -724,7 +724,7 @@ const Openmrs3Page = () => {
             </div>
 
             {showCredsOverride && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded-xl text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-amber-500 rounded-xl text-xs">
                 <TextInput
                   label="Server URL"
                   value={syncForm.emr_base_url || ''}

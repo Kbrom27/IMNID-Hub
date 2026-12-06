@@ -50,11 +50,24 @@ const SOURCE_FILTERS = [
   { id: 'data_management', label: 'Data Management' },
 ];
 
+const CHART_HEX_TO_TOKEN = {
+  '#0d9488': 'var(--chart-teal)',
+  '#059669': 'var(--chart-emerald)',
+  '#f59e0b': 'var(--chart-amber)',
+  '#d97706': 'var(--chart-amber)',
+  '#6366f1': 'var(--chart-indigo)',
+  '#4f46e5': 'var(--chart-indigo)',
+  '#0284c7': 'var(--chart-sky)',
+  '#e11d48': 'var(--chart-rose)',
+};
+
+const toThemeChartColor = (c) => CHART_HEX_TO_TOKEN[String(c || '').toLowerCase()] || c || 'var(--chart-teal)';
+
 const DEFAULT_SOURCES = [
-  { id: 'o3', label: 'OpenMRS 3 Pipeline', color: '#0d9488', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
-  { id: 'bahmni', label: 'Bahmni Pipeline', color: '#059669', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
-  { id: 'smartcare', label: 'SmartCare → O3', color: '#f59e0b', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
-  { id: 'data_management', label: 'Data Management', color: '#6366f1', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'o3', label: 'OpenMRS 3 Pipeline', color: 'var(--chart-teal)', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'bahmni', label: 'Bahmni Pipeline', color: 'var(--chart-emerald)', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'smartcare', label: 'SmartCare → O3', color: 'var(--chart-amber)', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
+  { id: 'data_management', label: 'Data Management', color: 'var(--chart-indigo)', newborns: 0, maternal_or_other: 0, successful: 0, rejected: 0, runs: 0, success_rate_pct: 100.0 },
 ];
 
 function fmtIsoDate(d) {
@@ -359,11 +372,11 @@ const Dashboard = () => {
   // Chart 3: Transfer Method Donut (scoped to active date, source & cohort)
   const methodDonutSegments = useMemo(() => {
     const methods = syncAnalytics?.by_method || [
-      { id: 'emr_full_sync', label: 'O3 & Bahmni Full Sync', color: '#0d9488', newborns: 0, mothers: 0, total: 0 },
-      { id: 'emr_export_import', label: 'O3 & Bahmni Export / Import', color: '#059669', newborns: 0, mothers: 0, total: 0 },
-      { id: 'smartcare_o3', label: 'SmartCare → OpenMRS 3', color: '#f59e0b', newborns: 0, mothers: 0, total: 0 },
-      { id: 'dhis2_direct', label: 'Offline → Online DHIS2 Sync', color: '#6366f1', newborns: 0, mothers: 0, total: 0 },
-      { id: 'dhis2_export_import', label: 'DHIS2 Export / Import & NCF', color: '#0284c7', newborns: 0, mothers: 0, total: 0 },
+      { id: 'emr_full_sync', label: 'O3 & Bahmni Full Sync', color: 'var(--chart-teal)', newborns: 0, mothers: 0, total: 0 },
+      { id: 'emr_export_import', label: 'O3 & Bahmni Export / Import', color: 'var(--chart-emerald)', newborns: 0, mothers: 0, total: 0 },
+      { id: 'smartcare_o3', label: 'SmartCare → OpenMRS 3', color: 'var(--chart-amber)', newborns: 0, mothers: 0, total: 0 },
+      { id: 'dhis2_direct', label: 'Offline → Online DHIS2 Sync', color: 'var(--chart-indigo)', newborns: 0, mothers: 0, total: 0 },
+      { id: 'dhis2_export_import', label: 'DHIS2 Export / Import & NCF', color: 'var(--chart-sky)', newborns: 0, mothers: 0, total: 0 },
     ];
     return methods.map((m) => ({
       label: m.label,
@@ -373,7 +386,7 @@ const Dashboard = () => {
           : cohortMode === 'mothers'
           ? Number(m.mothers ?? m.maternal_or_other ?? 0)
           : Number(m.total || 0),
-      color: m.color,
+      color: toThemeChartColor(m.color),
     }));
   }, [syncAnalytics, cohortMode]);
 
@@ -517,11 +530,11 @@ const Dashboard = () => {
           title={t('dashboard.activeWorkers', 'Active Workers')}
           value={runningJobsCount}
           icon={<RefreshCw className={`w-4 h-4 ${runningJobsCount > 0 ? 'animate-spin' : ''}`} />}
-          variant="teal"
+          variant="sky"
           loading={loadingStats}
           badge={
             runningJobsCount > 0 ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-sans px-1.5 py-0.2 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-bold border border-teal-200 dark:border-teal-800">
+              <span className="inline-flex items-center gap-1 text-[11px] font-sans px-1.5 py-0.2 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 font-bold border border-sky-200 dark:border-sky-800">
                 RUNNING
               </span>
             ) : null
@@ -718,7 +731,7 @@ const Dashboard = () => {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: sc.color }} />
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: toThemeChartColor(sc.color) }} />
                     {sc.label}
                   </span>
                   <span
@@ -776,9 +789,9 @@ const Dashboard = () => {
           primaryLabel={cohortMode === 'mothers' ? 'Mothers Synced' : 'Newborns Synced'}
           middleLabel={cohortMode === 'all' ? 'Mothers / Maternal' : ''}
           secondaryLabel="Rejected"
-          primaryColor={cohortMode === 'mothers' ? '#0284c7' : '#0d9488'}
-          middleColor="#0284c7"
-          secondaryColor="#e11d48"
+          primaryColor={cohortMode === 'mothers' ? 'var(--chart-sky)' : 'var(--chart-teal)'}
+          middleColor="var(--chart-sky)"
+          secondaryColor="var(--chart-rose)"
           height={196}
           emptyText={`No completed sync records found for ${activeSourceLabel} in the selected date window.`}
           renderPointDetail={(pt) => {

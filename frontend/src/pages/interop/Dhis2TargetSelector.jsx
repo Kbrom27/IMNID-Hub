@@ -88,7 +88,7 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
               {offlineUrl || 'Not configured in Settings'}
             </span>
             {offlineUrl ? (
-              <span className="inline-block mt-1.5 px-2 py-0.5 bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded text-[10px] font-semibold">
+              <span className="inline-block mt-1.5 px-2 py-0.5 bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded text-[10px] font-semibold">
                 {offline?.source === 'env' ? 'From Environment' : 'Saved in Vault'} ({offline?.username || 'admin'})
               </span>
             ) : (

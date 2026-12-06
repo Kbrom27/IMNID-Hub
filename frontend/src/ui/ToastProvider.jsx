@@ -92,14 +92,14 @@ export const ToastProvider = ({ children }) => {
     success: <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />,
     danger: <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 flex-shrink-0" />,
     warning: <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" />,
-    info: <Info className="w-5 h-5 text-teal-600 dark:text-teal-400 flex-shrink-0" />,
+    info: <Info className="w-5 h-5 text-sky-600 dark:text-sky-400 flex-shrink-0" />,
   };
 
   const borders = {
-    success: 'border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900',
-    danger: 'border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900',
-    warning: 'border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900',
-    info: 'border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900',
+    success: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-emerald-500 dark:border-l-emerald-400 bg-white dark:bg-slate-900',
+    danger: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-rose-500 dark:border-l-rose-400 bg-white dark:bg-slate-900',
+    warning: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-amber-500 dark:border-l-amber-400 bg-white dark:bg-slate-900',
+    info: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-sky-500 dark:border-l-sky-400 bg-white dark:bg-slate-900',
   };
 
   return (
@@ -114,7 +114,7 @@ export const ToastProvider = ({ children }) => {
           <div
             key={t.id}
             role="status"
-            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-md border shadow-lg transition-all animate-in slide-in-from-bottom-3 duration-200 ${
+            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-lg border shadow-lg transition-all animate-in slide-in-from-bottom-3 duration-200 ${
               borders[t.variant] || borders.info
             }`}
           >

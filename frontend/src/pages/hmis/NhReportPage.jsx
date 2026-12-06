@@ -132,16 +132,16 @@ const NhReportPage = () => {
       <Card>
         <CardContent className="p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
+            <div className="p-2 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200/80 dark:border-teal-900">
               <Calendar className="w-5 h-5" />
             </div>
             <div>
               <span className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider block">
                 Reporting Period (Ethiopian Calendar)
               </span>
-              <span className="text-xs text-slate-500">
-                Window: <code className="text-blue-600 font-semibold">{calendarInfo?.gregorian_start || '...'}</code> to{' '}
-                <code className="text-blue-600 font-semibold">{calendarInfo?.gregorian_end || '...'}</code> (Period:{' '}
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Window: <code className="text-teal-700 dark:text-teal-400 font-semibold">{calendarInfo?.gregorian_start || '...'}</code> to{' '}
+                <code className="text-teal-700 dark:text-teal-400 font-semibold">{calendarInfo?.gregorian_end || '...'}</code> (Period:{' '}
                 {calendarInfo?.period_code || '...'})
               </span>
             </div>
@@ -186,7 +186,7 @@ const NhReportPage = () => {
           onClick={() => setSubTab('csv')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors ${
             subTab === 'csv'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+              ? 'border-teal-600 text-teal-700 dark:border-teal-400 dark:text-teal-400'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
@@ -197,7 +197,7 @@ const NhReportPage = () => {
           onClick={() => setSubTab('dhis2')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors ${
             subTab === 'dhis2'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+              ? 'border-teal-600 text-teal-700 dark:border-teal-400 dark:text-teal-400'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
@@ -208,7 +208,7 @@ const NhReportPage = () => {
           onClick={() => setSubTab('aggregate')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition-colors ${
             subTab === 'aggregate'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+              ? 'border-teal-600 text-teal-700 dark:border-teal-400 dark:text-teal-400'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
           }`}
         >
@@ -351,7 +351,7 @@ const NhReportPage = () => {
                   name="nh_dry_run"
                   checked={dryRun}
                   onChange={() => setDryRun(true)}
-                  className="text-blue-600 focus:ring-blue-500"
+                  className="text-teal-600 focus:ring-teal-500"
                 />
                 <span>Dry Run</span>
               </label>
@@ -361,9 +361,9 @@ const NhReportPage = () => {
                   name="nh_dry_run"
                   checked={!dryRun}
                   onChange={() => setDryRun(false)}
-                  className="text-blue-600 focus:ring-blue-500"
+                  className="text-amber-600 focus:ring-amber-500"
                 />
-                <span className="font-bold text-blue-600">
+                <span className="font-bold text-amber-700 dark:text-amber-400">
                   Live Submission
                 </span>
               </label>
@@ -400,7 +400,7 @@ const NhReportPage = () => {
                   <span className="text-[11px] font-medium text-slate-500 block truncate" title={key}>
                     {key}
                   </span>
-                  <span className="text-lg font-bold text-blue-700 dark:text-blue-400">
+                  <span className="text-lg font-bold tabular-nums text-teal-700 dark:text-teal-400">
                     {typeof val === 'number' ? val.toLocaleString() : String(val)}
                   </span>
                 </div>

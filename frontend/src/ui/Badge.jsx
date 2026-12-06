@@ -16,27 +16,46 @@ const Badge = ({ variant = 'neutral', size = 'md', dot = false, children, classN
     lg: 'text-sm px-3 py-1 gap-2',
   };
 
+  const primaryStyle =
+    'bg-teal-50 text-teal-800 border-teal-200/90 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800/80';
+  const successStyle =
+    'bg-emerald-50 text-emerald-800 border-emerald-200/90 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/80';
+  const warningStyle =
+    'bg-amber-50 text-amber-800 border-amber-200/90 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/80';
+  const dangerStyle =
+    'bg-rose-50 text-rose-800 border-rose-200/90 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/80';
+  const infoStyle =
+    'bg-sky-50 text-sky-800 border-sky-200/90 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/80';
+
   const variants = {
     neutral:
-      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
-    primary:
-      'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800',
-    success:
-      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
-    warning:
-      'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
-    danger:
-      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800',
-    info: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800',
+      'bg-slate-100 text-slate-700 border-slate-200/90 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+    primary: primaryStyle,
+    teal: primaryStyle,
+    success: successStyle,
+    emerald: successStyle,
+    warning: warningStyle,
+    amber: warningStyle,
+    danger: dangerStyle,
+    rose: dangerStyle,
+    error: dangerStyle,
+    info: infoStyle,
+    sky: infoStyle,
   };
 
   const dotColors = {
     neutral: 'bg-slate-500',
     primary: 'bg-teal-500',
+    teal: 'bg-teal-500',
     success: 'bg-emerald-500',
+    emerald: 'bg-emerald-500',
     warning: 'bg-amber-500',
+    amber: 'bg-amber-500',
     danger: 'bg-rose-500',
+    rose: 'bg-rose-500',
+    error: 'bg-rose-500',
     info: 'bg-sky-500',
+    sky: 'bg-sky-500',
   };
 
   return (

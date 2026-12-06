@@ -11,9 +11,9 @@ export const TrendBarAreaChart = ({
   primaryLabel = 'Success',
   middleLabel = '',
   secondaryLabel = 'Failed',
-  primaryColor = '#0d9488',
-  middleColor = '#0284c7',
-  secondaryColor = '#e11d48',
+  primaryColor = 'var(--chart-teal)',
+  middleColor = 'var(--chart-sky)',
+  secondaryColor = 'var(--chart-rose)',
   headerAction,
   renderPointDetail,
   emptyText = 'No operational trend data recorded yet.',
@@ -333,7 +333,7 @@ export const DonutMetricChart = ({
                     cy={size / 2}
                     r={radius}
                     fill="none"
-                    stroke={seg.color || '#0d9488'}
+                    stroke={seg.color || 'var(--chart-teal)'}
                     strokeWidth={strokeWidth}
                     strokeDasharray={`${dash} ${circumference}`}
                     strokeDashoffset={dashOffset}
@@ -361,7 +361,7 @@ export const DonutMetricChart = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: seg.color || '#0d9488' }}
+                    style={{ backgroundColor: seg.color || 'var(--chart-teal)' }}
                   />
                   <span className="text-slate-700 dark:text-slate-300 truncate">{seg.label}</span>
                 </div>
@@ -422,18 +422,18 @@ export const HorizontalBreakdownChart = ({
           <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
             {primaryLegend && (
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-teal-600 dark:bg-teal-500 inline-block" />
+                <span className="w-2.5 h-2.5 rounded-sm bg-teal-600 dark:bg-teal-400 inline-block" />
                 {primaryLegend}
               </span>
             )}
             {secondaryLegend && (
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 dark:bg-sky-400 inline-block" />
+                <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 dark:bg-sky-400 inline-block" />
                 {secondaryLegend}
               </span>
             )}
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 dark:bg-rose-400 inline-block" />
               Errors
             </span>
           </div>
@@ -481,19 +481,19 @@ export const HorizontalBreakdownChart = ({
                   <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
                     {okPct > 0 && (
                       <div
-                        className="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-300"
+                        className="h-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
                         style={{ width: `${okPct}%` }}
                       />
                     )}
                     {secPct > 0 && (
                       <div
-                        className="h-full bg-sky-500 dark:bg-sky-400 transition-all duration-300"
+                        className="h-full bg-sky-600 dark:bg-sky-400 transition-all duration-300"
                         style={{ width: `${secPct}%` }}
                       />
                     )}
                     {errPct > 0 && (
                       <div
-                        className="h-full bg-rose-500 transition-all duration-300"
+                        className="h-full bg-rose-600 dark:bg-rose-400 transition-all duration-300"
                         style={{ width: `${errPct}%` }}
                       />
                     )}
