@@ -8,6 +8,15 @@ import { Radio } from '../../ui';
 export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
   const online = vaultConns.online;
   const offline = vaultConns.offline;
+  const onlineUrl = online?.effective_url || online?.configured_url || online?.base_url || '';
+  const offlineUrl = offline?.effective_url || offline?.configured_url || offline?.base_url || '';
+
+  const handleCardKeyDown = (e, val) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setTarget(val);
+    }
+  };
 
   return (
     <div className="p-4 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
@@ -17,10 +26,14 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
         </label>
         <span className="text-[11px] text-slate-500">Using Vault Credentials</span>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div role="radiogroup" aria-label="DHIS2 Destination Instance" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div
+          role="radio"
+          aria-checked={target === 'online'}
+          tabIndex={0}
           onClick={() => setTarget('online')}
-          className={`p-3 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
+          onKeyDown={(e) => handleCardKeyDown(e, 'online')}
+          className={`p-3 rounded-xl border cursor-pointer transition flex items-start gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
             target === 'online'
               ? 'bg-teal-50/80 dark:bg-teal-950/20 border-teal-500 ring-1 ring-teal-500'
               : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
@@ -31,22 +44,32 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
             checked={target === 'online'}
             onChange={() => setTarget('online')}
           />
-          <div>
+          <div className="min-w-0">
             <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
               Online DHIS2 (Central)
             </span>
-            <span className="text-[11px] text-slate-500 font-mono block truncate max-w-[210px] mt-0.5">
-              {online?.effective_url || online?.configured_url || online?.base_url || 'https://imnid.mohdigitalhealth.gov.et'}
+            <span className="text-[11px] text-slate-500 font-mono block truncate max-w-[240px] mt-0.5">
+              {onlineUrl || 'Not configured in Settings'}
             </span>
-            <span className="inline-block mt-1.5 px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded text-[10px] font-semibold">
-              {online?.source === 'env' ? 'From Environment' : 'Saved in Vault'} ({online?.username || 'admin'})
-            </span>
+            {onlineUrl ? (
+              <span className="inline-block mt-1.5 px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded text-[10px] font-semibold">
+                {online?.source === 'env' ? 'From Environment' : 'Saved in Vault'} ({online?.username || 'admin'})
+              </span>
+            ) : (
+              <span className="inline-block mt-1.5 px-2 py-0.5 bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded text-[10px] font-semibold">
+                Not Configured — Open Settings
+              </span>
+            )}
           </div>
         </div>
 
         <div
+          role="radio"
+          aria-checked={target === 'offline'}
+          tabIndex={0}
           onClick={() => setTarget('offline')}
-          className={`p-3 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
+          onKeyDown={(e) => handleCardKeyDown(e, 'offline')}
+          className={`p-3 rounded-xl border cursor-pointer transition flex items-start gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
             target === 'offline'
               ? 'bg-teal-50/80 dark:bg-teal-950/20 border-teal-500 ring-1 ring-teal-500'
               : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
@@ -57,16 +80,22 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
             checked={target === 'offline'}
             onChange={() => setTarget('offline')}
           />
-          <div>
+          <div className="min-w-0">
             <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
               Offline DHIS2 (Local)
             </span>
-            <span className="text-[11px] text-slate-500 font-mono block truncate max-w-[210px] mt-0.5">
-              {offline?.effective_url || offline?.configured_url || offline?.base_url || 'http://localhost:8080'}
+            <span className="text-[11px] text-slate-500 font-mono block truncate max-w-[240px] mt-0.5">
+              {offlineUrl || 'Not configured in Settings'}
             </span>
-            <span className="inline-block mt-1.5 px-2 py-0.5 bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded text-[10px] font-semibold">
-              {offline?.source === 'env' ? 'From Environment' : 'Saved in Vault'} ({offline?.username || 'admin'})
-            </span>
+            {offlineUrl ? (
+              <span className="inline-block mt-1.5 px-2 py-0.5 bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded text-[10px] font-semibold">
+                {offline?.source === 'env' ? 'From Environment' : 'Saved in Vault'} ({offline?.username || 'admin'})
+              </span>
+            ) : (
+              <span className="inline-block mt-1.5 px-2 py-0.5 bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded text-[10px] font-semibold">
+                Not Configured — Open Settings
+              </span>
+            )}
           </div>
         </div>
       </div>

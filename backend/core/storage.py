@@ -133,6 +133,8 @@ def resolve_export_file(filename: str, include_uploads: bool = False) -> Optiona
 
     # 3. Check base filename directly under exports_dir or registered output dirs
     base_name = Path(clean_rel).name
+    if not base_name or base_name in (".", "..") or any(ch in base_name for ch in ("*", "?", "[", "]")):
+        return None
     direct_hits = [r / base_name for r in allowed_roots if (r / base_name).is_file()]
     if direct_hits:
         direct_hits.sort(key=lambda m: m.stat().st_mtime, reverse=True)
@@ -166,21 +168,7 @@ def resolve_export_file(filename: str, include_uploads: bool = False) -> Optiona
             xlsx_matches.sort(key=lambda m: m.stat().st_mtime, reverse=True)
             return xlsx_matches[0]
 
-    # 5. Check if file exists under any [Local Folder] folder created in /app or working dir
-    try:
-        search_roots = [r for r in [Path("/app"), Path.cwd()] if r.exists()]
-        for s_root in search_roots:
-            app_matches = [
-                m for m in s_root.glob(f"**/{base_name}")
-                if m.is_file() and not m.name.startswith(".") and ".git" not in str(m)
-            ]
-            if app_matches:
-                app_matches.sort(key=lambda m: m.stat().st_mtime, reverse=True)
-                return app_matches[0]
-    except Exception:
-        pass
-
-    # 6. Optionally fallback to uploads_dir
+    # 5. Optionally fallback to uploads_dir (strictly sandboxed; never search /app or CWD)
     if include_uploads:
         uploads_dir = settings.uploads_dir.resolve()
         try:

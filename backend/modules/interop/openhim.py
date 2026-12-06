@@ -6,6 +6,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qsl, urlencode
 
 import requests
 from fastapi import Request
@@ -191,6 +192,32 @@ def send_openhim_heartbeat(
         return False
 
 
+_SENSITIVE_QUERY_KEYS = {
+    "password", "passwd", "pwd", "secret", "token", "access_token",
+    "refresh_token", "api_key", "apikey", "auth", "authorization",
+    "emr_password", "dhis2_password", "ocl_token",
+}
+_SKIP_AUDIT_POLL_PATHS = {
+    "/api/v1/interop/sync/status",
+    "/api/v1/interop/metrics",
+    "/api/v1/interop/openhim/audit",
+}
+
+
+def _scrub_query_string(raw_query: str) -> str:
+    if not raw_query:
+        return ""
+    try:
+        pairs = parse_qsl(raw_query, keep_blank_values=True)
+        scrubbed = [
+            (k, "[REDACTED]" if k.strip().lower() in _SENSITIVE_QUERY_KEYS or any(s in k.strip().lower() for s in ("password", "secret", "token")) else v)
+            for k, v in pairs
+        ]
+        return urlencode(scrubbed)
+    except Exception:
+        return ""
+
+
 class OpenHIMAuditMiddleware(BaseHTTPMiddleware):
     """
     Captures OpenHIM channel metadata (X-OpenHIM-TransactionID, X-OpenHIM-ClientID,
@@ -204,6 +231,8 @@ class OpenHIMAuditMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         start = time.monotonic()
+        req_timestamp = datetime.now(timezone.utc).isoformat()
+        safe_query = _scrub_query_string(str(request.url.query or ""))
         tx_id = (
             request.headers.get("X-OpenHIM-TransactionID")
             or request.headers.get("X-Request-ID")
@@ -228,24 +257,47 @@ class OpenHIMAuditMiddleware(BaseHTTPMiddleware):
             actor = f"openhim:{client_id}"
             role = request.headers.get("X-OpenHIM-Role") or "operator"
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            duration_ms = (time.monotonic() - start) * 1000.0
+            try:
+                record_openhim_audit(
+                    method=request.method,
+                    path=path,
+                    status_code=500,
+                    duration_ms=duration_ms,
+                    transaction_id=tx_id,
+                    client_id=client_id,
+                    channel_name=channel_name,
+                    actor=actor,
+                    role=role,
+                    remote_addr=remote_addr,
+                    metadata={"query": safe_query, "error": type(exc).__name__},
+                )
+            except Exception:
+                pass
+            raise
+
         duration_ms = (time.monotonic() - start) * 1000.0
         response.headers["X-OpenHIM-TransactionID"] = tx_id
         response.headers["X-IMNID-Mediator-URN"] = DEFAULT_MEDIATOR_URN
 
-        record_openhim_audit(
-            method=request.method,
-            path=path,
-            status_code=response.status_code,
-            duration_ms=duration_ms,
-            transaction_id=tx_id,
-            client_id=client_id,
-            channel_name=channel_name,
-            actor=actor,
-            role=role,
-            remote_addr=remote_addr,
-            metadata={"query": str(request.url.query or "")},
-        )
+        should_audit = not (request.method == "GET" and path in _SKIP_AUDIT_POLL_PATHS and not request.headers.get("X-OpenHIM-TransactionID"))
+        if should_audit:
+            record_openhim_audit(
+                method=request.method,
+                path=path,
+                status_code=response.status_code,
+                duration_ms=duration_ms,
+                transaction_id=tx_id,
+                client_id=client_id,
+                channel_name=channel_name,
+                actor=actor,
+                role=role,
+                remote_addr=remote_addr,
+                metadata={"query": safe_query},
+            )
 
         accept_hdr = (request.headers.get("Accept") or "").lower()
         wants_envelope = (
@@ -266,8 +318,8 @@ class OpenHIMAuditMiddleware(BaseHTTPMiddleware):
                         "request": {
                             "method": request.method,
                             "path": path,
-                            "querystring": str(request.url.query or ""),
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "querystring": safe_query,
+                            "timestamp": req_timestamp,
                         },
                         "response": {
                             "status": response.status_code,

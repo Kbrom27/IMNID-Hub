@@ -198,7 +198,15 @@ def transform_rows(
     if pipeline_ctx is not None:
         pipeline_ctx.check_cancelled()
 
-    with input_path.open("r", newline="", encoding="utf-8-sig") as handle:
+    # Detect input encoding gracefully (UTF-8 with optional BOM, fallback to cp1252/replacement)
+    input_encoding = "utf-8-sig"
+    try:
+        with input_path.open("r", newline="", encoding="utf-8-sig") as _probe:
+            _probe.read(65536)
+    except UnicodeDecodeError:
+        input_encoding = "cp1252"
+
+    with input_path.open("r", newline="", encoding=input_encoding, errors="replace") as handle:
         reader = csv.DictReader(handle)
         if reader.fieldnames is None:
             raise RuntimeError("The selected CSV file does not have a header row.")
@@ -214,9 +222,9 @@ def transform_rows(
         first_row = next(reader, None)
         if first_row is None:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            with output_path.open("w", newline="", encoding="utf-8") as handle:
+            with output_path.open("w", newline="", encoding="utf-8") as empty_handle:
                 writer = csv.DictWriter(
-                    handle,
+                    empty_handle,
                     fieldnames=SPECIAL_COLUMNS,
                     quoting=csv.QUOTE_ALL,
                 )
@@ -266,122 +274,143 @@ def transform_rows(
         if progress_callback:
             progress_callback(0, total_input_rows, f"Transforming {total_input_rows} row(s)...")
 
+        # Load standard terminology lookup and compile regex ONCE per transform run (not per row)
+        try:
+            from backend.modules.interop.terminology import build_terminology_lookup, normalize_code_system
+            _term_lookup = build_terminology_lookup()
+        except Exception:
+            _term_lookup = {}
+            normalize_code_system = lambda s: str(s or "").upper()  # noqa: E731
+        _code_tag_re = re.compile(r"\[(CIEL|LOINC|SNOMED-CT|SNOMED|ICD-10|ICD-11):([^\]]+)\]", re.IGNORECASE)
+
         for row_idx, row in enumerate(all_input_rows, start=1):
             if pipeline_ctx is not None:
                 pipeline_ctx.check_cancelled()
-            program_value = normalize_program_value(row.get("program", ""))
-            gender = row.get("gender", "")
-            age = row.get("age")
-            if not is_patient_eligible_for_program(
-                gender=gender,
-                age_val=age,
-                program_value=program_value,
-                birthdate=row.get("birthdate"),
-                visit_date=row.get("visit_date"),
-            ):
-                counts["skipped"] += 1
-                continue
-            if program_value not in resolved_fields:
-                counts["skipped"] += 1
-                continue
-
-            row_org_unit = blank_to_empty(row.get("org_unit", ""))
-            prog_target_index = target_indexes[program_value]
-
-            transformed_row: OrderedDict[str, str] = OrderedDict()
-            for column in SPECIAL_COLUMNS:
-                transformed_row[column] = blank_to_empty(row.get(column, ""))
-            for column in CONTEXT_COLUMNS:
-                if column in input_headers:
-                    transformed_row[column] = blank_to_empty(row.get(column, ""))
-            if "Mother Record ID" in input_headers:
-                transformed_row["Mother Record ID"] = blank_to_empty(row.get("Mother Record ID", ""))
-            for target_header in ordered_target_headers:
-                transformed_row[target_header] = ""
-
-            # Optional standard terminology binding lookup (CIEL / LOINC / SNOMED-CT / ICD-10 / ICD-11)
             try:
-                from backend.modules.interop.terminology import build_terminology_lookup, normalize_code_system
-                _term_lookup = build_terminology_lookup()
-            except Exception:
-                _term_lookup = {}
-            _code_tag_re = re.compile(r"\[(CIEL|LOINC|SNOMED-CT|SNOMED|ICD-10|ICD-11):([^\]]+)\]", re.IGNORECASE)
-            _term_by_de: Dict[str, Tuple[str, Dict[str, Any]]] = {}
-            if _term_lookup:
-                for col_h, col_v in row.items():
-                    val_s = str(col_v or "").strip()
-                    if not val_s:
-                        continue
-                    m_code = _code_tag_re.search(str(col_h or ""))
-                    if m_code:
-                        b = _term_lookup.get((normalize_code_system(m_code.group(1)), m_code.group(2).strip()))
-                        if b and b.get("dhis2_data_element_uid"):
-                            _term_by_de[b["dhis2_data_element_uid"]] = (val_s, b)
-
-            for target_header in ordered_target_headers:
-                source_fields = order_mapping_fields_from_index(
-                    prog_target_index,
-                    row_org_unit,
-                    target_header,
-                )
-                if not source_fields:
+                program_value = normalize_program_value(row.get("program", ""))
+                gender = row.get("gender", "")
+                age = row.get("age")
+                if not is_patient_eligible_for_program(
+                    gender=gender,
+                    age_val=age,
+                    program_value=program_value,
+                    birthdate=row.get("birth_date") or row.get("birthdate"),
+                    visit_date=row.get("visit_date"),
+                ):
+                    counts["skipped"] += 1
+                    continue
+                if program_value not in resolved_fields:
+                    counts["skipped"] += 1
                     continue
 
-                raw_value = ""
-                selected_field = source_fields[0]
-                for field in source_fields:
-                    candidate_value = str(row.get(field.source_header, "") or "").strip()
-                    if candidate_value:
-                        raw_value = candidate_value
-                        selected_field = field
-                        break
+                row_org_unit = blank_to_empty(row.get("org_unit", ""))
+                prog_target_index = target_indexes[program_value]
 
-                if not raw_value and _term_by_de:
-                    # Fallback: match DHIS2 UID or target field name via standard terminology binding
-                    for de_uid, (bound_val, binding_obj) in _term_by_de.items():
-                        th_low = target_header.lower()
-                        fname_low = str(binding_obj.get("dhis2_field_name") or "").lower()
-                        if de_uid.lower() in th_low or (fname_low and fname_low in th_low):
-                            vmap = binding_obj.get("value_map") or {}
-                            raw_value = str(vmap.get(bound_val, bound_val))
+                transformed_row: OrderedDict[str, str] = OrderedDict()
+                for column in SPECIAL_COLUMNS:
+                    transformed_row[column] = blank_to_empty(row.get(column, ""))
+                for column in CONTEXT_COLUMNS:
+                    if column in input_headers:
+                        transformed_row[column] = blank_to_empty(row.get(column, ""))
+                if "Mother Record ID" in input_headers:
+                    transformed_row["Mother Record ID"] = blank_to_empty(row.get("Mother Record ID", ""))
+                for target_header in ordered_target_headers:
+                    transformed_row[target_header] = ""
+
+                _term_by_de: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+                if _term_lookup:
+                    for col_h, col_v in row.items():
+                        val_s = str(col_v or "").strip()
+                        if not val_s:
+                            continue
+                        m_code = _code_tag_re.search(str(col_h or ""))
+                        if m_code:
+                            raw_b = _term_lookup.get((normalize_code_system(m_code.group(1)), m_code.group(2).strip()))
+                            bindings_list = raw_b if isinstance(raw_b, list) else ([raw_b] if isinstance(raw_b, dict) else [])
+                            for b in bindings_list:
+                                if b and b.get("dhis2_data_element_uid"):
+                                    _term_by_de[b["dhis2_data_element_uid"]] = (val_s, b)
+
+                for target_header in ordered_target_headers:
+                    source_fields = order_mapping_fields_from_index(
+                        prog_target_index,
+                        row_org_unit,
+                        target_header,
+                    )
+                    if not source_fields:
+                        continue
+
+                    raw_value = ""
+                    selected_field = source_fields[0]
+                    for field in source_fields:
+                        candidate_value = str(row.get(field.source_header, "") or "").strip()
+                        if candidate_value:
+                            raw_value = candidate_value
+                            selected_field = field
                             break
 
-                if not raw_value:
-                    continue
-                transformed_row[target_header] = normalize_tracker_value(
-                    raw_value=raw_value,
-                    data_type=selected_field.data_type,
-                    options_text=selected_field.options_text,
-                    target_header=selected_field.target_header,
-                    program=program_value,
-                    value_mapping_path=val_map_path,
-                )
+                    if not raw_value and _term_by_de:
+                        # Fallback: match DHIS2 UID or target field name via standard terminology binding
+                        for de_uid, (bound_val, binding_obj) in _term_by_de.items():
+                            th_low = target_header.lower()
+                            fname_low = str(binding_obj.get("dhis2_field_name") or "").lower()
+                            if de_uid.lower() in th_low or (fname_low and fname_low in th_low):
+                                vmap = binding_obj.get("value_map") or {}
+                                raw_value = str(vmap.get(bound_val, bound_val))
+                                break
 
-            if program_value == MATERNAL_PROGRAM:
-                apply_maternal_diagnosis_transform(transformed_row, row)
-            elif program_value == NEONATAL_PROGRAM:
-                apply_neonatal_investigation_transform(transformed_row, row)
+                    if not raw_value:
+                        continue
+                    transformed_row[target_header] = normalize_tracker_value(
+                        raw_value=raw_value,
+                        data_type=selected_field.data_type,
+                        options_text=selected_field.options_text,
+                        target_header=selected_field.target_header,
+                        program=program_value,
+                        value_mapping_path=val_map_path,
+                    )
 
-            rows_to_write.append(transformed_row)
-            counts[program_value] += 1
-            if progress_callback:
+                if program_value == MATERNAL_PROGRAM:
+                    apply_maternal_diagnosis_transform(transformed_row, row)
+                elif program_value == NEONATAL_PROGRAM:
+                    apply_neonatal_investigation_transform(transformed_row, row)
+
+                rows_to_write.append(transformed_row)
+                counts[program_value] += 1
+            except Exception as exc:
+                counts["skipped"] += 1
+                if pipeline_ctx is not None and getattr(pipeline_ctx, "log_callback", None):
+                    pipeline_ctx.log_callback(f"Warning: skipped malformed row #{row_idx} during transform: {exc}")
+            if progress_callback and (row_idx == total_input_rows or row_idx == 1 or row_idx % 25 == 0):
                 progress_callback(
                     row_idx,
                     total_input_rows,
                     f"Transformed {row_idx}/{total_input_rows} patient(s)...",
                 )
 
+    import os
+    import tempfile
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     extra_context = [column for column in CONTEXT_COLUMNS if any(column in row for row in rows_to_write)]
     if any("Mother Record ID" in row for row in rows_to_write):
         extra_context.append("Mother Record ID")
-    with output_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(
-            handle,
-            fieldnames=SPECIAL_COLUMNS + extra_context + ordered_target_headers,
-            quoting=csv.QUOTE_ALL,
-        )
-        writer.writeheader()
-        writer.writerows(rows_to_write)
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{output_path.stem}_", suffix=".tmp", dir=str(output_path.parent))
+    try:
+        with os.fdopen(tmp_fd, "w", newline="", encoding="utf-8") as out_handle:
+            writer = csv.DictWriter(
+                out_handle,
+                fieldnames=SPECIAL_COLUMNS + extra_context + ordered_target_headers,
+                quoting=csv.QUOTE_ALL,
+            )
+            writer.writeheader()
+            writer.writerows(rows_to_write)
+        os.replace(tmp_name, output_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
     return len(rows_to_write), counts, missing_fields

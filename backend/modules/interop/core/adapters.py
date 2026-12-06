@@ -152,6 +152,7 @@ class BahmniAdapter(EmrAdapter):
             program_value=program_value,
             fetch_concurrency=8,
             cancel_event=pipeline_ctx.cancel_event,
+            progress_callback=progress_callback,
         )
         return count, "OpenMRS REST v1"
 
@@ -415,36 +416,44 @@ def run_unified_sync(
         pipeline_ctx=ctx,
     )
 
-    # Persist intermediate checkpoint before DHIS2 loading
-    if checkpoint_file:
+    # Persist intermediate checkpoint before DHIS2 loading (only for live runs, written atomically)
+    if checkpoint_file and not dry_run:
         try:
+            import os
+            import tempfile
             checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
-            checkpoint_file.write_text(
-                json.dumps(
-                    {
-                        "job_id": ctx.job_id,
-                        "status": "in_progress",
-                        "system": adapter.display_name,
-                        "protocol": active_protocol,
-                        "facility_name": facility_name,
-                        "facility_code": resolved_code,
-                        "program": program_value,
-                        "visit_type": visit_type_name,
-                        "patients_extracted": exported_count,
-                        "transformed_rows": row_count,
-                        "artifacts": {
-                            "work_dir": str(work_dir),
-                            "export_csv": str(export_path),
-                            "transformed_csv": str(transformed_path),
-                            "import_log_csv": str(import_log_path),
-                        },
-                        "can_resume": True,
-                        "updated_at": datetime.datetime.now().isoformat(),
+            payload_str = json.dumps(
+                {
+                    "job_id": ctx.job_id,
+                    "status": "in_progress",
+                    "system": adapter.display_name,
+                    "system_key": norm_sys,
+                    "protocol": active_protocol,
+                    "facility_name": facility_name,
+                    "facility_code": resolved_code,
+                    "program": program_value,
+                    "visit_type": visit_type_name,
+                    "use_system_mapping": bool(use_system_mapping),
+                    "mapping_path": str(custom_mapping) if custom_mapping else "",
+                    "dict_path": str(custom_dict) if custom_dict else "",
+                    "value_mapping_path": str(custom_value) if custom_value else "",
+                    "patients_extracted": exported_count,
+                    "transformed_rows": row_count,
+                    "artifacts": {
+                        "work_dir": str(work_dir),
+                        "export_csv": str(export_path),
+                        "transformed_csv": str(transformed_path),
+                        "import_log_csv": str(import_log_path),
                     },
-                    indent=2,
-                ),
-                encoding="utf-8",
+                    "can_resume": True,
+                    "updated_at": datetime.datetime.now().isoformat(),
+                },
+                indent=2,
             )
+            fd, tmp_name = tempfile.mkstemp(prefix=".chk_", suffix=".tmp", dir=str(checkpoint_file.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload_str)
+            os.replace(tmp_name, checkpoint_file)
         except Exception:
             pass
 

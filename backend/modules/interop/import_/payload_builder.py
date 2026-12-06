@@ -138,9 +138,11 @@ def build_program_configs(pipeline_ctx: Optional["PipelineContext"] = None) -> D
             stage_repeatable_by_id[stage_id] = is_repeatable
         if program_id and raw_stage_name and stage_id:
             stages_by_program[program_id][raw_stage_name] = stage_id
+            stages_by_program[program_id][raw_stage_name.casefold()] = stage_id
             norm_name = normalize_stage_name(raw_stage_name)
-            if norm_name and norm_name not in stages_by_program[program_id]:
-                stages_by_program[program_id][norm_name] = stage_id
+            if norm_name:
+                stages_by_program[program_id].setdefault(norm_name, stage_id)
+                stages_by_program[program_id].setdefault(norm_name.casefold(), stage_id)
 
     configs: Dict[str, ProgramConfig] = {}
     for program_label, spec in specs.items():
@@ -182,8 +184,12 @@ def build_program_configs(pipeline_ctx: Optional["PipelineContext"] = None) -> D
                     record_id_attribute_id = data_element_id
                 continue
 
-            stage_id = stages_by_program[program_uid].get(stage_name) or stages_by_program[program_uid].get(
-                normalize_stage_name(stage_name)
+            prog_stages = stages_by_program[program_uid]
+            stage_id = (
+                prog_stages.get(stage_name)
+                or prog_stages.get(stage_name.casefold())
+                or prog_stages.get(normalize_stage_name(stage_name))
+                or prog_stages.get(normalize_stage_name(stage_name).casefold())
             )
             if not stage_id:
                 continue
@@ -642,7 +648,13 @@ def build_stage_payloads(
                 )
             if not value:
                 continue
-            data_values.append({"dataElement": field.data_element_id, "value": value})
+            if field.data_element_id in data_value_fields:
+                for dv in data_values:
+                    if dv["dataElement"] == field.data_element_id:
+                        dv["value"] = value
+                        break
+            else:
+                data_values.append({"dataElement": field.data_element_id, "value": value})
             data_value_fields[field.data_element_id] = {
                 "column": field.header,
                 "field_name": field.data_element_name,

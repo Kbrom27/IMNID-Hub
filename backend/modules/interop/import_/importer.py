@@ -163,10 +163,24 @@ def _persist_cursor_checkpoint(
 
     if checkpoint_file:
         try:
+            import os
+            import tempfile
             checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = checkpoint_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            tmp.replace(checkpoint_file)
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{checkpoint_file.stem}_",
+                suffix=".tmp",
+                dir=str(checkpoint_file.parent),
+            )
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2)
+                os.replace(tmp_name, checkpoint_file)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         except Exception:
             pass
 
@@ -327,18 +341,38 @@ def _submit_tracker_batch_with_self_healing(
             for ev_uid in entry["event_meta_by_uid"]:
                 ev_to_entry[ev_uid] = entry
 
-        # Verify-before-retry guard for uncertain network drops during batch POST
+        # Verify-before-retry guard for uncertain network drops during batch POST.
+        # For pure-CREATE batches, TEI existence proves commit; for UPDATE batches, verify that
+        # every newly submitted event UID is actually present on the server so dropped updates are never skipped!
         sample_entry = active[0]
         def _batch_applied() -> Optional[Dict[str, Any]]:
+            expected_rids = list(dict.fromkeys(e["record_id"] for e in active))
             found = client.search_tracked_entities_batch(
                 record_attribute_id=sample_entry["config"].record_id_attribute_id,
-                record_ids=[e["record_id"] for e in active],
+                record_ids=expected_rids,
                 tracked_entity_type=sample_entry["config"].tracked_entity_type,
                 program_uid=sample_entry["config"].program_uid,
             )
-            if len(found) == len(active):
-                return {"status": "OK", "verified_after_reconnect": True}
-            return None
+            if len(found) < len(expected_rids):
+                return None
+            # For updates, also verify that all newly generated event UIDs exist in DHIS2
+            for entry in active:
+                if not entry["is_update"]:
+                    continue
+                server_tei = found.get(entry["record_id"]) or {}
+                server_ev_uids: Set[str] = set()
+                for enr in server_tei.get("enrollments") or []:
+                    for ev in enr.get("events") or []:
+                        ev_id = str(ev.get("event") or "").strip()
+                        if ev_id:
+                            server_ev_uids.add(ev_id)
+                submitted_ev_uids = list(entry["event_meta_by_uid"].keys())
+                if not submitted_ev_uids:
+                    # Attribute-only update cannot be proven solely from TEI existence -> retry safely
+                    return None
+                if any(ev_id not in server_ev_uids for ev_id in submitted_ev_uids):
+                    return None
+            return {"status": "OK", "verified_after_reconnect": True}
 
         response_payload: Dict[str, Any] = {}
         try:
@@ -371,6 +405,23 @@ def _submit_tracker_batch_with_self_healing(
                 return
 
         error_reports = Dhis2Client.extract_tracker_error_reports(response_payload)
+        resp_status = str(response_payload.get("status") or "").upper() if isinstance(response_payload, dict) else ""
+        if resp_status == "ERROR" and not error_reports:
+            for entry in active:
+                counts["row_errors"] += 1
+                failed_keys.add(_row_cursor_key(entry["row"], entry["record_id"]))
+                add_import_value_issue(
+                    value_issues,
+                    entry["row"],
+                    entry["config"],
+                    "Row",
+                    "Record ID",
+                    "Record ID",
+                    entry["config"].record_id_attribute_id,
+                    entry["record_id"],
+                    f"DHIS2 Tracker returned status=ERROR without detailed errorReports: {json.dumps(response_payload)[:300]}",
+                )
+            return
         if not error_reports:
             # Entire active batch committed cleanly
             for entry in active:
@@ -571,6 +622,7 @@ def _import_single_legacy(
     if not had_enrollment:
         counts["created_enrollments"] += 1
 
+    failed_events = 0
     for event_payload in stage_payloads:
         event_upserted = client.upsert_event(
             tei_id=tei_id,
@@ -585,6 +637,10 @@ def _import_single_legacy(
         )
         if event_upserted:
             counts["upserted_events"] += 1
+        else:
+            failed_events += 1
+    if failed_events > 0:
+        raise RuntimeError(f"{failed_events} stage event(s) were rejected by DHIS2 during legacy import.")
 
 
 def import_rows(
@@ -676,12 +732,19 @@ def import_rows(
     readable_input = input_path
     decrypted_temp: Optional[Path] = None
     try:
-        from backend.modules.interop.phi_protection import decrypt_file_to_temp, is_encrypted_artifact
-        if is_encrypted_artifact(input_path):
-            decrypted_temp = decrypt_file_to_temp(input_path)
-            readable_input = decrypted_temp
-    except Exception:
-        pass
+        from backend.modules.interop.phi_protection import (
+            decrypt_file_to_temp,
+            is_encrypted_artifact,
+            secure_delete_file,
+        )
+    except ImportError:
+        decrypt_file_to_temp = None  # type: ignore
+        is_encrypted_artifact = None  # type: ignore
+        secure_delete_file = None  # type: ignore
+
+    if is_encrypted_artifact and decrypt_file_to_temp and is_encrypted_artifact(input_path):
+        decrypted_temp = decrypt_file_to_temp(input_path)
+        readable_input = decrypted_temp
 
     try:
         with readable_input.open("r", newline="", encoding="utf-8-sig") as handle:
@@ -700,11 +763,14 @@ def import_rows(
     finally:
         if decrypted_temp and decrypted_temp.is_file():
             try:
-                decrypted_temp.unlink(missing_ok=True)
+                if secure_delete_file:
+                    secure_delete_file(decrypted_temp)
+                else:
+                    decrypted_temp.unlink(missing_ok=True)
             except Exception:
                 pass
 
-    if True:
+    try:
         total_rows = len(all_rows)
         if progress_callback:
             progress_callback(
@@ -812,67 +878,131 @@ def import_rows(
 
                 if dry_run:
                     for it in items:
-                        if it["record_id"] in existing_map:
+                        existing_tei = existing_map.get(it["record_id"])
+                        if existing_tei:
                             counts["updated_entities"] += 1
+                            had_enr = any(
+                                reference_id(e.get("program")) == it["config"].program_uid
+                                for e in (existing_tei.get("enrollments") or [])
+                            )
+                            if not had_enr:
+                                counts["created_enrollments"] += 1
                         else:
                             counts["created_entities"] += 1
-                        counts["created_enrollments"] += 1
+                            counts["created_enrollments"] += 1
                         counts["upserted_events"] += len(it["stage_payloads"])
                         counts["processed"] += 1
                     continue
 
-                if tracker_api_supported:
-                    bundle_entries = [
-                        _build_tracker_tei_entry(
-                            config=it["config"],
-                            row=it["row"],
-                            org_unit_id=it["org_unit_id"],
-                            record_id=it["record_id"],
-                            attributes=it["attributes"],
-                            enrollment_date=it["enrollment_date"],
-                            stage_payloads=it["stage_payloads"],
-                            existing_tei=existing_map.get(it["record_id"]),
-                        )
-                        for it in items
-                    ]
+                def _resolve_maternal_link_cfg() -> Optional[Tuple[str, str]]:
+                    """Return (maternal_program_uid, maternal_record_id_attr_uid) even under a Neonatal PipelineContext."""
+                    m_cfg = configs.get(MATERNAL_PROGRAM)
+                    if m_cfg and m_cfg.program_uid and m_cfg.record_id_attribute_id:
+                        return m_cfg.program_uid, m_cfg.record_id_attribute_id
                     try:
-                        _submit_tracker_batch_with_self_healing(
-                            client=client,
-                            batch_entries=bundle_entries,
-                            atomic_mode=effective_atomic,
-                            value_issues=value_issues,
-                            counts=counts,
-                            processed_keys=processed_keys,
-                            failed_keys=failed_keys,
+                        all_cfgs = build_program_configs(pipeline_ctx=None)
+                        m2 = all_cfgs.get(MATERNAL_PROGRAM)
+                        if m2 and m2.program_uid and m2.record_id_attribute_id:
+                            return m2.program_uid, m2.record_id_attribute_id
+                    except Exception:
+                        pass
+                    return None
+
+                def _link_neonatal_mothers(batch_items: List[Dict[str, Any]]) -> None:
+                    if dry_run:
+                        return
+                    neo_with_mom = [
+                        it
+                        for it in batch_items
+                        if it["config"].program_label == NEONATAL_PROGRAM
+                        and str(it["row"].get("Mother Record ID") or "").strip()
+                    ]
+                    if not neo_with_mom:
+                        return
+                    mat_info = _resolve_maternal_link_cfg()
+                    if not mat_info:
+                        return
+                    mat_prog_uid, mat_rec_attr = mat_info
+                    try:
+                        neo_cfg = neo_with_mom[0]["config"]
+                        neo_map = client.search_tracked_entities_batch(
+                            record_attribute_id=neo_cfg.record_id_attribute_id,
+                            record_ids=[it["record_id"] for it in neo_with_mom],
+                            tracked_entity_type=neo_cfg.tracked_entity_type,
+                            program_uid=neo_cfg.program_uid,
                         )
-                        counts["batches_submitted"] += 1
-                        # Link native DHIS2 Mother-Neonate relationships for Neonatal rows carrying Mother Record ID
-                        maternal_cfg = configs.get(MATERNAL_PROGRAM)
-                        if not dry_run and maternal_cfg is not None:
-                            for it in items:
-                                mother_rec = str(it["row"].get("Mother Record ID") or "").strip()
-                                if not mother_rec or it["config"].program_label != NEONATAL_PROGRAM:
-                                    continue
-                                try:
-                                    neo_found = client.find_existing_tracked_entity(
-                                        it["org_unit_id"], it["config"].program_id, it["config"].record_id_attribute_id, it["record_id"]
-                                    )
-                                    mom_found = client.find_existing_tracked_entity(
-                                        it["org_unit_id"], maternal_cfg.program_id, maternal_cfg.record_id_attribute_id, mother_rec
-                                    )
-                                    neo_tei = (neo_found or {}).get("trackedEntityInstance") or (neo_found or {}).get("trackedEntity")
-                                    mom_tei = (mom_found or {}).get("trackedEntityInstance") or (mom_found or {}).get("trackedEntity")
-                                    if neo_tei and mom_tei:
-                                        rel_res = client.link_mother_neonate_relationship(
-                                            mother_tei=str(mom_tei),
-                                            neonate_tei=str(neo_tei),
-                                        )
-                                        if rel_res == "created":
-                                            counts["relationships_linked"] += 1
-                                        elif rel_res == "existing":
-                                            counts["relationships_existing"] += 1
-                                except Exception:
-                                    pass
+                        mom_map = client.search_tracked_entities_batch(
+                            record_attribute_id=mat_rec_attr,
+                            record_ids=[str(it["row"].get("Mother Record ID") or "").strip() for it in neo_with_mom],
+                            program_uid=mat_prog_uid,
+                        )
+                        for it in neo_with_mom:
+                            mother_rec = str(it["row"].get("Mother Record ID") or "").strip()
+                            neo_found = neo_map.get(it["record_id"])
+                            mom_found = mom_map.get(mother_rec)
+                            neo_tei = (neo_found or {}).get("trackedEntity") or (neo_found or {}).get("trackedEntityInstance")
+                            mom_tei = (mom_found or {}).get("trackedEntity") or (mom_found or {}).get("trackedEntityInstance")
+                            if neo_tei and mom_tei:
+                                rel_res = client.link_mother_neonate_relationship(
+                                    mother_tei=str(mom_tei),
+                                    neonate_tei=str(neo_tei),
+                                )
+                                if rel_res == "created":
+                                    counts["relationships_linked"] += 1
+                                elif rel_res == "existing":
+                                    counts["relationships_existing"] += 1
+                    except Exception as rel_exc:
+                        if log_callback:
+                            log_callback(f"Warning: mother-neonate relationship linking skipped for batch: {rel_exc}")
+
+                if tracker_api_supported:
+                    # Partition into sub-batches where each record_id appears at most once per bundle
+                    # (prevents duplicate trackedEntity UID collisions for multi-visit patients).
+                    sub_batches: List[List[Dict[str, Any]]] = []
+                    for it in items:
+                        placed = False
+                        for sb in sub_batches:
+                            if all(x["record_id"] != it["record_id"] for x in sb):
+                                sb.append(it)
+                                placed = True
+                                break
+                        if not placed:
+                            sub_batches.append([it])
+
+                    try:
+                        for sb_idx, sub_items in enumerate(sub_batches):
+                            sub_existing_map = existing_map
+                            if sb_idx > 0:
+                                sub_existing_map = client.search_tracked_entities_batch(
+                                    record_attribute_id=cfg.record_id_attribute_id,
+                                    record_ids=[it["record_id"] for it in sub_items],
+                                    tracked_entity_type=cfg.tracked_entity_type,
+                                    program_uid=cfg.program_uid,
+                                )
+                            bundle_entries = [
+                                _build_tracker_tei_entry(
+                                    config=it["config"],
+                                    row=it["row"],
+                                    org_unit_id=it["org_unit_id"],
+                                    record_id=it["record_id"],
+                                    attributes=it["attributes"],
+                                    enrollment_date=it["enrollment_date"],
+                                    stage_payloads=it["stage_payloads"],
+                                    existing_tei=sub_existing_map.get(it["record_id"]),
+                                )
+                                for it in sub_items
+                            ]
+                            _submit_tracker_batch_with_self_healing(
+                                client=client,
+                                batch_entries=bundle_entries,
+                                atomic_mode=effective_atomic,
+                                value_issues=value_issues,
+                                counts=counts,
+                                processed_keys=processed_keys,
+                                failed_keys=failed_keys,
+                            )
+                            counts["batches_submitted"] += 1
+                        _link_neonatal_mothers(items)
                         continue
                     except Dhis2RequestError as exc:
                         if exc.status_code in (404, 405):
@@ -921,6 +1051,7 @@ def import_rows(
                             it["record_id"],
                             f"Row could not be fully imported: {format_dhis2_error(exc)}",
                         )
+                _link_neonatal_mothers(items)
 
             chunk_end = min(chunk_start + effective_batch_size, total_rows)
             if job_ckpt and not dry_run:
@@ -969,7 +1100,8 @@ def import_rows(
                     f"(processed={counts['processed']}, errors={counts['row_errors']})"
                 )
 
-    write_import_value_log(resolved_log_path, value_issues)
+    finally:
+        write_import_value_log(resolved_log_path, value_issues)
     counts["unsynced_values"] = len(value_issues)
     counts["log_file"] = str(resolved_log_path)
     counts["cursor_processed_keys"] = sorted(processed_keys)

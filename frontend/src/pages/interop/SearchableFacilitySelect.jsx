@@ -12,6 +12,7 @@ const SearchableFacilitySelect = ({
   facilities = [],
   onSelect,
   id = 'searchable-facility-select',
+  disabled = false,
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -90,11 +91,12 @@ const SearchableFacilitySelect = ({
         id={id}
         type="button"
         role="combobox"
+        disabled={disabled}
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-controls={listboxId}
-        onClick={() => setOpen((prev) => !prev)}
-        className="w-full h-11 px-3.5 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm text-left flex items-center justify-between focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors relative cursor-pointer"
+        onClick={() => !disabled && setOpen((prev) => !prev)}
+        className="w-full h-11 px-3.5 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm text-left flex items-center justify-between focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors relative cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
       >
         <span className="truncate">
           {selectedFacility
@@ -140,7 +142,9 @@ const SearchableFacilitySelect = ({
           <div id={listboxId} role="listbox" className="max-h-60 overflow-y-auto p-1">
             {filteredFacilities.length === 0 ? (
               <div className="px-3 py-4 text-xs text-center text-slate-500 dark:text-slate-400">
-                No facilities match &ldquo;{query}&rdquo;
+                {facilities.length === 0
+                  ? 'No facilities available for your account.'
+                  : <>No facilities match &ldquo;{query}&rdquo;</>}
               </div>
             ) : (
               filteredFacilities.map((fac, idx) => {

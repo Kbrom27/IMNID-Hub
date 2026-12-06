@@ -8,6 +8,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 from backend.core.config import settings
 from backend.modules.interop.terminology import CANONICAL_TO_FHIR_URI, normalize_code_system
@@ -74,6 +75,11 @@ LAB_KEYWORDS = (
 
 UNIT_HINTS: Tuple[Tuple[str, str, str], ...] = (
     ("temperature", "Cel", "Cel"),
+    ("weight (kg)", "kg", "kg"),
+    ("maternal weight", "kg", "kg"),
+    ("mother weight", "kg", "kg"),
+    ("birth weight", "g", "g"),
+    ("neonate weight", "g", "g"),
     ("weight", "g", "g"),
     ("systolic", "mm[Hg]", "mmHg"),
     ("diastolic", "mm[Hg]", "mmHg"),
@@ -88,6 +94,8 @@ UNIT_HINTS: Tuple[Tuple[str, str, str], ...] = (
     ("bilirubin", "mg/dL", "mg/dL"),
     ("height", "cm", "cm"),
     ("circumference", "cm", "cm"),
+    ("gestational age (days)", "d", "days"),
+    ("age in days", "d", "days"),
     ("gestational age", "wk", "weeks"),
 )
 
@@ -99,7 +107,16 @@ SECURITY_CONFIDENTIALITY_TAG = {
 
 
 def _clean_str(val: Any) -> str:
-    return str(val or "").strip()
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if s.lower() in ("none", "null", "nan"):
+        return ""
+    return s
+
+
+def _encode_if_none_exist_identifier(system: str, value: str) -> str:
+    return f"identifier={quote(system, safe='/:')}|{quote(value, safe='')}"
 
 
 def _ensure_uuid(raw: str, seed: str) -> str:
@@ -142,6 +159,9 @@ def _normalize_fhir_datetime(raw: str, fallback: Optional[str] = None) -> str:
 
 def _parse_numeric(val: str) -> Optional[float]:
     try:
+        # Do not convert leading-zero identifiers/codes like "000123" or phone numbers to float
+        if re.match(r"^-?0\d+$", val):
+            return None
         if re.match(r"^-?\d+(\.\d+)?$", val):
             return float(val)
     except Exception:
@@ -268,12 +288,15 @@ def build_fhir_r4_bundle(
         _make_entry(
             org_res,
             bundle_type=btype,
-            if_none_exist=f"identifier={mfr_system}|{mfr_val}",
+            if_none_exist=_encode_if_none_exist_identifier(mfr_system, mfr_val),
         )
     ]
 
     record_id_system = "https://imnid.mohdigitalhealth.gov.et/identifier/record-id"
+    related_link_system = "https://imnid.mohdigitalhealth.gov.et/identifier/mother-neonate-link"
     provenance_targets: List[Dict[str, str]] = [{"reference": org_ref}]
+    emitted_patient_refs: set = set()
+    emitted_related_refs: set = set()
 
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -281,100 +304,109 @@ def build_fhir_r4_bundle(
         record_id = _clean_str(row.get("Record ID")) or _clean_str(row.get("patient_id")) or f"REC-{idx + 1}"
         patient_uuid = _ensure_uuid(
             _clean_str(row.get("patient_uuid")),
-            f"imnid:patient:{facility_code}:{record_id}:{idx}",
+            f"imnid:patient:{facility_code}:{record_id}",
         )
         pat_ref = f"urn:uuid:{patient_uuid}"
         mrn = _clean_str(row.get("patient_id")) or record_id
         visit_dt = _normalize_fhir_datetime(_clean_str(row.get("visit_date")), fallback=now_instant[:10])
         mrn_system = f"https://imnid.mohdigitalhealth.gov.et/facility/{facility_code or 'unknown'}/mrn"
 
-        patient_res: Dict[str, Any] = {
-            "resourceType": "Patient",
-            "id": patient_uuid,
-            "meta": {"security": [SECURITY_CONFIDENTIALITY_TAG]},
-            "identifier": [
-                {"system": record_id_system, "value": record_id},
-                {"system": mrn_system, "value": mrn},
-            ],
-            "active": True,
-            "gender": _normalize_gender(_clean_str(row.get("gender"))),
-            "managingOrganization": {"reference": org_ref, "display": facility_name},
-        }
-        first_name = _clean_str(row.get("first_name"))
-        family_name = _clean_str(row.get("family_name"))
-        if first_name or family_name:
-            name_obj: Dict[str, Any] = {}
-            if family_name:
-                name_obj["family"] = family_name
-            if first_name:
-                name_obj["given"] = [first_name]
-            patient_res["name"] = [name_obj]
-        birth_date = _normalize_fhir_date(_clean_str(row.get("birth_date")))
-        if birth_date:
-            patient_res["birthDate"] = birth_date
-        phone = _clean_str(row.get("primary_contact"))
-        if phone:
-            patient_res["telecom"] = [{"system": "phone", "value": phone}]
-        address_lines = [
-            _clean_str(row.get(k))
-            for k in ("address1", "address2", "address3")
-            if _clean_str(row.get(k))
-        ]
-        city = _clean_str(row.get("city_village"))
-        district = _clean_str(row.get("county_district"))
-        state = _clean_str(row.get("state_province"))
-        if address_lines or city or district or state:
-            addr_obj: Dict[str, Any] = {}
-            if address_lines:
-                addr_obj["line"] = address_lines
-            if city:
-                addr_obj["city"] = city
-            if district:
-                addr_obj["district"] = district
-            if state:
-                addr_obj["state"] = state
-            patient_res["address"] = [addr_obj]
+        if pat_ref not in emitted_patient_refs:
+            emitted_patient_refs.add(pat_ref)
+            patient_res: Dict[str, Any] = {
+                "resourceType": "Patient",
+                "id": patient_uuid,
+                "meta": {"security": [SECURITY_CONFIDENTIALITY_TAG]},
+                "identifier": [
+                    {"system": record_id_system, "value": record_id},
+                    {"system": mrn_system, "value": mrn},
+                ],
+                "active": True,
+                "gender": _normalize_gender(_clean_str(row.get("gender"))),
+                "managingOrganization": {"reference": org_ref, "display": facility_name},
+            }
+            first_name = _clean_str(row.get("first_name"))
+            family_name = _clean_str(row.get("family_name"))
+            if first_name or family_name:
+                name_obj: Dict[str, Any] = {}
+                if family_name:
+                    name_obj["family"] = family_name
+                if first_name:
+                    name_obj["given"] = [first_name]
+                patient_res["name"] = [name_obj]
+            birth_date = _normalize_fhir_date(_clean_str(row.get("birth_date")))
+            if birth_date:
+                patient_res["birthDate"] = birth_date
+            phone = _clean_str(row.get("primary_contact"))
+            if phone:
+                patient_res["telecom"] = [{"system": "phone", "value": phone}]
+            address_lines = [
+                _clean_str(row.get(k))
+                for k in ("address1", "address2", "address3")
+                if _clean_str(row.get(k))
+            ]
+            city = _clean_str(row.get("city_village"))
+            district = _clean_str(row.get("county_district"))
+            state = _clean_str(row.get("state_province"))
+            if address_lines or city or district or state:
+                addr_obj: Dict[str, Any] = {}
+                if address_lines:
+                    addr_obj["line"] = address_lines
+                if city:
+                    addr_obj["city"] = city
+                if district:
+                    addr_obj["district"] = district
+                if state:
+                    addr_obj["state"] = state
+                patient_res["address"] = [addr_obj]
 
-        entries.append(
-            _make_entry(
-                patient_res,
-                bundle_type=btype,
-                if_none_exist=f"identifier={record_id_system}|{record_id}",
+            entries.append(
+                _make_entry(
+                    patient_res,
+                    bundle_type=btype,
+                    if_none_exist=_encode_if_none_exist_identifier(record_id_system, record_id),
+                )
             )
-        )
-        provenance_targets.append({"reference": pat_ref})
+            provenance_targets.append({"reference": pat_ref})
 
-        # Mother-Newborn RelatedPerson link
+        # Mother-Newborn RelatedPerson link (unique per mother-child pair so twins do not overwrite each other)
         mother_rec = _clean_str(row.get("Mother Record ID") or row.get("mother_record_id") or row.get("mother_mrn"))
         if mother_rec:
             rp_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"imnid:related:{patient_uuid}:{mother_rec}"))
-            rp_res: Dict[str, Any] = {
-                "resourceType": "RelatedPerson",
-                "id": rp_uuid,
-                "meta": {"security": [SECURITY_CONFIDENTIALITY_TAG]},
-                "active": True,
-                "patient": {"reference": pat_ref},
-                "identifier": [{"system": record_id_system, "value": mother_rec}],
-                "relationship": [
-                    {
-                        "coding": [
-                            {
-                                "system": "http://terminology.hl7.org/CodeSystem/v3-RoleCode",
-                                "code": "MTH",
-                                "display": "mother",
-                            }
-                        ],
-                        "text": "Mother",
-                    }
-                ],
-            }
-            entries.append(
-                _make_entry(
-                    rp_res,
-                    bundle_type=btype,
-                    if_none_exist=f"identifier={record_id_system}|{mother_rec}",
+            rp_ref = f"urn:uuid:{rp_uuid}"
+            if rp_ref not in emitted_related_refs:
+                emitted_related_refs.add(rp_ref)
+                pair_key = f"{mother_rec}:{record_id}"
+                rp_res: Dict[str, Any] = {
+                    "resourceType": "RelatedPerson",
+                    "id": rp_uuid,
+                    "meta": {"security": [SECURITY_CONFIDENTIALITY_TAG]},
+                    "active": True,
+                    "patient": {"reference": pat_ref},
+                    "identifier": [
+                        {"system": record_id_system, "value": mother_rec},
+                        {"system": related_link_system, "value": pair_key},
+                    ],
+                    "relationship": [
+                        {
+                            "coding": [
+                                {
+                                    "system": "http://terminology.hl7.org/CodeSystem/v3-RoleCode",
+                                    "code": "MTH",
+                                    "display": "mother",
+                                }
+                            ],
+                            "text": "Mother",
+                        }
+                    ],
+                }
+                entries.append(
+                    _make_entry(
+                        rp_res,
+                        bundle_type=btype,
+                        if_none_exist=_encode_if_none_exist_identifier(related_link_system, pair_key),
+                    )
                 )
-            )
 
         # Encounter resource
         enc_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"imnid:enc:{patient_uuid}:{visit_dt}:{idx}"))
@@ -563,7 +595,7 @@ def build_fhir_r4_bundle(
         "resourceType": "Provenance",
         "id": prov_uuid,
         "meta": {"security": [SECURITY_CONFIDENTIALITY_TAG]},
-        "target": provenance_targets[:50],
+        "target": provenance_targets,
         "recorded": now_instant,
         "activity": {
             "coding": [
@@ -711,6 +743,13 @@ def validate_fhir_r4_bundle(bundle: Dict[str, Any]) -> Dict[str, Any]:
                         f"fullUrl '{full_url}' must contain a valid RFC 4122 UUID.",
                         f"Bundle.entry[{idx}].fullUrl",
                     )
+            if full_url in known_full_urls:
+                _add(
+                    "error",
+                    "duplicate",
+                    f"Duplicate Bundle entry fullUrl '{full_url}'.",
+                    f"Bundle.entry[{idx}].fullUrl",
+                )
             known_full_urls.add(full_url)
         res = entry.get("resource")
         if isinstance(res, dict) and res.get("resourceType") and res.get("id"):
@@ -916,7 +955,16 @@ def fhir_bundle_to_export_rows(bundle: Dict[str, Any]) -> Tuple[List[str], List[
     for pid, pat in patients:
         org_ref = _clean_str((pat.get("managingOrganization") or {}).get("reference"))
         org_res = by_ref.get(org_ref) or {}
-        org_unit = _clean_str(org_res.get("name")) or _clean_str((pat.get("managingOrganization") or {}).get("display"))
+        org_unit = ""
+        for ident in org_res.get("identifier") or []:
+            if isinstance(ident, dict) and ident.get("value"):
+                if "facility-code" in _clean_str(ident.get("system")).lower():
+                    org_unit = _clean_str(ident["value"])
+                    break
+                if not org_unit:
+                    org_unit = _clean_str(ident["value"])
+        if not org_unit:
+            org_unit = _clean_str(org_res.get("name")) or _clean_str((pat.get("managingOrganization") or {}).get("display"))
         rec_id = ""
         mrn = ""
         for ident in pat.get("identifier") or []:
@@ -940,96 +988,211 @@ def fhir_bundle_to_export_rows(bundle: Dict[str, Any]) -> Tuple[List[str], List[
         phone = _clean_str(telecom[0].get("value") if telecom else "")
         addrs = pat.get("address") or []
         addr0 = addrs[0] if addrs else {}
-        encs = encounters_by_pat.get(pid) or []
-        first_enc = encs[0][1] if encs else {}
-        visit_date = _clean_str((first_enc.get("period") or {}).get("start"))
-        prog_name = ""
-        for t in first_enc.get("type") or []:
-            if isinstance(t, dict) and t.get("text"):
-                prog_name = _clean_str(t["text"])
-                break
 
-        row: Dict[str, str] = {
-            "patient_uuid": pid,
-            "patient_display": f"{first_name} {family_name}".strip() or rec_id,
-            "patient_id": mrn,
-            "org_unit": org_unit,
-            "Record ID": rec_id,
-            "program": prog_name,
-            "first_name": first_name,
-            "family_name": family_name,
-            "gender": _clean_str(pat.get("gender")),
-            "birth_date": _clean_str(pat.get("birthDate")),
-            "primary_contact": phone,
-            "address1": _clean_str((addr0.get("line") or [""])[0]),
-            "city_village": _clean_str(addr0.get("city")),
-            "county_district": _clean_str(addr0.get("district")),
-            "state_province": _clean_str(addr0.get("state")),
-            "visit_date": visit_date[:10] if visit_date else "",
-            "diagnoses": " | ".join(
-                _clean_str((c.get("code") or {}).get("text"))
-                for c in (conds_by_pat.get(pid) or [])
-                if _clean_str((c.get("code") or {}).get("text"))
-            ),
-            "lab_results": " | ".join(
-                _clean_str(dr.get("conclusion"))
-                for dr in (drs_by_pat.get(pid) or [])
-                if _clean_str(dr.get("conclusion"))
-            ),
-            "medications": " | ".join(
-                _clean_str((m.get("medicationCodeableConcept") or {}).get("text"))
-                for m in (meds_by_pat.get(pid) or [])
-                if _clean_str((m.get("medicationCodeableConcept") or {}).get("text"))
-            ),
-        }
-
+        mother_rec_val = ""
         for rp in related_by_pat.get(pid) or []:
             for ident in rp.get("identifier") or []:
-                if ident.get("value"):
-                    _track_col("Mother Record ID")
-                    row["Mother Record ID"] = _clean_str(ident["value"])
+                if isinstance(ident, dict) and ident.get("value"):
+                    sys_v = _clean_str(ident.get("system")).lower()
+                    if "mother-neonate-link" in sys_v:
+                        continue
+                    mother_rec_val = _clean_str(ident["value"])
+                    break
+            if mother_rec_val:
+                break
+
+        encs = encounters_by_pat.get(pid) or [("", {})]
+        pat_obs_all = obs_by_pat.get(pid) or []
+        pat_conds_all = conds_by_pat.get(pid) or []
+        pat_meds_all = meds_by_pat.get(pid) or []
+        pat_drs_all = drs_by_pat.get(pid) or []
+
+        def _matches_enc(res_obj: Dict[str, Any], enc_ref_key: str, enc_id: str, single_enc: bool) -> bool:
+            if single_enc or not enc_ref_key:
+                return True
+            ref_str = _clean_str((res_obj.get("encounter") or {}).get("reference"))
+            if not ref_str:
+                return True
+            return ref_str == enc_ref_key or (enc_id and ref_str in (f"urn:uuid:{enc_id}", f"Encounter/{enc_id}"))
+
+        single_enc = len(encs) <= 1
+        for enc_ref_key, enc_obj in encs:
+            enc_id = _clean_str(enc_obj.get("id"))
+            visit_date = _clean_str((enc_obj.get("period") or {}).get("start"))
+            prog_name = ""
+            for t in enc_obj.get("type") or []:
+                if isinstance(t, dict) and t.get("text"):
+                    prog_name = _clean_str(t["text"])
                     break
 
-        for obs in obs_by_pat.get(pid) or []:
-            code_obj = obs.get("code") or {}
-            col = _clean_str(code_obj.get("text"))
-            if not col:
-                codings = code_obj.get("coding") or []
-                if codings:
-                    col = _clean_str(codings[0].get("display") or codings[0].get("code"))
-            if not col:
-                continue
-            val = ""
-            if "valueQuantity" in obs and isinstance(obs["valueQuantity"], dict):
-                v = obs["valueQuantity"].get("value")
-                val = str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
-            elif "valueString" in obs:
-                val = _clean_str(obs["valueString"])
-            elif "valueCodeableConcept" in obs and isinstance(obs["valueCodeableConcept"], dict):
-                vcc = obs["valueCodeableConcept"]
-                val = _clean_str(vcc.get("text")) or _clean_str(((vcc.get("coding") or [{}])[0]).get("display"))
-            elif "valueBoolean" in obs:
-                val = "Yes" if obs["valueBoolean"] else "No"
-            elif "valueDateTime" in obs:
-                val = _clean_str(obs["valueDateTime"])
-            if val:
-                _track_col(col)
-                row[col] = val
+            enc_conds = [c for c in pat_conds_all if _matches_enc(c, enc_ref_key, enc_id, single_enc)]
+            enc_drs = [dr for dr in pat_drs_all if _matches_enc(dr, enc_ref_key, enc_id, single_enc)]
+            enc_meds = [m for m in pat_meds_all if _matches_enc(m, enc_ref_key, enc_id, single_enc)]
+            enc_obs = [o for o in pat_obs_all if _matches_enc(o, enc_ref_key, enc_id, single_enc)]
 
-        rows.append(row)
+            row: Dict[str, str] = {
+                "patient_uuid": pid,
+                "patient_display": f"{first_name} {family_name}".strip() or rec_id,
+                "patient_id": mrn,
+                "org_unit": org_unit,
+                "Record ID": rec_id,
+                "program": prog_name,
+                "first_name": first_name,
+                "family_name": family_name,
+                "gender": _clean_str(pat.get("gender")),
+                "birth_date": _clean_str(pat.get("birthDate")),
+                "primary_contact": phone,
+                "address1": _clean_str((addr0.get("line") or [""])[0]),
+                "city_village": _clean_str(addr0.get("city")),
+                "county_district": _clean_str(addr0.get("district")),
+                "state_province": _clean_str(addr0.get("state")),
+                "visit_date": visit_date[:10] if visit_date else "",
+                "diagnoses": " | ".join(
+                    _clean_str((c.get("code") or {}).get("text"))
+                    for c in enc_conds
+                    if _clean_str((c.get("code") or {}).get("text"))
+                ),
+                "lab_results": " | ".join(
+                    _clean_str(dr.get("conclusion"))
+                    for dr in enc_drs
+                    if _clean_str(dr.get("conclusion"))
+                ),
+                "medications": " | ".join(
+                    _clean_str((m.get("medicationCodeableConcept") or {}).get("text"))
+                    for m in enc_meds
+                    if _clean_str((m.get("medicationCodeableConcept") or {}).get("text"))
+                ),
+            }
+
+            if mother_rec_val:
+                _track_col("Mother Record ID")
+                row["Mother Record ID"] = mother_rec_val
+
+            for obs in enc_obs:
+                code_obj = obs.get("code") or {}
+                col = _clean_str(code_obj.get("text"))
+                if not col:
+                    codings = code_obj.get("coding") or []
+                    if codings:
+                        col = _clean_str(codings[0].get("display") or codings[0].get("code"))
+                if not col:
+                    continue
+                val = ""
+                if "valueQuantity" in obs and isinstance(obs["valueQuantity"], dict):
+                    v = obs["valueQuantity"].get("value")
+                    val = str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+                elif "valueString" in obs:
+                    val = _clean_str(obs["valueString"])
+                elif "valueCodeableConcept" in obs and isinstance(obs["valueCodeableConcept"], dict):
+                    vcc = obs["valueCodeableConcept"]
+                    val = _clean_str(vcc.get("text")) or _clean_str(((vcc.get("coding") or [{}])[0]).get("display"))
+                elif "valueBoolean" in obs:
+                    val = "Yes" if obs["valueBoolean"] else "No"
+                elif "valueDateTime" in obs:
+                    val = _clean_str(obs["valueDateTime"])
+                if val:
+                    _track_col(col)
+                    if row.get(col) and val not in [p.strip() for p in row[col].split("|")]:
+                        row[col] = f"{row[col]} | {val}"
+                    elif not row.get(col):
+                        row[col] = val
+
+            rows.append(row)
 
     return header_order, rows
+
+
+def chunk_fhir_transaction_bundle(
+    bundle: Dict[str, Any],
+    *,
+    max_patients: int = 25,
+) -> List[Dict[str, Any]]:
+    """
+    Split a large FHIR R4 transaction Bundle into self-contained patient-scoped sub-bundles
+    (each including the shared Organization and all dependent Encounter/Observation/Condition/
+    MedicationRequest/DiagnosticReport/RelatedPerson entries) so 1,000+ patient SHR pushes
+    never hit server timeouts or HTTP body size limits.
+    """
+    entries = list(bundle.get("entry") or [])
+    patient_entries = [
+        e for e in entries
+        if isinstance(e, dict) and (e.get("resource") or {}).get("resourceType") == "Patient"
+    ]
+    if len(patient_entries) <= max(1, int(max_patients)):
+        return [bundle]
+
+    org_entries = [
+        e for e in entries
+        if isinstance(e, dict) and (e.get("resource") or {}).get("resourceType") == "Organization"
+    ]
+    pat_ref_to_entries: Dict[str, List[Dict[str, Any]]] = {}
+    ordered_pat_refs: List[str] = []
+    other_entries: List[Dict[str, Any]] = []
+
+    for e in patient_entries:
+        fu = _clean_str(e.get("fullUrl")) or f"Patient/{(e.get('resource') or {}).get('id', '')}"
+        ordered_pat_refs.append(fu)
+        pat_ref_to_entries[fu] = [e]
+
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        res = e.get("resource") or {}
+        rt = res.get("resourceType")
+        if rt in ("Organization", "Patient", "Provenance"):
+            continue
+        ref = ""
+        if rt == "RelatedPerson":
+            ref = _clean_str((res.get("patient") or {}).get("reference"))
+        else:
+            ref = _clean_str((res.get("subject") or {}).get("reference"))
+        if ref in pat_ref_to_entries:
+            pat_ref_to_entries[ref].append(e)
+        else:
+            other_entries.append(e)
+
+    chunks: List[Dict[str, Any]] = []
+    step = max(1, int(max_patients))
+    for i in range(0, len(ordered_pat_refs), step):
+        batch_refs = ordered_pat_refs[i:i + step]
+        sub_entries: List[Dict[str, Any]] = list(org_entries)
+        for pr in batch_refs:
+            sub_entries.extend(pat_ref_to_entries.get(pr, []))
+        if i == 0 and other_entries:
+            sub_entries.extend(other_entries)
+        sub_bundle: Dict[str, Any] = {
+            "resourceType": "Bundle",
+            "id": str(uuid.uuid4()),
+            "meta": bundle.get("meta") or {"security": [SECURITY_CONFIDENTIALITY_TAG]},
+            "type": bundle.get("type", "transaction"),
+            "timestamp": bundle.get("timestamp") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00"),
+            "entry": sub_entries,
+        }
+        chunks.append(sub_bundle)
+    return chunks or [bundle]
 
 
 def latest_fhir_bundle_pointer() -> Path:
     return settings.checkpoints_dir / "latest_fhir_bundle.json"
 
 
-def write_fhir_r4_bundle(bundle: Dict[str, Any], output_path: Path) -> Path:
+def _extract_bundle_facility_code(bundle: Dict[str, Any]) -> str:
+    for entry in bundle.get("entry") or []:
+        res = entry.get("resource") if isinstance(entry, dict) else None
+        if isinstance(res, dict) and res.get("resourceType") == "Organization":
+            for ident in res.get("identifier") or []:
+                if isinstance(ident, dict) and ident.get("value"):
+                    return _clean_str(ident["value"])
+            return _clean_str(res.get("name"))
+    return ""
+
+
+def write_fhir_r4_bundle(bundle: Dict[str, Any], output_path: Path, facility_code: str = "") -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(bundle, indent=2, ensure_ascii=False)
     output_path.write_text(rendered, encoding="utf-8")
     validation = validate_fhir_r4_bundle(bundle)
+    resolved_fac = (facility_code or "").strip() or _extract_bundle_facility_code(bundle)
     try:
         ptr = latest_fhir_bundle_pointer()
         ptr.parent.mkdir(parents=True, exist_ok=True)
@@ -1039,6 +1202,7 @@ def write_fhir_r4_bundle(bundle: Dict[str, Any], output_path: Path) -> Path:
                     "bundle_path": str(output_path),
                     "bundle_id": bundle.get("id"),
                     "bundle_type": bundle.get("type"),
+                    "facility_code": resolved_fac,
                     "total_resources": len(bundle.get("entry") or []),
                     "resource_counts": validation.get("resource_counts", {}),
                     "valid": validation.get("valid", False),

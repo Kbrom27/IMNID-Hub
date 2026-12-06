@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import threading
 import uuid
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -96,21 +97,32 @@ def record_sync_metric(
         "created_at": now,
     }
 
-    # Evaluate alert rules automatically (non-blocking best effort)
+    # Evaluate alert rules automatically on a background daemon thread so slow webhooks/SMTP never block syncs
     if not dry_run:
         error_rate = (float(row_errors) / float(total_attempted)) if total_attempted > 0 else 0.0
         if status in ("failed", "interrupted"):
-            dispatch_sync_alert(
-                event_type="sync_failure",
-                summary=f"IMNID Sync Failed: {facility_name} ({system} / {visit_type})",
-                details=metric,
-            )
-        elif error_rate >= float(settings.ALERT_ERROR_RATE_THRESHOLD) and row_errors > 0:
-            dispatch_sync_alert(
-                event_type="high_error_rate",
-                summary=f"IMNID High Error Rate ({round(error_rate * 100, 1)}%): {facility_name} ({visit_type})",
-                details={**metric, "error_rate": round(error_rate, 4)},
-            )
+            threading.Thread(
+                target=dispatch_sync_alert,
+                kwargs={
+                    "event_type": "sync_failure",
+                    "summary": f"IMNID Sync Failed: {facility_name} ({system} / {visit_type})",
+                    "details": metric,
+                },
+                name="imnid-alert-dispatch",
+                daemon=True,
+            ).start()
+        elif row_errors > 0:
+            threading.Thread(
+                target=dispatch_sync_alert,
+                kwargs={
+                    "event_type": "high_error_rate",
+                    "summary": f"IMNID High Error Rate ({round(error_rate * 100, 1)}%): {facility_name} ({visit_type})",
+                    "details": {**metric, "error_rate": round(error_rate, 4)},
+                    "error_rate": error_rate,
+                },
+                name="imnid-alert-dispatch",
+                daemon=True,
+            ).start()
 
     return metric
 
@@ -131,54 +143,110 @@ def list_sync_metrics(limit: int = 100) -> List[Dict[str, Any]]:
 
 
 def get_evaluation_summary() -> Dict[str, Any]:
-    """Generate MOH / conference-ready quantitative interoperability analytics summary."""
-    rows = list_sync_metrics(limit=1000)
-    live_rows = [r for r in rows if not r.get("dry_run")]
-    total_runs = len(live_rows)
-    successful_runs = sum(1 for r in live_rows if r.get("status") in ("completed", "completed_with_errors"))
-    failed_runs = sum(1 for r in live_rows if r.get("status") in ("failed", "interrupted"))
-    total_extracted = sum(int(r.get("patients_extracted") or 0) for r in live_rows)
-    total_imported = sum(int(r.get("imported_ok") or 0) for r in live_rows)
-    total_errors = sum(int(r.get("row_errors") or 0) for r in live_rows)
-    total_conflicts_healed = sum(int(r.get("conflicts_healed") or 0) for r in live_rows)
-    total_relationships = sum(int(r.get("relationships_linked") or 0) for r in live_rows)
-    avg_duration = round(
-        sum(float(r.get("duration_seconds") or 0.0) for r in live_rows) / total_runs, 2
-    ) if total_runs else 0.0
-    avg_throughput = round(
-        sum(float(r.get("throughput_rps") or 0.0) for r in live_rows) / total_runs, 2
-    ) if total_runs else 0.0
+    """Generate MOH / conference-ready quantitative interoperability analytics summary across ALL stored runs."""
+    conn = get_db_connection()
+    try:
+        agg = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_all_runs,
+                SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN 1 ELSE 0 END) AS live_runs,
+                SUM(CASE WHEN COALESCE(dry_run, 0) != 0 THEN 1 ELSE 0 END) AS dry_runs,
+                SUM(CASE WHEN COALESCE(dry_run, 0) = 0 AND status IN ('completed', 'completed_with_errors') THEN 1 ELSE 0 END) AS successful_runs,
+                SUM(CASE WHEN COALESCE(dry_run, 0) = 0 AND status IN ('failed', 'interrupted') THEN 1 ELSE 0 END) AS failed_runs,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN patients_extracted ELSE 0 END), 0) AS total_extracted,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN imported_ok ELSE 0 END), 0) AS total_imported,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN row_errors ELSE 0 END), 0) AS total_errors,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN conflicts_healed ELSE 0 END), 0) AS total_conflicts_healed,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN relationships_linked ELSE 0 END), 0) AS total_relationships,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN duration_seconds ELSE 0.0 END), 0.0) AS sum_duration,
+                COALESCE(SUM(CASE WHEN COALESCE(dry_run, 0) = 0 THEN throughput_rps ELSE 0.0 END), 0.0) AS sum_throughput
+            FROM interop_sync_metrics
+            """
+        ).fetchone()
+
+        sys_rows = conn.execute(
+            """
+            SELECT
+                COALESCE(NULLIF(system, ''), 'unknown') AS grp_key,
+                COUNT(*) AS runs,
+                COALESCE(SUM(patients_extracted), 0) AS patients_extracted,
+                COALESCE(SUM(imported_ok), 0) AS imported_ok,
+                COALESCE(SUM(row_errors), 0) AS row_errors,
+                COALESCE(SUM(relationships_linked), 0) AS relationships_linked
+            FROM interop_sync_metrics
+            WHERE COALESCE(dry_run, 0) = 0
+            GROUP BY COALESCE(NULLIF(system, ''), 'unknown')
+            """
+        ).fetchall()
+
+        fac_rows = conn.execute(
+            """
+            SELECT
+                COALESCE(NULLIF(facility_name, ''), 'unknown') AS grp_key,
+                COUNT(*) AS runs,
+                COALESCE(SUM(patients_extracted), 0) AS patients_extracted,
+                COALESCE(SUM(imported_ok), 0) AS imported_ok,
+                COALESCE(SUM(row_errors), 0) AS row_errors,
+                COALESCE(SUM(relationships_linked), 0) AS relationships_linked
+            FROM interop_sync_metrics
+            WHERE COALESCE(dry_run, 0) = 0
+            GROUP BY COALESCE(NULLIF(facility_name, ''), 'unknown')
+            """
+        ).fetchall()
+
+        recent = conn.execute(
+            "SELECT * FROM interop_sync_metrics ORDER BY id DESC LIMIT 20"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    total_runs = int((agg["live_runs"] if agg else 0) or 0)
+    dry_runs = int((agg["dry_runs"] if agg else 0) or 0)
+    successful_runs = int((agg["successful_runs"] if agg else 0) or 0)
+    failed_runs = int((agg["failed_runs"] if agg else 0) or 0)
+    total_extracted = int((agg["total_extracted"] if agg else 0) or 0)
+    total_imported = int((agg["total_imported"] if agg else 0) or 0)
+    total_errors = int((agg["total_errors"] if agg else 0) or 0)
+    total_conflicts_healed = int((agg["total_conflicts_healed"] if agg else 0) or 0)
+    total_relationships = int((agg["total_relationships"] if agg else 0) or 0)
+    avg_duration = round(float((agg["sum_duration"] if agg else 0.0) or 0.0) / total_runs, 2) if total_runs else 0.0
+    avg_throughput = round(float((agg["sum_throughput"] if agg else 0.0) or 0.0) / total_runs, 2) if total_runs else 0.0
     rejection_rate_pct = round(
         (total_errors / max(total_imported + total_errors, 1)) * 100.0, 2
     ) if (total_imported + total_errors) else 0.0
 
-    by_system: Dict[str, Dict[str, Any]] = {}
-    by_facility: Dict[str, Dict[str, Any]] = {}
-    for r in live_rows:
-        sys_key = str(r.get("system") or "unknown")
-        fac_key = str(r.get("facility_name") or "unknown")
-        for bucket, key in ((by_system, sys_key), (by_facility, fac_key)):
-            entry = bucket.setdefault(
-                key,
-                {
-                    "runs": 0,
-                    "patients_extracted": 0,
-                    "imported_ok": 0,
-                    "row_errors": 0,
-                    "relationships_linked": 0,
-                },
-            )
-            entry["runs"] += 1
-            entry["patients_extracted"] += int(r.get("patients_extracted") or 0)
-            entry["imported_ok"] += int(r.get("imported_ok") or 0)
-            entry["row_errors"] += int(r.get("row_errors") or 0)
-            entry["relationships_linked"] += int(r.get("relationships_linked") or 0)
+    by_system: Dict[str, Dict[str, Any]] = {
+        str(r["grp_key"]): {
+            "runs": int(r["runs"] or 0),
+            "patients_extracted": int(r["patients_extracted"] or 0),
+            "imported_ok": int(r["imported_ok"] or 0),
+            "row_errors": int(r["row_errors"] or 0),
+            "relationships_linked": int(r["relationships_linked"] or 0),
+        }
+        for r in sys_rows
+    }
+    by_facility: Dict[str, Dict[str, Any]] = {
+        str(r["grp_key"]): {
+            "runs": int(r["runs"] or 0),
+            "patients_extracted": int(r["patients_extracted"] or 0),
+            "imported_ok": int(r["imported_ok"] or 0),
+            "row_errors": int(r["row_errors"] or 0),
+            "relationships_linked": int(r["relationships_linked"] or 0),
+        }
+        for r in fac_rows
+    }
+    recent_runs = []
+    for r in recent:
+        d = dict(r)
+        d["dry_run"] = bool(d.get("dry_run"))
+        recent_runs.append(d)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "totals": {
             "live_sync_runs": total_runs,
-            "dry_run_validations": len(rows) - total_runs,
+            "dry_run_validations": dry_runs,
             "successful_runs": successful_runs,
             "failed_runs": failed_runs,
             "patients_extracted": total_extracted,
@@ -192,25 +260,62 @@ def get_evaluation_summary() -> Dict[str, Any]:
         },
         "by_emr_generation": by_system,
         "by_facility": by_facility,
-        "recent_runs": rows[:20],
+        "recent_runs": recent_runs,
     }
 
 
 def _prom_escape(val: str) -> str:
-    return str(val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+    return (
+        str(val or "")
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
 
 
 def render_prometheus_metrics() -> str:
-    """Render Prometheus text exposition format metrics for /metrics scraping."""
+    """Render Prometheus text exposition format metrics via SQL aggregation across ALL runs (monotonic counters)."""
     from backend.core.jobs.engine import job_engine
 
-    rows = list_sync_metrics(limit=2000)
     with job_engine._lock:
         active_interop = sum(
             1
             for ctx in job_engine.jobs.values()
             if ctx.module.startswith("interop") and ctx.status in ("running", "pending")
         )
+
+    conn = get_db_connection()
+    try:
+        run_rows = conn.execute(
+            """
+            SELECT
+                COALESCE(NULLIF(system, ''), 'unknown') AS system,
+                COALESCE(NULLIF(facility_name, ''), 'unknown') AS facility_name,
+                COALESCE(NULLIF(status, ''), 'unknown') AS status,
+                COUNT(*) AS cnt
+            FROM interop_sync_metrics
+            WHERE COALESCE(dry_run, 0) = 0
+            GROUP BY system, facility_name, status
+            """
+        ).fetchall()
+        metric_rows = conn.execute(
+            """
+            SELECT
+                COALESCE(NULLIF(system, ''), 'unknown') AS system,
+                COALESCE(NULLIF(facility_name, ''), 'unknown') AS facility_name,
+                COALESCE(SUM(patients_extracted), 0) AS extracted,
+                COALESCE(SUM(imported_ok), 0) AS imported,
+                COALESCE(SUM(row_errors), 0) AS errors,
+                COALESCE(SUM(relationships_linked), 0) AS rels,
+                COALESCE(SUM(duration_seconds), 0.0) AS dur
+            FROM interop_sync_metrics
+            WHERE COALESCE(dry_run, 0) = 0
+            GROUP BY system, facility_name
+            """
+        ).fetchall()
+    finally:
+        conn.close()
 
     lines: List[str] = [
         "# HELP imnid_interop_active_jobs Currently active interoperability jobs",
@@ -227,20 +332,17 @@ def render_prometheus_metrics() -> str:
     rel_counts: Dict[tuple, int] = {}
     dur_sums: Dict[tuple, float] = {}
 
-    for r in rows:
-        if r.get("dry_run"):
-            continue
-        sys_k = _prom_escape(r.get("system", "unknown"))
-        fac_k = _prom_escape(r.get("facility_name", "unknown"))
-        st_k = _prom_escape(r.get("status", "unknown"))
-        rk = (sys_k, fac_k, st_k)
-        fk = (sys_k, fac_k)
-        run_counts[rk] = run_counts.get(rk, 0) + 1
-        extracted_counts[fk] = extracted_counts.get(fk, 0) + int(r.get("patients_extracted") or 0)
-        imported_counts[fk] = imported_counts.get(fk, 0) + int(r.get("imported_ok") or 0)
-        error_counts[fk] = error_counts.get(fk, 0) + int(r.get("row_errors") or 0)
-        rel_counts[fk] = rel_counts.get(fk, 0) + int(r.get("relationships_linked") or 0)
-        dur_sums[fk] = dur_sums.get(fk, 0.0) + float(r.get("duration_seconds") or 0.0)
+    for r in run_rows:
+        rk = (_prom_escape(r["system"]), _prom_escape(r["facility_name"]), _prom_escape(r["status"]))
+        run_counts[rk] = run_counts.get(rk, 0) + int(r["cnt"] or 0)
+
+    for r in metric_rows:
+        fk = (_prom_escape(r["system"]), _prom_escape(r["facility_name"]))
+        extracted_counts[fk] = extracted_counts.get(fk, 0) + int(r["extracted"] or 0)
+        imported_counts[fk] = imported_counts.get(fk, 0) + int(r["imported"] or 0)
+        error_counts[fk] = error_counts.get(fk, 0) + int(r["errors"] or 0)
+        rel_counts[fk] = rel_counts.get(fk, 0) + int(r["rels"] or 0)
+        dur_sums[fk] = dur_sums.get(fk, 0.0) + float(r["dur"] or 0.0)
 
     for (sys_k, fac_k, st_k), cnt in sorted(run_counts.items()):
         lines.append(f'imnid_interop_sync_runs_total{{system="{sys_k}",facility="{fac_k}",status="{st_k}"}} {cnt}')
@@ -411,13 +513,21 @@ def _deliver_single_alert(channel: Dict[str, Any], event_type: str, summary: str
         msg["To"] = to_addr
         msg.set_content(f"{summary}\n\nEvent: {event_type}\nDetails: {details}")
         with smtplib.SMTP(host, port, timeout=10) as smtp:
-            try:
-                smtp.starttls()
-            except Exception:
-                pass
             if ":" in secret:
+                # Fail closed: never send SMTP credentials over plaintext if STARTTLS fails
+                smtp.ehlo()
+                smtp.starttls()
+                smtp.ehlo()
                 u, p = secret.split(":", 1)
                 smtp.login(u, p)
+            else:
+                try:
+                    smtp.ehlo()
+                    if smtp.has_extn("starttls"):
+                        smtp.starttls()
+                        smtp.ehlo()
+                except Exception:
+                    pass
             smtp.send_message(msg)
         return {"ok": True, "status_code": 250}
 
@@ -430,6 +540,7 @@ def dispatch_sync_alert(
     summary: str,
     details: Optional[Dict[str, Any]] = None,
     channel_id: Optional[str] = None,
+    error_rate: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     channels = list_alert_channels(include_secret=True)
     results: List[Dict[str, Any]] = []
@@ -441,8 +552,17 @@ def dispatch_sync_alert(
         if not channel_id:
             if event_type == "sync_failure" and not ch["on_failure"]:
                 continue
-            if event_type == "high_error_rate" and not ch["on_high_error_rate"]:
-                continue
+            if event_type == "high_error_rate":
+                if not ch["on_high_error_rate"]:
+                    continue
+                ch_thresh = float(
+                    ch.get("error_rate_threshold")
+                    if ch.get("error_rate_threshold") is not None
+                    else settings.ALERT_ERROR_RATE_THRESHOLD
+                )
+                eff_rate = error_rate if error_rate is not None else float((details or {}).get("error_rate") or 0.0)
+                if eff_rate < ch_thresh:
+                    continue
         try:
             res = _deliver_single_alert(ch, event_type, summary, details or {})
             results.append({"channel_id": ch["id"], "name": ch["name"], **res})

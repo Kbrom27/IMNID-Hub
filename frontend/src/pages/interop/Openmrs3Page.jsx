@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Download,
   Shuffle,
@@ -9,6 +9,7 @@ import {
   FileCheck,
   CheckCircle2,
   AlertCircle,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -59,7 +60,15 @@ const Openmrs3Page = () => {
     cancelActiveJob,
     executeApiJob,
     resetJob,
-  } = useInteropJob({ autoAttachModules: ['interop_o3'] });
+  } = useInteropJob({
+    autoAttachModules: [
+      'interop_o3',
+      'interop_o3_export',
+      'interop_o3_transform',
+      'interop_o3_import',
+      'interop_o3_scheduled',
+    ],
+  });
 
   const { visitTypes, loadingVisitTypes, visitTypeMsg, handleLoadVisitTypes } = useVisitTypes('o3');
 
@@ -67,6 +76,7 @@ const Openmrs3Page = () => {
   const [importTarget, setImportTarget] = useState(null);
   const [syncTarget, setSyncTarget] = useState(null);
   const [showCredsOverride, setShowCredsOverride] = useState(false);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [confirmPayload, setConfirmPayload] = useState(null);
 
@@ -98,6 +108,7 @@ const Openmrs3Page = () => {
     dry_run: false,
     use_tracker_api: true,
     batch_size: 50,
+    atomic_mode: 'OBJECT',
   });
 
   const [syncForm, setSyncForm] = useState({
@@ -106,14 +117,32 @@ const Openmrs3Page = () => {
     visit_type_name: 'Delivery',
     start_date: '2026-01-01',
     end_date: new Date().toISOString().split('T')[0],
-    output_dir: '/data/exports',
     extraction_mode: 'auto',
     use_tracker_api: true,
     batch_size: 50,
+    atomic_mode: 'OBJECT',
     incremental: false,
     emit_fhir_bundle: true,
     push_fhir_shr: false,
   });
+
+  useEffect(() => {
+    if (!facilities || facilities.length === 0) return;
+    setExportForm((prev) =>
+      facilities.some((f) => f.name === prev.facility_name)
+        ? prev
+        : { ...prev, facility_name: facilities[0].name, facility_code: facilities[0].code || '' }
+    );
+    setSyncForm((prev) =>
+      facilities.some((f) => f.name === prev.facility_name)
+        ? prev
+        : { ...prev, facility_name: facilities[0].name, facility_code: facilities[0].code || '' }
+    );
+  }, [facilities]);
+
+  const exportDateInvalid = Boolean(exportForm.start_date && exportForm.end_date && exportForm.start_date > exportForm.end_date);
+  const syncDateInvalid = Boolean(syncForm.start_date && syncForm.end_date && syncForm.start_date > syncForm.end_date);
+  const shrConfigured = Boolean(vaultConns.fhir_shr?.base_url || vaultConns.fhir_shr?.effective_url || vaultConns.fhir_shr?.configured_url);
 
   // Quick Date Range Presets
   const applyDatePreset = (preset, formType = 'export') => {
@@ -168,6 +197,10 @@ const Openmrs3Page = () => {
   };
 
   const handleExport = () => {
+    if (exportDateInvalid) {
+      showToast('End date must be the same as or later than the start date.', 'error');
+      return;
+    }
     executeApiJob('/api/v1/interop/o3/export', exportForm);
   };
 
@@ -197,6 +230,10 @@ const Openmrs3Page = () => {
   const handleSyncSubmit = (dryRun = false) => {
     if (!syncTarget) {
       showToast('Please select a DHIS2 destination instance (Online or Offline)', 'error');
+      return;
+    }
+    if (syncDateInvalid) {
+      showToast('End date must be the same as or later than the start date.', 'error');
       return;
     }
     if (dryRun) {
@@ -264,7 +301,12 @@ const Openmrs3Page = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowCredsOverride(!showCredsOverride)}
+                onClick={() => {
+                  if (showCredsOverride) {
+                    setExportForm((prev) => ({ ...prev, emr_base_url: '', emr_username: '', emr_password: '' }));
+                  }
+                  setShowCredsOverride(!showCredsOverride);
+                }}
                 className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline"
               >
                 {showCredsOverride ? 'Use Vault Default' : 'Override Credentials'}
@@ -297,7 +339,7 @@ const Openmrs3Page = () => {
 
             {visitTypeMsg && (
               <Alert
-                variant={visitTypeMsg.type === 'success' ? 'success' : 'danger'}
+                variant={visitTypeMsg.type === 'success' ? 'success' : visitTypeMsg.type === 'warning' ? 'warning' : 'danger'}
                 description={visitTypeMsg.text}
               />
             )}
@@ -322,7 +364,18 @@ const Openmrs3Page = () => {
                   <label htmlFor="o3-visit-type-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300">Visit Type</label>
                   <button
                     type="button"
-                    onClick={() => handleLoadVisitTypes('o3')}
+                    onClick={() =>
+                      handleLoadVisitTypes(
+                        'o3',
+                        showCredsOverride
+                          ? {
+                              url: exportForm.emr_base_url,
+                              username: exportForm.emr_username,
+                              password: exportForm.emr_password,
+                            }
+                          : null
+                      )
+                    }
                     disabled={loadingVisitTypes}
                     className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
                   >
@@ -387,6 +440,11 @@ const Openmrs3Page = () => {
                 value={exportForm.end_date}
                 onChange={(e) => setExportForm({ ...exportForm, end_date: e.target.value })}
               />
+              {exportDateInvalid && (
+                <div className="col-span-1 md:col-span-2">
+                  <Alert variant="danger" description="End date must be the same as or later than the start date." />
+                </div>
+              )}
 
               <DirectoryPicker
                 label="Output Directory"
@@ -426,7 +484,7 @@ const Openmrs3Page = () => {
                 variant="primary"
                 icon={<Download className="w-4 h-4 mr-1.5" />}
                 loading={isStreaming}
-                disabled={isViewer}
+                disabled={isViewer || exportDateInvalid}
                 onClick={handleExport}
               >
                 Export O3 Patients
@@ -517,9 +575,15 @@ const Openmrs3Page = () => {
                   </div>
                   <div className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
                     <span className="text-[10px] text-slate-500 block uppercase font-bold tracking-wider">Metadata JSON</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Verified
-                    </span>
+                    {mappingStats.metadata_json?.exists ? (
+                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Verified
+                      </span>
+                    ) : (
+                      <span className="text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5" /> Missing
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -560,6 +624,48 @@ const Openmrs3Page = () => {
               placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
               accept=".json,.csv"
             />
+
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedOptions((v) => !v)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/40 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600" />
+                  Advanced DHIS2 Tracker Engine Options (Batch Size: {importForm.batch_size}, Atomic: {importForm.atomic_mode})
+                </span>
+                <span className="text-[11px] text-teal-600 dark:text-teal-400">{showAdvancedOptions ? 'Hide' : 'Configure'}</span>
+              </button>
+              {showAdvancedOptions && (
+                <div className="p-3.5 grid grid-cols-1 md:grid-cols-3 gap-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center">
+                    <Checkbox
+                      label="Use DHIS2 2.41 Batched Tracker API"
+                      checked={Boolean(importForm.use_tracker_api)}
+                      onChange={(e) => setImportForm({ ...importForm, use_tracker_api: e.target.checked })}
+                    />
+                  </div>
+                  <TextInput
+                    label="Batch Size (1–200)"
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={String(importForm.batch_size)}
+                    onChange={(e) => setImportForm({ ...importForm, batch_size: Math.min(200, Math.max(1, Number(e.target.value) || 50)) })}
+                  />
+                  <Select
+                    label="Atomic Mode"
+                    value={importForm.atomic_mode}
+                    onChange={(e) => setImportForm({ ...importForm, atomic_mode: e.target.value })}
+                    options={[
+                      { value: 'OBJECT', label: 'OBJECT (Partial batch commit + self-heal)' },
+                      { value: 'ALL', label: 'ALL (All-or-nothing batch)' },
+                    ]}
+                  />
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -605,7 +711,12 @@ const Openmrs3Page = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowCredsOverride(!showCredsOverride)}
+                onClick={() => {
+                  if (showCredsOverride) {
+                    setSyncForm((prev) => ({ ...prev, emr_base_url: '', emr_username: '', emr_password: '' }));
+                  }
+                  setShowCredsOverride(!showCredsOverride);
+                }}
                 className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline"
               >
                 {showCredsOverride ? 'Use Vault Default' : 'Override Credentials'}
@@ -656,12 +767,38 @@ const Openmrs3Page = () => {
                   })
                 }
               />
-              <Select
-                label="Visit Type"
-                value={syncForm.visit_type_name}
-                onChange={(e) => setSyncForm({ ...syncForm, visit_type_name: e.target.value })}
-                options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
-              />
+              <div>
+                <div className="flex justify-between items-center mb-1">
+                  <label htmlFor="o3-sync-visit-type-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300">Visit Type</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleLoadVisitTypes(
+                        'o3',
+                        showCredsOverride
+                          ? {
+                              url: syncForm.emr_base_url,
+                              username: syncForm.emr_username,
+                              password: syncForm.emr_password,
+                            }
+                          : null
+                      )
+                    }
+                    disabled={loadingVisitTypes}
+                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
+                    Reload from EMR
+                  </button>
+                </div>
+                <Select
+                  id="o3-sync-visit-type-select"
+                  aria-label="Visit Type"
+                  value={syncForm.visit_type_name}
+                  onChange={(e) => setSyncForm({ ...syncForm, visit_type_name: e.target.value })}
+                  options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+                />
+              </div>
               {/* Date Presets Row */}
               <div className="col-span-1 md:col-span-2 flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-3">
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -710,6 +847,11 @@ const Openmrs3Page = () => {
                 value={syncForm.end_date}
                 onChange={(e) => setSyncForm({ ...syncForm, end_date: e.target.value })}
               />
+              {syncDateInvalid && (
+                <div className="col-span-1 md:col-span-2">
+                  <Alert variant="danger" description="End date must be the same as or later than the start date." />
+                </div>
+              )}
               <Select
                 label="Extraction Protocol"
                 value={syncForm.extraction_mode}
@@ -760,6 +902,48 @@ const Openmrs3Page = () => {
                   }
                 />
               </div>
+              {syncForm.push_fhir_shr && !shrConfigured && (
+                <div className="col-span-1 md:col-span-2">
+                  <Alert
+                    variant="warning"
+                    description="External FHIR R4 Server (fhir_shr) is not configured in Settings yet — SHR push will be skipped until configured."
+                  />
+                </div>
+              )}
+              <div className="col-span-1 md:col-span-2 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedOptions((v) => !v)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/40 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600" />
+                    Advanced DHIS2 Tracker Batch Options (Batch Size: {syncForm.batch_size}, Atomic: {syncForm.atomic_mode})
+                  </span>
+                  <span className="text-[11px] text-teal-600 dark:text-teal-400">{showAdvancedOptions ? 'Hide' : 'Configure'}</span>
+                </button>
+                {showAdvancedOptions && (
+                  <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3 border-t border-slate-200 dark:border-slate-800">
+                    <TextInput
+                      label="Batch Size (1–200)"
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={String(syncForm.batch_size)}
+                      onChange={(e) => setSyncForm({ ...syncForm, batch_size: Math.min(200, Math.max(1, Number(e.target.value) || 50)) })}
+                    />
+                    <Select
+                      label="Atomic Mode"
+                      value={syncForm.atomic_mode}
+                      onChange={(e) => setSyncForm({ ...syncForm, atomic_mode: e.target.value })}
+                      options={[
+                        { value: 'OBJECT', label: 'OBJECT (Partial batch commit + self-heal)' },
+                        { value: 'ALL', label: 'ALL (All-or-nothing batch)' },
+                      ]}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -767,7 +951,7 @@ const Openmrs3Page = () => {
                 variant="secondary"
                 icon={<FileCheck className="w-4 h-4 mr-1.5" />}
                 loading={isStreaming}
-                disabled={isViewer || !syncTarget}
+                disabled={isViewer || !syncTarget || syncDateInvalid}
                 onClick={() => handleSyncSubmit(true)}
               >
                 Validate (Dry-Run)
@@ -776,7 +960,7 @@ const Openmrs3Page = () => {
                 variant="primary"
                 icon={<RotateCw className="w-4 h-4 mr-1.5" />}
                 loading={isStreaming}
-                disabled={isViewer || !syncTarget}
+                disabled={isViewer || !syncTarget || syncDateInvalid}
                 onClick={() => handleSyncSubmit(false)}
               >
                 Run Full O3 Sync
@@ -792,7 +976,7 @@ const Openmrs3Page = () => {
         jobState={jobState}
         logs={liveLogs}
         isStreaming={isStreaming}
-        onCancel={cancelActiveJob}
+        onCancel={isViewer ? undefined : cancelActiveJob}
         onReset={resetJob}
         title="Interoperability Job Execution"
       />

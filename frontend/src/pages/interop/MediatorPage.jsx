@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Activity,
   RotateCcw,
@@ -11,6 +11,8 @@ import {
   ShieldCheck,
   Plus,
   Eye,
+  Search,
+  Download,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -39,8 +41,14 @@ import EnterpriseGovernancePanels from './EnterpriseGovernancePanels';
  */
 const MEDIATOR_MODULES = [
   'interop_bahmni',
+  'interop_bahmni_export',
+  'interop_bahmni_transform',
+  'interop_bahmni_import',
   'interop_bahmni_scheduled',
   'interop_o3',
+  'interop_o3_export',
+  'interop_o3_transform',
+  'interop_o3_import',
   'interop_o3_scheduled',
   'interop_resume',
   'interop_mediator',
@@ -52,13 +60,18 @@ const MediatorPage = () => {
   const { showToast } = useToast();
   const [mediatorStatus, setMediatorStatus] = useState(null);
   const [mediatorHealth, setMediatorHealth] = useState('checking');
-  const [mediatorMode, setMediatorMode] = useState('microservice');
+  const [mediatorMode, setMediatorMode] = useState('embedded');
   const [resumeTarget, setResumeTarget] = useState('dhis2_online');
   const [resumeTargetTouched, setResumeTargetTouched] = useState(false);
+  const [pendingResumeKey, setPendingResumeKey] = useState(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
   const [schedules, setSchedules] = useState([]);
+  const [checkpoints, setCheckpoints] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [failedSearch, setFailedSearch] = useState('');
+  const [failedPage, setFailedPage] = useState(1);
 
   const refreshAllRef = useRef(null);
 
@@ -83,6 +96,7 @@ const MediatorPage = () => {
     name: 'Nightly Facility Sync',
     system: 'o3',
     extraction_mode: 'auto',
+    mapping_mode: 'system',
     facility_name: 'Adama Teaching Hospital',
     visit_type_name: 'Delivery',
     dhis2_target: 'online',
@@ -90,8 +104,20 @@ const MediatorPage = () => {
     lookback_days: 1,
     dry_run: false,
     use_tracker_api: true,
+    incremental: true,
+    emit_fhir_bundle: true,
+    push_fhir_shr: false,
     enabled: true,
   });
+
+  useEffect(() => {
+    if (!facilities || facilities.length === 0) return;
+    setNewSched((prev) =>
+      facilities.some((f) => f.name === prev.facility_name)
+        ? prev
+        : { ...prev, facility_name: facilities[0].name }
+    );
+  }, [facilities]);
 
   const fetchStatus = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoadingStatus(true);
@@ -132,10 +158,10 @@ const MediatorPage = () => {
       // fallback
     }
     try {
-      const res2 = await fetch('http://localhost:8000/health');
+      const res2 = await fetch('/api/health');
       if (res2.ok) {
         setMediatorHealth('healthy');
-        setMediatorMode('microservice');
+        setMediatorMode('embedded');
       } else {
         setMediatorHealth('unhealthy');
       }
@@ -146,9 +172,10 @@ const MediatorPage = () => {
 
   const fetchSchedulesAndAudit = useCallback(async () => {
     try {
-      const [sRes, aRes] = await Promise.all([
+      const [sRes, aRes, cRes] = await Promise.all([
         fetch('/api/v1/interop/schedules', { headers: authHeader() }),
         fetch('/api/v1/interop/openhim/audit?limit=30', { headers: authHeader() }),
+        fetch('/api/v1/interop/checkpoints?limit=20', { headers: authHeader() }),
       ]);
       if (sRes.ok) {
         const sData = await sRes.json();
@@ -157,6 +184,10 @@ const MediatorPage = () => {
       if (aRes.ok) {
         const aData = await aRes.json();
         setAuditLogs(aData.logs || []);
+      }
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        setCheckpoints(cData.checkpoints || []);
       }
     } catch (err) {
       console.error('Failed to load schedules or OpenHIM audit logs:', err);
@@ -191,7 +222,12 @@ const MediatorPage = () => {
         headers: { 'Content-Type': 'application/json', ...authHeader() },
         body: JSON.stringify({ enabled: !sched.enabled }),
       });
-      if (res.ok) fetchSchedulesAndAudit();
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Failed to update schedule (${res.status})`);
+      }
+      showToast(sched.enabled ? 'Schedule paused.' : 'Schedule enabled.', 'success');
+      fetchSchedulesAndAudit();
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -222,10 +258,13 @@ const MediatorPage = () => {
         method: 'DELETE',
         headers: authHeader(),
       });
-      if (res.ok) {
-        showToast('Schedule deleted.', 'success');
-        fetchSchedulesAndAudit();
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Failed to delete schedule (${res.status})`);
       }
+      showToast('Schedule deleted.', 'success');
+      setPendingDeleteSched(null);
+      fetchSchedulesAndAudit();
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -274,7 +313,45 @@ const MediatorPage = () => {
 
   const handleResumeSync = () => {
     setShowConfirm(false);
-    executeApiJob('/api/v1/interop/sync/resume', { dhis2_target: resumeTarget });
+    executeApiJob('/api/v1/interop/sync/resume', {
+      dhis2_target: resumeTarget,
+      ...(pendingResumeKey ? { checkpoint_key: pendingResumeKey } : {}),
+    });
+    setPendingResumeKey(null);
+  };
+
+  const filteredFailedRecords = useMemo(() => {
+    const raw = mediatorStatus?.failed_records_detail || [];
+    const q = failedSearch.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter((issue) =>
+      Object.values(issue || {}).some((v) => String(v || '').toLowerCase().includes(q))
+    );
+  }, [mediatorStatus?.failed_records_detail, failedSearch]);
+
+  const FAILED_PAGE_SIZE = 25;
+  const failedTotalPages = Math.max(1, Math.ceil(filteredFailedRecords.length / FAILED_PAGE_SIZE));
+  const safeFailedPage = Math.min(failedPage, failedTotalPages);
+  const pagedFailedRecords = useMemo(() => {
+    const start = (safeFailedPage - 1) * FAILED_PAGE_SIZE;
+    return filteredFailedRecords.slice(start, start + FAILED_PAGE_SIZE);
+  }, [filteredFailedRecords, safeFailedPage]);
+
+  const handleExportFailedCsv = () => {
+    if (!filteredFailedRecords.length) return;
+    const cols = ['record_id', 'patient', 'stage', 'field_name', 'value', 'reason'];
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [
+      cols.join(','),
+      ...filteredFailedRecords.map((r) => cols.map((c) => esc(r[c])).join(',')),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'imnid_failed_import_records.csv';
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const liveProgressPct =
@@ -353,7 +430,7 @@ const MediatorPage = () => {
         jobState={jobState}
         logs={liveLogs}
         isStreaming={isStreaming}
-        onCancel={cancelActiveJob}
+        onCancel={isViewer ? undefined : cancelActiveJob}
         onReset={resetJob}
         autoSaveOnComplete={false}
         title={
@@ -526,12 +603,93 @@ const MediatorPage = () => {
             </div>
           )}
 
+          {checkpoints.length > 0 && (
+            <div className="space-y-2 pt-1">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                Saved Per-Job Checkpoints ({checkpoints.length})
+              </h4>
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[200px]">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2">Key / Job</th>
+                      <th className="p-2">Facility / Visit</th>
+                      <th className="p-2">Status</th>
+                      <th className="p-2">Updated</th>
+                      {!isViewer && <th className="p-2 text-right">Resume</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {checkpoints.slice(0, 8).map((c) => {
+                      const d = c.data || c;
+                      const ck = c.checkpoint_key || d.job_id;
+                      return (
+                        <tr key={ck} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="p-2 font-mono text-[11px]">{ck}</td>
+                          <td className="p-2">
+                            {d.facility_name || d.facility_code || '—'} {d.visit_type ? `• ${d.visit_type}` : ''}
+                          </td>
+                          <td className="p-2">
+                            <Badge variant={d.can_resume ? 'warning' : d.status === 'completed' ? 'success' : 'neutral'}>
+                              {d.status || 'saved'}
+                            </Badge>
+                          </td>
+                          <td className="p-2 text-slate-500">
+                            {c.updated_at || d.updated_at ? new Date(c.updated_at || d.updated_at).toLocaleString() : '—'}
+                          </td>
+                          {!isViewer && (
+                            <td className="p-2 text-right">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon={<RotateCcw className="w-3 h-3" />}
+                                disabled={!d.can_resume || isLiveSyncing}
+                                onClick={() => {
+                                  setPendingResumeKey(ck);
+                                  setShowConfirm(true);
+                                }}
+                              >
+                                Resume
+                              </Button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {mediatorStatus?.failed_records_detail?.length > 0 && (
             <div className="space-y-3 pt-2">
-              <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-500" />
-                Failed Import Records Breakdown ({mediatorStatus.failed_records_detail.length} entries)
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-500" />
+                  Failed Import Records Breakdown ({mediatorStatus.failed_records_count || mediatorStatus.failed_records_detail.length} total
+                  {mediatorStatus.failed_records_truncated ? `, showing first ${mediatorStatus.failed_records_detail.length}` : ''})
+                </h4>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                    <input
+                      type="text"
+                      aria-label="Filter failed import records"
+                      value={failedSearch}
+                      onChange={(e) => {
+                        setFailedSearch(e.target.value);
+                        setFailedPage(1);
+                      }}
+                      placeholder="Filter issues..."
+                      className="pl-7 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                  <Button size="sm" variant="secondary" icon={<Download className="w-3 h-3" />} onClick={handleExportFailedCsv}>
+                    CSV
+                  </Button>
+                </div>
+              </div>
 
               <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-h-[360px]">
                 <table className="w-full text-left text-xs font-mono">
@@ -546,7 +704,7 @@ const MediatorPage = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {mediatorStatus.failed_records_detail.map((issue, idx) => (
+                    {pagedFailedRecords.map((issue, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                         <td className="p-2.5 font-bold text-slate-800 dark:text-slate-200">{issue.record_id}</td>
                         <td className="p-2.5 text-slate-600 dark:text-slate-400">{issue.patient}</td>
@@ -559,6 +717,21 @@ const MediatorPage = () => {
                   </tbody>
                 </table>
               </div>
+              {failedTotalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>
+                    Page {safeFailedPage} of {failedTotalPages} ({filteredFailedRecords.length} matching entries)
+                  </span>
+                  <div className="flex gap-1.5">
+                    <Button size="sm" variant="secondary" disabled={safeFailedPage <= 1} onClick={() => setFailedPage((p) => Math.max(1, p - 1))}>
+                      Previous
+                    </Button>
+                    <Button size="sm" variant="secondary" disabled={safeFailedPage >= failedTotalPages} onClick={() => setFailedPage((p) => Math.min(failedTotalPages, p + 1))}>
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </CardContent>
@@ -617,17 +790,77 @@ const MediatorPage = () => {
               <TextInput
                 label="Lookback Days"
                 type="number"
+                min={0}
+                max={365}
                 value={String(newSched.lookback_days)}
-                onChange={(e) => setNewSched({ ...newSched, lookback_days: Number(e.target.value) || 1 })}
+                onChange={(e) => setNewSched({ ...newSched, lookback_days: Math.max(0, Number(e.target.value) || 0) })}
               />
-              <div className="flex items-end pb-2">
+              <Select
+                label="DHIS2 Target"
+                value={newSched.dhis2_target}
+                onChange={(e) => setNewSched({ ...newSched, dhis2_target: e.target.value })}
+                options={[
+                  { value: 'online', label: 'Online DHIS2 (Central)' },
+                  { value: 'offline', label: 'Offline DHIS2 (Local)' },
+                ]}
+              />
+              {newSched.system === 'o3' ? (
+                <Select
+                  label="O3 Extraction Mode"
+                  value={newSched.extraction_mode}
+                  onChange={(e) => setNewSched({ ...newSched, extraction_mode: e.target.value })}
+                  options={[
+                    { value: 'auto', label: 'Auto (FHIR R4 + REST)' },
+                    { value: 'fhir', label: 'FHIR R4 Only' },
+                    { value: 'rest', label: 'REST v1 Only' },
+                  ]}
+                />
+              ) : (
+                <Select
+                  label="Bahmni Mapping Mode"
+                  value={newSched.mapping_mode}
+                  onChange={(e) => setNewSched({ ...newSched, mapping_mode: e.target.value })}
+                  options={[
+                    { value: 'system', label: 'System Mapping (Resources/Bahmni)' },
+                    { value: 'upload', label: 'Default / Custom Mapping' },
+                  ]}
+                />
+              )}
+              <div className="md:col-span-3 flex flex-wrap items-center gap-4 pt-1">
                 <Checkbox
-                  label="Dry-Run Validation Only"
+                  label="Incremental Delta"
+                  checked={Boolean(newSched.incremental)}
+                  onChange={(e) => setNewSched({ ...newSched, incremental: e.target.checked })}
+                />
+                <Checkbox
+                  label="Emit FHIR R4 Bundle"
+                  checked={Boolean(newSched.emit_fhir_bundle)}
+                  onChange={(e) =>
+                    setNewSched({
+                      ...newSched,
+                      emit_fhir_bundle: e.target.checked,
+                      push_fhir_shr: e.target.checked ? newSched.push_fhir_shr : false,
+                    })
+                  }
+                />
+                <Checkbox
+                  label="Push to FHIR SHR"
+                  checked={Boolean(newSched.push_fhir_shr)}
+                  onChange={(e) =>
+                    setNewSched({
+                      ...newSched,
+                      push_fhir_shr: e.target.checked,
+                      emit_fhir_bundle: e.target.checked ? true : newSched.emit_fhir_bundle,
+                    })
+                  }
+                />
+                <Checkbox
+                  label="Dry-Run Only"
                   checked={newSched.dry_run}
                   onChange={(e) => setNewSched({ ...newSched, dry_run: e.target.checked })}
                 />
               </div>
-              <div className="flex items-end">
+              <div className="flex items-end justify-end">
                 <Button variant="primary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={handleCreateSchedule}>
                   Add Schedule
                 </Button>
@@ -677,7 +910,7 @@ const MediatorPage = () => {
                             <Button variant="primary" size="sm" icon={<Play className="w-3 h-3" />} onClick={() => handleRunScheduleNow(s.id)}>
                               Run Now
                             </Button>
-                            <Button variant="secondary" size="sm" icon={<Trash2 className="w-3 h-3" />} onClick={() => handleDeleteSchedule(s.id)} />
+                            <Button variant="secondary" size="sm" icon={<Trash2 className="w-3 h-3" />} onClick={() => setPendingDeleteSched(s)} />
                           </>
                         )}
                       </td>
@@ -752,12 +985,24 @@ const MediatorPage = () => {
         open={showConfirm}
         targetSystem={resumeTarget}
         title="Resume Interrupted Sync?"
-        message={`Resuming sync will re-attempt importing failed and pending records from the last transformed checkpoint into ${
-          resumeTarget === 'dhis2_offline' ? 'DHIS2 Offline' : 'DHIS2 Online'
-        } Tracker.`}
+        message={`Resuming sync will re-attempt importing failed and pending records from ${
+          pendingResumeKey ? `checkpoint ${pendingResumeKey}` : 'the last transformed checkpoint'
+        } into ${resumeTarget === 'dhis2_offline' ? 'DHIS2 Offline' : 'DHIS2 Online'} Tracker.`}
         confirmText="Resume Sync"
         onConfirm={handleResumeSync}
-        onCancel={() => setShowConfirm(false)}
+        onCancel={() => {
+          setShowConfirm(false);
+          setPendingResumeKey(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteSched)}
+        title="Delete Cron Schedule?"
+        message={`Permanently delete scheduled sync "${pendingDeleteSched?.name || ''}" (${pendingDeleteSched?.cron_expr || ''})?`}
+        confirmText="Delete Schedule"
+        onConfirm={() => pendingDeleteSched && handleDeleteSchedule(pendingDeleteSched.id)}
+        onCancel={() => setPendingDeleteSched(null)}
       />
     </div>
   );

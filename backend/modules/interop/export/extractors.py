@@ -28,8 +28,10 @@ def safe_dict(value: object) -> Dict:
     return value if isinstance(value, dict) else {}
 
 
-def normalize_date_filter(raw: str) -> Optional[str]:
-    trimmed = raw.strip()
+def normalize_date_filter(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    trimmed = str(raw).strip()
     if not trimmed:
         return None
     try:
@@ -656,20 +658,20 @@ def build_patient_row(
         org_unit_code,
         record_id,
         program_value,
-        str(preferred_name.get("givenName", "")),
-        str(preferred_name.get("familyName", "")),
-        str(person.get("age", "")),
-        str(person.get("gender", "")),
-        str(person.get("birthdate", "")),
-        str(person.get("deathDate", "")),
+        str(preferred_name.get("givenName") or ""),
+        str(preferred_name.get("familyName") or ""),
+        "" if person.get("age") is None else str(person.get("age")),
+        str(person.get("gender") or ""),
+        str(person.get("birthdate") or ""),
+        str(person.get("deathDate") or ""),
         str(cause_of_death or ""),
-        str(preferred_address.get("address1", "")),
-        str(preferred_address.get("address2", "")),
-        str(preferred_address.get("address3", "")),
-        str(preferred_address.get("cityVillage", "")),
-        str(preferred_address.get("stateProvince", "")),
-        str(preferred_address.get("countyDistrict", "")),
-        str(safe_dict(person.get("auditInfo")).get("dateCreated", "")),
+        str(preferred_address.get("address1") or ""),
+        str(preferred_address.get("address2") or ""),
+        str(preferred_address.get("address3") or ""),
+        str(preferred_address.get("cityVillage") or ""),
+        str(preferred_address.get("stateProvince") or ""),
+        str(preferred_address.get("countyDistrict") or ""),
+        str(safe_dict(person.get("auditInfo")).get("dateCreated") or ""),
         attr_value(person, "givenNameLocal"),
         attr_value(person, "familyNameLocal"),
         attr_value(person, "middleNameLocal"),
@@ -722,9 +724,25 @@ def build_patient_row(
                 if pb == patient_uuid and pa and any(k in a_to_b for k in ("mother", "parent", "mom")):
                     mother_uuid = pa
                     break
-            if mother_uuid:
-                _mp, mom_ids = api.get_patient_profile(mother_uuid)
-                mom_mrn = pick_preferred_identifier(mom_ids) or ""
+            if mother_uuid and hasattr(api, "get_patient_identifiers"):
+                mom_ids = api.get_patient_identifiers(mother_uuid) or []
+                mom_mrn = ""
+                for ident in mom_ids:
+                    if not isinstance(ident, dict) or ident.get("voided"):
+                        continue
+                    raw_val = str(ident.get("identifier") or "").strip()
+                    if not raw_val:
+                        continue
+                    id_type = safe_dict(ident.get("identifierType"))
+                    type_label = f"{id_type.get('name') or ''} {id_type.get('display') or ''}".lower()
+                    if ident.get("preferred") or any(tok in type_label for tok in ("mrn", "patient identifier", "openmrs id", "bahmni")):
+                        mom_mrn = clean_mrn_identifier(raw_val)
+                        break
+                if not mom_mrn:
+                    for ident in mom_ids:
+                        if isinstance(ident, dict) and not ident.get("voided") and ident.get("identifier"):
+                            mom_mrn = clean_mrn_identifier(str(ident["identifier"]).strip())
+                            break
                 if mom_mrn:
                     obs_values["Mother Record ID"] = build_record_id(org_unit_code, mom_mrn)
         except Exception:
@@ -741,6 +759,7 @@ def write_patients_csv(
     program_value: str,
     fetch_concurrency: int = 12,
     cancel_event=None,
+    progress_callback=None,
 ) -> int:
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
@@ -753,10 +772,10 @@ def write_patients_csv(
         ckpt = None
         make_stream_key = None  # type: ignore
 
-    ns = f"bahmni_exp_{make_stream_key(org_unit_code, program_value)}" if (ckpt and make_stream_key) else ""
-    done_uuids = set()
+    ns = f"bahmni_exp_{make_stream_key(org_unit_code, program_value, str(output_filename.name))}" if (ckpt and make_stream_key) else ""
+    done_keys = set()
     if ckpt:
-        done_uuids = ckpt.get_done_keys(ns)
+        done_keys = ckpt.get_done_keys(ns)
         for rec in ckpt.load_records(ns):
             if isinstance(rec, dict) and rec.get("fixed_row"):
                 fixed_r = rec["fixed_row"]
@@ -767,15 +786,18 @@ def write_patients_csv(
                         all_obs_columns.append(column)
                 buffered_rows.append((fixed_r, obs_v))
 
-    with ThreadPoolExecutor(max_workers=max(1, fetch_concurrency)) as executor:
+    executor = ThreadPoolExecutor(max_workers=max(1, fetch_concurrency))
+    cancelled = False
+    try:
         futures = {}
         for item in patients:
             patient_uuid = item[0]
-            if ckpt and str(patient_uuid) in done_uuids:
-                continue
             display = item[1]
             visit_date = item[2] if len(item) > 2 else ""
             visit_end_date = item[3] if len(item) > 3 else None
+            ckpt_item_key = f"{patient_uuid}|{visit_date}"
+            if ckpt and (ckpt_item_key in done_keys or str(patient_uuid) in done_keys):
+                continue
             fut = executor.submit(
                 build_patient_row,
                 api,
@@ -786,18 +808,27 @@ def write_patients_csv(
                 visit_date,
                 visit_end_date,
             )
-            futures[fut] = (patient_uuid, display)
+            futures[fut] = (patient_uuid, display, ckpt_item_key)
 
+        total_patients = len(patients)
+        processed_now = len(done_keys)
         for future in as_completed(futures):
             if cancel_event is not None and cancel_event.is_set():
-                executor.shutdown(wait=False, cancel_futures=True)
+                cancelled = True
                 try:
                     from core.context import PipelineCancelledError
                 except ImportError:
                     from backend.modules.interop.core.context import PipelineCancelledError
                 raise PipelineCancelledError("Extraction cancelled by operator.")
-            p_uuid, _disp = futures[future]
-            fixed_row, obs_values = future.result()
+            p_uuid, _disp, ckpt_item_key = futures[future]
+            processed_now += 1
+            try:
+                fixed_row, obs_values = future.result()
+            except Exception:
+                # Do not abort an entire hospital extraction if one patient fails
+                if progress_callback and (processed_now % 5 == 0 or processed_now >= total_patients):
+                    progress_callback(processed_now, max(total_patients, 1), f"Extracted {processed_now}/{total_patients} patient(s)...")
+                continue
             if fixed_row:
                 for column in obs_values:
                     if column not in seen_obs_columns:
@@ -806,24 +837,49 @@ def write_patients_csv(
                 buffered_rows.append((fixed_row, obs_values))
                 if ckpt:
                     ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
+            if progress_callback and (processed_now % 5 == 0 or processed_now >= total_patients):
+                progress_callback(processed_now, max(total_patients, 1), f"Extracted {processed_now}/{total_patients} patient(s)...")
             if ckpt:
-                ckpt.mark_done(ns, str(p_uuid))
-                ckpt.save_state(
-                    stage="bahmni_export",
-                    namespace=ns,
-                    items_done=ckpt.done_count(ns),
-                    total=len(patients),
-                )
+                ckpt.mark_done(ns, ckpt_item_key)
+                done_now = ckpt.done_count(ns)
+                if done_now % 10 == 0 or done_now >= len(patients):
+                    ckpt.save_state(
+                        stage="bahmni_export",
+                        namespace=ns,
+                        items_done=done_now,
+                        total=len(patients),
+                    )
+    finally:
+        executor.shutdown(wait=not cancelled, cancel_futures=cancelled)
+        if ckpt:
+            ckpt.save_state(
+                stage="bahmni_export",
+                namespace=ns,
+                items_done=ckpt.done_count(ns),
+                total=len(patients),
+            )
+
+    import os
+    import tempfile
 
     output_filename.parent.mkdir(parents=True, exist_ok=True)
-    with output_filename.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\n")
-        header = [clean_csv_cell(column) for column in DETAIL_COLUMNS + all_obs_columns]
-        writer.writerow(header)
-        for fixed_row, obs_values in buffered_rows:
-            row = [clean_csv_cell(value) for value in fixed_row]
-            for column in all_obs_columns:
-                row.append(clean_csv_cell(obs_values.get(column, "")))
-            writer.writerow(row)
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{output_filename.stem}_", suffix=".tmp", dir=str(output_filename.parent))
+    try:
+        with os.fdopen(tmp_fd, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\n")
+            header = [clean_csv_cell(column) for column in DETAIL_COLUMNS + all_obs_columns]
+            writer.writerow(header)
+            for fixed_row, obs_values in buffered_rows:
+                row = [clean_csv_cell(value) for value in fixed_row]
+                for column in all_obs_columns:
+                    row.append(clean_csv_cell(obs_values.get(column, "")))
+                writer.writerow(row)
+        os.replace(tmp_name, output_filename)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
     return len(buffered_rows)

@@ -188,13 +188,13 @@ def delete_terminology_binding(binding_id: int) -> bool:
     return ok
 
 
-def build_terminology_lookup() -> Dict[Tuple[str, str], Dict[str, Any]]:
-    """Build an in-memory O(1) lookup dictionary keyed by (CANONICAL_SYSTEM, CODE)."""
-    lookup: Dict[Tuple[str, str], Dict[str, Any]] = {}
+def build_terminology_lookup() -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
+    """Build an in-memory O(1) lookup dictionary keyed by (CANONICAL_SYSTEM, CODE) preserving multi-target bindings."""
+    lookup: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     try:
         for b in list_terminology_bindings():
             key = (normalize_code_system(b["source_system"]), str(b["source_code"]).strip())
-            lookup[key] = b
+            lookup.setdefault(key, []).append(b)
     except Exception as exc:
         logger.debug("Terminology lookup unavailable: %s", exc)
     return lookup
@@ -202,12 +202,15 @@ def build_terminology_lookup() -> Dict[Tuple[str, str], Dict[str, Any]]:
 
 def lookup_binding_for_codes(
     codes: Iterable[Tuple[str, str]],
-    lookup: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
+    lookup: Optional[Dict[Tuple[str, str], Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     table = lookup if lookup is not None else build_terminology_lookup()
     for sys_name, code in codes:
         hit = table.get((normalize_code_system(sys_name), str(code).strip()))
-        if hit:
+        if isinstance(hit, list):
+            if hit:
+                return hit[0]
+        elif hit:
             return hit
     return None
 
@@ -311,14 +314,14 @@ def sync_from_ocl(
     resource_type: str = "sources",
     tls_verify: Optional[Union[bool, str]] = None,
 ) -> Dict[str, Any]:
-    """Import SAME-AS / MAPS-TO concept mappings from an Open Concept Lab (OCL) source or collection."""
+    """Import active SAME-AS / MAPS-TO concept mappings from an Open Concept Lab (OCL) source or collection (paginated)."""
     base = (ocl_url or settings.OCL_BASE_URL or "https://api.openconceptlab.org").strip().rstrip("/")
     clean_org = org.strip()
     clean_src = source.strip()
     if not clean_org or not clean_src:
         raise ValueError("OCL organization and source/collection name are required.")
     res_type = "collections" if str(resource_type).strip().lower().startswith("coll") else "sources"
-    url = f"{base}/orgs/{clean_org}/{res_type}/{clean_src}/mappings/?limit=1000"
+    base_mappings_url = f"{base}/orgs/{clean_org}/{res_type}/{clean_src}/mappings/"
 
     headers = {"Accept": "application/json"}
     tok = (token or settings.OCL_API_TOKEN or "").strip()
@@ -326,19 +329,32 @@ def sync_from_ocl(
         headers["Authorization"] = f"Token {tok}"
 
     verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(verify_tls=tls_verify, system="ocl")
-    resp, _ = request_with_tls_fallback(
-        lambda v: requests.get(url, headers=headers, timeout=25, verify=v),
-        url,
-        verify_arg=verify_arg,
-    )
-    resp.raise_for_status()
-    mappings = resp.json()
-    if not isinstance(mappings, list):
-        mappings = mappings.get("results") or mappings.get("mappings") or []
+    page_limit = 200
+    max_pages = 100
+    all_mappings: List[Dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        page_url = f"{base_mappings_url}?limit={page_limit}&page={page}&includeRetired=false"
+        resp, _ = request_with_tls_fallback(
+            lambda v, _u=page_url: requests.get(_u, headers=headers, timeout=(15, 45), verify=v),
+            page_url,
+            verify_arg=verify_arg,
+        )
+        resp.raise_for_status()
+        raw_page = resp.json()
+        page_items = raw_page if isinstance(raw_page, list) else (raw_page.get("results") or raw_page.get("mappings") or [])
+        if not isinstance(page_items, list) or not page_items:
+            break
+        all_mappings.extend(page_items)
+        if isinstance(raw_page, dict) and not raw_page.get("next") and len(page_items) < page_limit:
+            break
+        if len(page_items) < page_limit:
+            break
 
     imported = 0
-    for m in mappings:
+    for m in all_mappings:
         if not isinstance(m, dict):
+            continue
+        if m.get("retired") is True:
             continue
         from_src = str(m.get("from_source_name") or m.get("owner") or clean_src)
         from_code = str(m.get("from_concept_code") or "").strip()
@@ -357,7 +373,7 @@ def sync_from_ocl(
         imported += 1
 
     return {
-        "ocl_url": url,
+        "ocl_url": base_mappings_url,
         "imported": imported,
         "total_bindings": len(list_terminology_bindings()),
     }

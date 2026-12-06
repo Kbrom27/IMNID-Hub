@@ -276,16 +276,16 @@ def find_mother_uuid_from_relationships(
             if uuid_a == newborn_uuid and uuid_b:
                 return uuid_b
 
-    # Fallback: If only one relationship exists and connects to newborn, return other person
-    for rel in relationships:
-        if not isinstance(rel, dict):
-            continue
-        uuid_a = _extract_person_uuid(rel.get("personA"))
-        uuid_b = _extract_person_uuid(rel.get("personB"))
-        if uuid_b == newborn_uuid and uuid_a:
-            return uuid_a
-        if uuid_a == newborn_uuid and uuid_b:
-            return uuid_b
+    # Fallback: Only if exactly one relationship exists and connects to newborn, return other person
+    if len(relationships) == 1:
+        rel = relationships[0]
+        if isinstance(rel, dict):
+            uuid_a = _extract_person_uuid(rel.get("personA"))
+            uuid_b = _extract_person_uuid(rel.get("personB"))
+            if uuid_b == newborn_uuid and uuid_a:
+                return uuid_a
+            if uuid_a == newborn_uuid and uuid_b:
+                return uuid_b
     return None
 
 
@@ -353,18 +353,18 @@ def extract_maternal_data_for_newborn(
     mother_mrn = extract_maternal_mrn_identifier(mother_identifiers)
 
     # If MRN not in patient_identifiers, try getting patient by person uuid or patient uuid
-    if not mother_mrn and hasattr(api, "get_json"):
+    if not mother_mrn and hasattr(api, "get_json") and getattr(api, "base_url", ""):
         try:
-            p_data = api.get_json(f"patient?person={mother_uuid}&v=full")
+            p_data = api.get_json(f"{api.base_url}/patient", params={"person": mother_uuid, "v": "full"})
             p_results = p_data.get("results") if isinstance(p_data, dict) else []
             if p_results and isinstance(p_results, list):
                 mother_mrn = extract_maternal_mrn_identifier(p_results[0].get("identifiers", []))
         except Exception:
             pass
 
-    if not mother_mrn and hasattr(api, "get_json"):
+    if not mother_mrn and hasattr(api, "get_json") and getattr(api, "base_url", ""):
         try:
-            p_data = api.get_json(f"patient/{mother_uuid}?v=full")
+            p_data = api.get_json(f"{api.base_url}/patient/{mother_uuid}", params={"v": "full"})
             if isinstance(p_data, dict):
                 mother_mrn = extract_maternal_mrn_identifier(p_data.get("identifiers", []))
         except Exception:
@@ -727,20 +727,20 @@ def build_o3_patient_row(
         org_unit_code,
         record_id,
         program_value,
-        str(preferred_name.get("givenName", "")),
-        str(preferred_name.get("familyName", "")),
-        str(person.get("age", "")),
-        str(person.get("gender", "")),
-        str(person.get("birthdate", "")),
-        str(person.get("deathDate", "")),
+        str(preferred_name.get("givenName") or ""),
+        str(preferred_name.get("familyName") or ""),
+        "" if person.get("age") is None else str(person.get("age")),
+        str(person.get("gender") or ""),
+        str(person.get("birthdate") or ""),
+        str(person.get("deathDate") or ""),
         str(cause_of_death or ""),
-        str(preferred_address.get("address1", "")),
-        str(preferred_address.get("address2", "")),
-        str(preferred_address.get("address3", "")),
-        str(preferred_address.get("cityVillage", "")),
-        str(preferred_address.get("stateProvince", "")),
-        str(preferred_address.get("countyDistrict", "")),
-        str(safe_dict(person.get("auditInfo")).get("dateCreated", "")),
+        str(preferred_address.get("address1") or ""),
+        str(preferred_address.get("address2") or ""),
+        str(preferred_address.get("address3") or ""),
+        str(preferred_address.get("cityVillage") or ""),
+        str(preferred_address.get("stateProvince") or ""),
+        str(preferred_address.get("countyDistrict") or ""),
+        str(safe_dict(person.get("auditInfo")).get("dateCreated") or ""),
         attr_value(person, "givenNameLocal"),
         attr_value(person, "familyNameLocal"),
         middle_name_val,
@@ -807,19 +807,24 @@ def build_o3_patient_row(
         elif "Referral" in enc_form_name:
             append_unique_value(obs_values, f"Date of referral [{enc_form_name}]", enc_date)
 
-    # For newborns: resolve mother relationship via FHIR R4 RelatedPerson and/or OpenMRS REST v1
+    # For newborns: resolve mother relationship via OpenMRS REST v1 and/or FHIR R4 RelatedPerson
     if program_value == NEONATAL_PROGRAM:
         try:
             relationships: List[Dict] = []
-            if use_fhir and fhir_client is not None:
+            # Prefer REST relationships when available because OpenMRS FHIR2 RelatedPerson.id is
+            # often the relationship UUID rather than the mother's person UUID.
+            if hasattr(api, "get_patient_relationships"):
+                try:
+                    relationships = api.get_patient_relationships(patient_uuid) or []
+                except Exception:
+                    relationships = []
+            if not relationships and use_fhir and fhir_client is not None:
                 relationships = fhir_client.get_patient_relationships(patient_uuid) or []
-            if not relationships and hasattr(api, "get_patient_relationships"):
-                relationships = api.get_patient_relationships(patient_uuid) or []
             mother_uuid = find_mother_uuid_from_relationships(relationships, patient_uuid)
             if mother_uuid:
                 try:
-                    mom_person, mom_ids = api.get_patient_profile(mother_uuid)
-                    mom_mrn = pick_preferred_identifier(mom_ids) or ""
+                    mom_ids = api.get_patient_identifiers(mother_uuid) if hasattr(api, "get_patient_identifiers") else []
+                    mom_mrn = extract_maternal_mrn_identifier(mom_ids) or extract_mrn_identifier(mom_ids) or ""
                     if mom_mrn:
                         obs_values["Mother Record ID"] = build_record_id(org_unit_code, mom_mrn)
                 except Exception:
@@ -863,10 +868,10 @@ def write_o3_patients_csv(
         ckpt = None
         make_stream_key = None  # type: ignore
 
-    ns = f"o3_exp_{make_stream_key(org_unit_code, program_value)}" if (ckpt and make_stream_key) else ""
-    done_uuids = set()
+    ns = f"o3_exp_{make_stream_key(org_unit_code, program_value, str(output_filename.name))}" if (ckpt and make_stream_key) else ""
+    done_keys = set()
     if ckpt:
-        done_uuids = ckpt.get_done_keys(ns)
+        done_keys = ckpt.get_done_keys(ns)
         for rec in ckpt.load_records(ns):
             if isinstance(rec, dict) and rec.get("fixed_row"):
                 fixed_r = rec["fixed_row"]
@@ -876,18 +881,21 @@ def write_o3_patients_csv(
                         seen_obs_columns.add(column)
                         all_obs_columns.append(column)
                 buffered_rows.append((fixed_r, obs_v))
-        completed = len(done_uuids)
+        completed = len(done_keys)
 
-    with ThreadPoolExecutor(max_workers=max(1, fetch_concurrency)) as executor:
+    executor = ThreadPoolExecutor(max_workers=max(1, fetch_concurrency))
+    cancelled = False
+    try:
         futures = {}
         for item in patients:
             patient_uuid = item[0]
-            if ckpt and str(patient_uuid) in done_uuids:
-                continue
             display = item[1]
             visit_date = item[2] if len(item) > 2 else ""
             patient_identifiers = item[3] if len(item) > 3 else None
             visit_end_date = item[4] if len(item) > 4 else None
+            ckpt_item_key = f"{patient_uuid}|{visit_date}"
+            if ckpt and (ckpt_item_key in done_keys or str(patient_uuid) in done_keys):
+                continue
             fut = executor.submit(
                 build_o3_patient_row,
                 api,
@@ -902,22 +910,25 @@ def write_o3_patients_csv(
                 fhir_client,
                 extraction_mode,
             )
-            futures[fut] = (patient_uuid, display)
+            futures[fut] = (patient_uuid, display, ckpt_item_key)
 
         if progress_callback and total_patients > 0:
             progress_callback(completed, total_patients, f"Extracting {completed}/{total_patients} O3 patients...")
 
         for future in as_completed(futures):
             if cancel_event is not None and cancel_event.is_set():
-                executor.shutdown(wait=False, cancel_futures=True)
+                cancelled = True
                 try:
                     from core.context import PipelineCancelledError
                 except ImportError:
                     from backend.modules.interop.core.context import PipelineCancelledError
                 raise PipelineCancelledError("O3 extraction cancelled by operator.")
-            p_uuid, _disp = futures[future]
+            p_uuid, _disp, ckpt_item_key = futures[future]
             completed += 1
-            fixed_row, obs_values = future.result()
+            try:
+                fixed_row, obs_values = future.result()
+            except Exception:
+                continue
             if fixed_row:
                 for column in obs_values:
                     if column not in seen_obs_columns:
@@ -927,29 +938,52 @@ def write_o3_patients_csv(
                 if ckpt:
                     ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
             if ckpt:
-                ckpt.mark_done(ns, str(p_uuid))
-                ckpt.save_state(
-                    stage="o3_export",
-                    namespace=ns,
-                    items_done=ckpt.done_count(ns),
-                    total=total_patients,
-                )
+                ckpt.mark_done(ns, ckpt_item_key)
+                done_now = ckpt.done_count(ns)
+                if done_now % 10 == 0 or done_now >= total_patients:
+                    ckpt.save_state(
+                        stage="o3_export",
+                        namespace=ns,
+                        items_done=done_now,
+                        total=total_patients,
+                    )
             if progress_callback and total_patients > 0:
                 progress_callback(
                     completed,
                     total_patients,
                     f"Extracting O3 patient {completed}/{total_patients} ({len(buffered_rows)} eligible)...",
                 )
+    finally:
+        executor.shutdown(wait=not cancelled, cancel_futures=cancelled)
+        if ckpt:
+            ckpt.save_state(
+                stage="o3_export",
+                namespace=ns,
+                items_done=ckpt.done_count(ns),
+                total=total_patients,
+            )
+
+    import os
+    import tempfile
 
     output_filename.parent.mkdir(parents=True, exist_ok=True)
-    with output_filename.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\n")
-        header = [clean_csv_cell(column) for column in DETAIL_COLUMNS + all_obs_columns]
-        writer.writerow(header)
-        for fixed_row, obs_values in buffered_rows:
-            row = [clean_csv_cell(value) for value in fixed_row]
-            for column in all_obs_columns:
-                row.append(clean_csv_cell(obs_values.get(column, "")))
-            writer.writerow(row)
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{output_filename.stem}_", suffix=".tmp", dir=str(output_filename.parent))
+    try:
+        with os.fdopen(tmp_fd, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\n")
+            header = [clean_csv_cell(column) for column in DETAIL_COLUMNS + all_obs_columns]
+            writer.writerow(header)
+            for fixed_row, obs_values in buffered_rows:
+                row = [clean_csv_cell(value) for value in fixed_row]
+                for column in all_obs_columns:
+                    row.append(clean_csv_cell(obs_values.get(column, "")))
+                writer.writerow(row)
+        os.replace(tmp_name, output_filename)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
     return len(buffered_rows)

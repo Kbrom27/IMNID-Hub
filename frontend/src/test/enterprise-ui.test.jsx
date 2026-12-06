@@ -14,6 +14,8 @@ import { SessionExpiryModal } from '../components/SessionGuardModals';
 import KeyboardShortcutsModal from '../components/KeyboardShortcutsModal';
 import ActiveJobsTray from '../components/ActiveJobsTray';
 import UserManagementPanel from '../pages/UserManagementPanel';
+import ValueMappingsPage from '../pages/interop/ValueMappingsPage';
+import BahmniPage from '../pages/interop/BahmniPage';
 import ActiveJobsContext from '../context/ActiveJobsContext';
 
 vi.mock('../context/ConnectionContext', () => ({
@@ -525,6 +527,119 @@ describe('UserManagementPanel (Inline Validation & Searchable Facility Multi-Sel
       fireEvent.change(facSearch, { target: { value: 'Meki' } });
       expect(screen.getByText('Meki Primary Hospital')).toBeInTheDocument();
       expect(screen.queryByText('Adama Teaching Hospital')).not.toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('ValueMappingsPage Filtered Edit & Delete Index Integrity', () => {
+  it('edits and deletes the exact filtered row by original index without corrupting row 0', async () => {
+    const mockRows = [
+      { program: 'MID', target_header: 'Vitals :: BP', source_value: 'Normal', dhis2_value: 'NORM' },
+      { program: 'MID', target_header: 'Lab :: VDRL', source_value: 'Reactive', dhis2_value: 'REACT' },
+      { program: 'MID', target_header: 'Delivery :: Mode', source_value: 'SVD', dhis2_value: 'SVD_CODE' },
+    ];
+    let lastSavedPayload = null;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      if (String(url).includes('/mappings/values/files')) {
+        return { ok: true, json: async () => ({ files: [] }) };
+      }
+      if (String(url).includes('/mappings/values') && opts.method === 'PUT') {
+        lastSavedPayload = JSON.parse(opts.body);
+        return {
+          ok: true,
+          json: async () => ({ saved_count: lastSavedPayload.mappings.length, file_path: '/data/mappings/test.csv' }),
+        };
+      }
+      if (String(url).includes('/mappings/values')) {
+        return {
+          ok: true,
+          json: async () => ({
+            filename: 'EMR-DHIS2 Tracker Maternal Value Mappings.csv',
+            fieldnames: ['program', 'target_header', 'source_value', 'dhis2_value'],
+            mappings: mockRows,
+            is_custom_saved: true,
+            is_placeholder: false,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    try {
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <ValueMappingsPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      await vi.waitFor(() => {
+        expect(screen.getByDisplayValue('SVD_CODE')).toBeInTheDocument();
+      });
+
+      // Filter to row 3 ("SVD") only
+      const search = screen.getByLabelText('Search across all columns');
+      fireEvent.change(search, { target: { value: 'SVD' } });
+      expect(screen.queryByDisplayValue('NORM')).not.toBeInTheDocument();
+
+      // Edit row 3's dhis2_value while filtered
+      const svdCodeInput = screen.getByDisplayValue('SVD_CODE');
+      fireEvent.change(svdCodeInput, { target: { value: 'SVD_UPDATED' } });
+
+      // Clear filter and verify Row 1 (NORM) is untouched while Row 3 is SVD_UPDATED!
+      fireEvent.change(search, { target: { value: '' } });
+      expect(screen.getByDisplayValue('NORM')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('REACT')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('SVD_UPDATED')).toBeInTheDocument();
+
+      // Now filter to "VDRL" (row 2) and delete it
+      fireEvent.change(search, { target: { value: 'VDRL' } });
+      fireEvent.click(screen.getByLabelText('Delete row 2'));
+
+      // Clear filter and verify Row 1 (NORM) and Row 3 (SVD_UPDATED) remain intact
+      fireEvent.change(search, { target: { value: '' } });
+      expect(screen.getByDisplayValue('NORM')).toBeInTheDocument();
+      expect(screen.queryByDisplayValue('REACT')).not.toBeInTheDocument();
+      expect(screen.getByDisplayValue('SVD_UPDATED')).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('BahmniPage Date Range Validation', () => {
+  it('displays error banner and disables Export button when start date is after end date', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/facilities')) {
+        return { ok: true, json: async () => ({ facilities: [{ name: 'Adama Teaching Hospital', code: 'ADMT' }] }) };
+      }
+      if (String(url).includes('/visit-types')) {
+        return { ok: true, json: async () => ({ source: 'live', visit_types: [{ name: 'Delivery', uuid: 'd1' }] }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    try {
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <BahmniPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      const startInput = screen.getByLabelText('Start Date');
+      const endInput = screen.getByLabelText('End Date');
+      fireEvent.change(startInput, { target: { value: '2026-12-10' } });
+      fireEvent.change(endInput, { target: { value: '2026-12-01' } });
+
+      expect(screen.getByText(/End date must be the same as or later than the start date/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Export Bahmni Encounters/i })).toBeDisabled();
     } finally {
       globalThis.fetch = origFetch;
     }

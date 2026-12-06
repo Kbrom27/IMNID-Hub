@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import logging
+import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.util.retry import Retry
+
+logger = logging.getLogger(__name__)
 
 try:
     from backend.core.tls import NoSslRetry, resolve_tls_verify, should_allow_lan_self_signed_fallback
@@ -28,7 +32,8 @@ def _install_retries(session: requests.Session) -> None:
         connect=4,
         read=4,
         backoff_factor=0.8,
-        status_forcelist=(500, 502, 503, 504),
+        status_forcelist=(429, 500, 502, 503, 504),
+        respect_retry_after_header=True,
         allowed_methods=frozenset({"GET", "HEAD", "OPTIONS"}),
     )
     adapter = HTTPAdapter(max_retries=retry, pool_connections=32, pool_maxsize=32)
@@ -54,6 +59,9 @@ def normalize_fhir_base_url(raw: str, *, external_fhir: bool = False) -> str:
     if "/ws/rest/" in lower:
         idx = lower.find("/ws/rest/")
         return f"{value[:idx]}/ws/fhir2/R4"
+    if "/openmrs/" in lower:
+        idx = lower.find("/openmrs/")
+        return f"{value[:idx]}/openmrs/ws/fhir2/R4"
     if lower.endswith("/openmrs"):
         return f"{value}/ws/fhir2/R4"
     return f"{value}/openmrs/ws/fhir2/R4"
@@ -84,7 +92,7 @@ def _extract_fhir_obs_value(resource: Dict[str, Any]) -> str:
     for key in ("valueString", "valueDateTime", "valueTime", "valueInteger", "valueDecimal"):
         if resource.get(key) is not None:
             return str(resource[key]).strip()
-    if "valueBoolean" in resource:
+    if "valueBoolean" in resource and resource["valueBoolean"] is not None:
         return "true" if resource["valueBoolean"] else "false"
     return ""
 
@@ -121,7 +129,7 @@ class FhirR4Client:
         username: str = "",
         password: str = "",
         *,
-        tls_verify: Union[bool, str] = True,
+        tls_verify: Optional[Union[bool, str]] = None,
         timeout: int = 90,
         external_fhir: bool = False,
         bearer_token: str = "",
@@ -129,10 +137,14 @@ class FhirR4Client:
         self.base_url = normalize_fhir_base_url(base_url, external_fhir=external_fhir)
         self.username = username
         self.password = password
-        self.timeout = timeout
+        self.timeout = (15, int(timeout)) if isinstance(timeout, (int, float)) else timeout
         self._pinned_ca = isinstance(tls_verify, str)
+        self._lock = threading.RLock()
         self.session = requests.Session()
-        self.session.verify = tls_verify if isinstance(tls_verify, (bool, str)) else resolve_tls_verify()
+        if isinstance(tls_verify, str):
+            self.session.verify = tls_verify
+        else:
+            self.session.verify = resolve_tls_verify(verify_tls=tls_verify, system="fhir")
         if bearer_token:
             self.session.headers["Authorization"] = f"Bearer {bearer_token}"
         elif username or password:
@@ -140,17 +152,26 @@ class FhirR4Client:
         self.session.headers.update({"Accept": "application/fhir+json, application/json"})
         _install_retries(self.session)
 
+    def _rebase_next_url(self, raw_next: str) -> str:
+        resolved = urljoin(self.base_url + "/", raw_next.strip())
+        base_parts = urlsplit(self.base_url)
+        next_parts = urlsplit(resolved)
+        if base_parts.scheme and base_parts.netloc:
+            return urlunsplit((base_parts.scheme, base_parts.netloc, next_parts.path, next_parts.query, ""))
+        return resolved
+
     def get_json(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         try:
             resp = self.session.get(url, params=params, timeout=self.timeout)
         except requests.exceptions.SSLError:
-            if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
-                import urllib3
-                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-                self.session.verify = False
-                resp = self.session.get(url, params=params, timeout=self.timeout)
-            else:
-                raise
+            with self._lock:
+                if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
+                    import urllib3
+                    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                    self.session.verify = False
+                    resp = self.session.get(url, params=params, timeout=self.timeout)
+                else:
+                    raise
         resp.raise_for_status()
         return resp.json() if resp.text.strip() else {}
 
@@ -168,13 +189,14 @@ class FhirR4Client:
         try:
             resp = self.session.post(url, json=payload, params=params, headers=headers, timeout=self.timeout)
         except requests.exceptions.SSLError:
-            if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
-                import urllib3
-                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-                self.session.verify = False
-                resp = self.session.post(url, json=payload, params=params, headers=headers, timeout=self.timeout)
-            else:
-                raise
+            with self._lock:
+                if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
+                    import urllib3
+                    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                    self.session.verify = False
+                    resp = self.session.post(url, json=payload, params=params, headers=headers, timeout=self.timeout)
+                else:
+                    raise
         if resp.status_code >= 400:
             try:
                 err_body = resp.json()
@@ -215,16 +237,22 @@ class FhirR4Client:
         resource_type: str,
         params: Optional[Dict[str, Any]] = None,
         count: int = 100,
-        max_pages: int = 50,
+        max_pages: int = 500,
     ) -> List[Dict[str, Any]]:
-        """Follow FHIR R4 Bundle pagination via link[rel=next]."""
+        """Follow FHIR R4 Bundle pagination via link[rel=next] with proxy URL rebasing & cycle guard."""
         next_url: Optional[str] = f"{self.base_url}/{resource_type.lstrip('/')}"
         query = dict(params or {})
         query.setdefault("_count", str(count))
         resources: List[Dict[str, Any]] = []
+        seen_urls: set[str] = set()
         pages = 0
 
-        while next_url and pages < max_pages:
+        while next_url and (max_pages <= 0 or pages < max_pages):
+            if pages > 0:
+                next_url = self._rebase_next_url(next_url)
+                if next_url in seen_urls:
+                    break
+                seen_urls.add(next_url)
             bundle = self.get_json(next_url, params=query if pages == 0 else None)
             pages += 1
             for entry in bundle.get("entry") or []:
@@ -237,6 +265,14 @@ class FhirR4Client:
                     next_link = str(link["url"]).strip()
                     break
             next_url = next_link
+
+        if next_url and max_pages > 0 and pages >= max_pages:
+            logger.warning(
+                "FHIR search_bundle(%s) reached max_pages=%d with more pages remaining (%d resources loaded).",
+                resource_type,
+                max_pages,
+                len(resources),
+            )
 
         return resources
 
@@ -379,6 +415,7 @@ class FhirR4Client:
 
         raw_obs = self.search_bundle("Observation", params=params)
         by_id: Dict[str, Dict[str, Any]] = {}
+        idless: List[Dict[str, Any]] = []
         child_ids: set[str] = set()
 
         for obs in raw_obs:
@@ -420,22 +457,28 @@ class FhirR4Client:
                         )
             if oid:
                 by_id[oid] = converted
+            else:
+                converted.pop("_hasMemberIds", None)
+                idless.append(converted)
 
         for oid, node in by_id.items():
             for member_id in node.pop("_hasMemberIds", []):
+                if member_id == oid:
+                    continue
                 member = by_id.get(member_id)
                 if member is not None:
                     node["groupMembers"].append(member)
                     child_ids.add(member_id)
 
         roots = [node for oid, node in by_id.items() if oid not in child_ids]
+        roots.extend(idless)
         return roots
 
     def search_encounters_since(
         self,
         updated_since: str,
         *,
-        limit_pages: int = 20,
+        limit_pages: int = 200,
     ) -> List[Dict[str, Any]]:
         """Incremental delta query using FHIR R4 `_lastUpdated=ge<iso>` to capture late clinical edits."""
         params: Dict[str, Any] = {"_lastUpdated": f"ge{str(updated_since).strip()}"}

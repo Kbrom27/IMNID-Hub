@@ -53,16 +53,15 @@ def _extract_questions(node: dict, questions: List[Question]) -> None:
                                 label=str(raw_answer.get("label") or "").strip(),
                             )
                         )
-            if not concept:
-                continue
-            questions.append(
-                Question(
-                    label=str(raw.get("label") or "").strip(),
-                    concept=concept,
-                    rendering=rendering,
-                    answers=answers,
+            if concept:
+                questions.append(
+                    Question(
+                        label=str(raw.get("label") or "").strip(),
+                        concept=concept,
+                        rendering=rendering,
+                        answers=answers,
+                    )
                 )
-            )
             _extract_questions(raw, questions)
     for section in node.get("sections") or []:
         if isinstance(section, dict):

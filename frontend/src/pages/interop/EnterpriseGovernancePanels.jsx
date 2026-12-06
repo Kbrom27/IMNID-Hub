@@ -28,6 +28,7 @@ import {
   Badge,
   TextInput,
   Select,
+  ConfirmDialog,
   TrendBarAreaChart,
   HorizontalBreakdownChart,
 } from '../../ui';
@@ -75,17 +76,32 @@ const EnterpriseGovernancePanels = () => {
     dhis2_data_element_uid: '',
     dhis2_field_name: '',
   });
-  const [oclForm, setOclForm] = useState({ org: 'CIEL', source: 'CIEL', resource_type: 'sources' });
+  const [oclForm, setOclForm] = useState({
+    org: 'CIEL',
+    source: 'CIEL',
+    resource_type: 'sources',
+    ocl_url: '',
+    token: '',
+  });
 
   // Watermarks & PHI
   const [watermarks, setWatermarks] = useState([]);
   const [phiStatus, setPhiStatus] = useState(null);
 
-  // Alerts & Facility-Scoped RBAC
+  // Alerts, OpenHIM Registration & Facility-Scoped RBAC
   const [alerts, setAlerts] = useState([]);
-  const [newAlert, setNewAlert] = useState({ name: '', channel_type: 'webhook', target: '', secret: '' });
+  const [newAlert, setNewAlert] = useState({
+    name: '',
+    channel_type: 'webhook',
+    target: '',
+    secret: '',
+    error_rate_threshold: 0.2,
+  });
+  const [openhimReg, setOpenhimReg] = useState({ core_url: '', username: '', password: '' });
+  const [registeringOpenhim, setRegisteringOpenhim] = useState(false);
   const [usersList, setUsersList] = useState([]);
   const [userFacDraft, setUserFacDraft] = useState({});
+  const [confirmAction, setConfirmAction] = useState(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -396,16 +412,18 @@ const EnterpriseGovernancePanels = () => {
               >
                 Validate Latest FHIR Bundle
               </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<ShieldCheck className="w-3.5 h-3.5" />}
-                loading={fhirBusy}
-                disabled={!fhirInfo?.available}
-                onClick={() => handleValidateFhirBundle({ remote: true })}
-              >
-                Remote $validate on SHR
-              </Button>
+              {!isViewer && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                  loading={fhirBusy}
+                  disabled={!fhirInfo?.available}
+                  onClick={() => handleValidateFhirBundle({ remote: true })}
+                >
+                  Remote $validate on SHR
+                </Button>
+              )}
               {!isViewer && (
                 <Button
                   size="sm"
@@ -413,7 +431,14 @@ const EnterpriseGovernancePanels = () => {
                   icon={<Send className="w-3.5 h-3.5" />}
                   loading={fhirBusy}
                   disabled={!fhirInfo?.available}
-                  onClick={handlePushFhirShr}
+                  onClick={() =>
+                    setConfirmAction({
+                      title: 'Push FHIR R4 Transaction Bundle to External SHR?',
+                      message: `This will transmit ${fhirInfo?.total_resources ?? 0} FHIR R4 resources from "${fhirInfo?.filename || 'latest bundle'}" to the External FHIR R4 SHR configured in Settings.`,
+                      confirmText: 'Push to SHR',
+                      onConfirm: handlePushFhirShr,
+                    })
+                  }
                 >
                   Push Transaction Bundle to FHIR SHR
                 </Button>
@@ -486,11 +511,18 @@ const EnterpriseGovernancePanels = () => {
                   </div>
                 </div>
                 {fhirValidation.remote_validation && (
-                  <div className="p-2 rounded bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-[11px]">
-                    Remote SHR $validate ({fhirValidation.remote_validation.target_url || 'not configured'}):{' '}
-                    {fhirValidation.remote_validation.error
-                      ? `Error — ${fhirValidation.remote_validation.error}`
-                      : `OperationOutcome received (${(fhirValidation.remote_validation.operation_outcome?.issue || []).length} issue(s))`}
+                  <div className="p-2 rounded bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-[11px] space-y-1">
+                    <div>
+                      Remote SHR $validate ({fhirValidation.remote_validation.target_url || 'not configured'}):{' '}
+                      {fhirValidation.remote_validation.error
+                        ? `Error — ${fhirValidation.remote_validation.error}`
+                        : `OperationOutcome received (${(fhirValidation.remote_validation.operation_outcome?.issue || []).length} issue(s))`}
+                    </div>
+                    {(fhirValidation.remote_validation.operation_outcome?.issue || []).slice(0, 10).map((riss, ridx) => (
+                      <div key={ridx} className="pl-2 text-[10px] text-slate-600 dark:text-slate-300">
+                        [{String(riss.severity || 'info').toUpperCase()}] ({riss.code || 'issue'}) {riss.diagnostics || riss.details?.text || ''}
+                      </div>
+                    ))}
                   </div>
                 )}
                 <div className="max-h-[180px] overflow-y-auto space-y-1 font-mono text-[11px]">
@@ -509,6 +541,11 @@ const EnterpriseGovernancePanels = () => {
                       {iss.expression?.length ? ` — ${iss.expression.join(', ')}` : ''}
                     </div>
                   ))}
+                  {(fhirValidation.operation_outcome?.issue || []).length > 25 && (
+                    <div className="px-2.5 py-1 text-[10px] text-slate-500 font-sans">
+                      Showing first 25 of {(fhirValidation.operation_outcome?.issue || []).length} total OperationOutcome issues.
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -577,7 +614,7 @@ const EnterpriseGovernancePanels = () => {
 
             <div className="flex flex-wrap items-center gap-2.5">
               <a
-                href="/metrics"
+                href="/api/v1/interop/metrics"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50"
@@ -585,7 +622,13 @@ const EnterpriseGovernancePanels = () => {
                 <ExternalLink className="w-3.5 h-3.5 text-teal-600" />
                 Open Prometheus /metrics
               </a>
-              <Button size="sm" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} onClick={handleDownloadLatestBundle}>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Download className="w-3.5 h-3.5" />}
+                disabled={!fhirInfo?.available}
+                onClick={handleDownloadLatestBundle}
+              >
                 Download Latest FHIR R4 Bundle
               </Button>
               <Button
@@ -727,15 +770,22 @@ const EnterpriseGovernancePanels = () => {
                             size="sm"
                             variant="secondary"
                             icon={<Trash2 className="w-3 h-3" />}
-                            onClick={async () => {
-                              try {
-                                await callJson(`/api/v1/interop/facilities/${encodeURIComponent(f.code)}`, 'DELETE');
-                                showToast(`Removed ${f.code}.`, 'success');
-                                loadData();
-                              } catch (e) {
-                                showToast(e.message, 'error');
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: 'Remove Facility from Registry?',
+                                message: `Remove "${f.name}" (${f.code}) from the Facility Registry?`,
+                                confirmText: 'Remove Facility',
+                                onConfirm: async () => {
+                                  try {
+                                    await callJson(`/api/v1/interop/facilities/${encodeURIComponent(f.code)}`, 'DELETE');
+                                    showToast(`Removed ${f.code}.`, 'success');
+                                    loadData();
+                                  } catch (e) {
+                                    showToast(e.message, 'error');
+                                  }
+                                },
+                              })
+                            }
                           />
                         </td>
                       )}
@@ -804,25 +854,55 @@ const EnterpriseGovernancePanels = () => {
             )}
 
             {!isViewer && (
-              <div className="flex flex-wrap items-end gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
                 <TextInput label="OCL Org" value={oclForm.org} onChange={(e) => setOclForm({ ...oclForm, org: e.target.value })} />
+                <Select
+                  label="Resource Type"
+                  value={oclForm.resource_type}
+                  onChange={(e) => setOclForm({ ...oclForm, resource_type: e.target.value })}
+                  options={[
+                    { value: 'sources', label: 'Source' },
+                    { value: 'collections', label: 'Collection' },
+                  ]}
+                />
                 <TextInput label="OCL Source / Collection" value={oclForm.source} onChange={(e) => setOclForm({ ...oclForm, source: e.target.value })} />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<RefreshCw className="w-3.5 h-3.5" />}
-                  onClick={async () => {
-                    try {
-                      const r = await callJson('/api/v1/interop/terminology/sync-ocl', 'POST', oclForm);
-                      showToast(`Imported ${r.imported} OCL mapping(s).`, 'success');
-                      loadData();
-                    } catch (e) {
-                      showToast(e.message, 'error');
-                    }
-                  }}
-                >
-                  Sync from Open Concept Lab (OCL)
-                </Button>
+                <TextInput
+                  label="OCL Base URL (optional)"
+                  value={oclForm.ocl_url}
+                  onChange={(e) => setOclForm({ ...oclForm, ocl_url: e.target.value })}
+                  placeholder="https://api.openconceptlab.org"
+                />
+                <TextInput
+                  label="OCL Token (optional)"
+                  type="password"
+                  value={oclForm.token}
+                  onChange={(e) => setOclForm({ ...oclForm, token: e.target.value })}
+                  placeholder="Optional API token"
+                />
+                <div className="flex items-end">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      try {
+                        const r = await callJson('/api/v1/interop/terminology/sync-ocl', 'POST', {
+                          org: oclForm.org,
+                          source: oclForm.source,
+                          resource_type: oclForm.resource_type,
+                          ocl_url: oclForm.ocl_url || undefined,
+                          token: oclForm.token || undefined,
+                        });
+                        showToast(`Imported ${r.imported} OCL mapping(s).`, 'success');
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      }
+                    }}
+                  >
+                    Sync OCL
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -859,10 +939,22 @@ const EnterpriseGovernancePanels = () => {
                               size="sm"
                               variant="secondary"
                               icon={<Trash2 className="w-3 h-3" />}
-                              onClick={async () => {
-                                await callJson(`/api/v1/interop/terminology/${b.id}`, 'DELETE');
-                                loadData();
-                              }}
+                              onClick={() =>
+                                setConfirmAction({
+                                  title: 'Delete Terminology Binding?',
+                                  message: `Delete binding ${b.source_system}:${b.source_code} → ${b.dhis2_data_element_uid}?`,
+                                  confirmText: 'Delete Binding',
+                                  onConfirm: async () => {
+                                    try {
+                                      await callJson(`/api/v1/interop/terminology/${b.id}`, 'DELETE');
+                                      showToast('Terminology binding deleted.', 'success');
+                                      loadData();
+                                    } catch (e) {
+                                      showToast(e.message, 'error');
+                                    }
+                                  },
+                                })
+                              }
                             />
                           </td>
                         )}
@@ -894,9 +986,13 @@ const EnterpriseGovernancePanels = () => {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      const r = await callJson('/api/v1/interop/phi/purge', 'POST', { force_all: false });
-                      showToast(`Purged ${r.purged_files} expired staging file(s).`, 'success');
-                      loadData();
+                      try {
+                        const r = await callJson('/api/v1/interop/phi/purge', 'POST', { force_all: false });
+                        showToast(`Purged ${r.purged_files} expired staging file(s).`, 'success');
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      }
                     }}
                   >
                     Purge Expired (&gt;TTL)
@@ -905,11 +1001,22 @@ const EnterpriseGovernancePanels = () => {
                     size="sm"
                     variant="danger"
                     icon={<Trash2 className="w-3.5 h-3.5" />}
-                    onClick={async () => {
-                      const r = await callJson('/api/v1/interop/phi/purge', 'POST', { force_all: true });
-                      showToast(`Securely wiped ${r.purged_files} PHI staging file(s).`, 'success');
-                      loadData();
-                    }}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: 'Secure Wipe All PHI Staging Files?',
+                        message: 'This will overwrite with zeros and permanently delete all non-protected staging PHI CSV/JSON/ZIP artifacts on disk. Resumable checkpoints and active jobs are protected.',
+                        confirmText: 'Secure Wipe Now',
+                        onConfirm: async () => {
+                          try {
+                            const r = await callJson('/api/v1/interop/phi/purge', 'POST', { force_all: true });
+                            showToast(`Securely wiped ${r.purged_files} PHI staging file(s).`, 'success');
+                            loadData();
+                          } catch (e) {
+                            showToast(e.message, 'error');
+                          }
+                        },
+                      })
+                    }
                   >
                     Secure Wipe Staging Now
                   </Button>
@@ -950,11 +1057,22 @@ const EnterpriseGovernancePanels = () => {
                               size="sm"
                               variant="secondary"
                               icon={<Trash2 className="w-3 h-3" />}
-                              onClick={async () => {
-                                await callJson(`/api/v1/interop/watermarks/${encodeURIComponent(w.watermark_key)}`, 'DELETE');
-                                showToast('Watermark reset.', 'success');
-                                loadData();
-                              }}
+                              onClick={() =>
+                                setConfirmAction({
+                                  title: 'Reset Facility Sync Watermark?',
+                                  message: `Reset incremental watermark for ${w.facility_name} (${w.visit_type})? The next incremental sync will use the full requested date range.`,
+                                  confirmText: 'Reset Watermark',
+                                  onConfirm: async () => {
+                                    try {
+                                      await callJson(`/api/v1/interop/watermarks/${encodeURIComponent(w.watermark_key)}`, 'DELETE');
+                                      showToast('Watermark reset.', 'success');
+                                      loadData();
+                                    } catch (e) {
+                                      showToast(e.message, 'error');
+                                    }
+                                  },
+                                })
+                              }
                             />
                           </td>
                         )}
@@ -1000,7 +1118,60 @@ const EnterpriseGovernancePanels = () => {
             </div>
 
             {isAdmin && (
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+                <TextInput
+                  label="OpenHIM Core URL"
+                  value={openhimReg.core_url}
+                  onChange={(e) => setOpenhimReg({ ...openhimReg, core_url: e.target.value })}
+                  placeholder="https://openhim-core:8080"
+                />
+                <TextInput
+                  label="OpenHIM Username"
+                  value={openhimReg.username}
+                  onChange={(e) => setOpenhimReg({ ...openhimReg, username: e.target.value })}
+                  placeholder="root@openhim.org"
+                />
+                <TextInput
+                  label="OpenHIM Password"
+                  type="password"
+                  value={openhimReg.password}
+                  onChange={(e) => setOpenhimReg({ ...openhimReg, password: e.target.value })}
+                  placeholder="••••••••"
+                />
+                <div className="flex items-end">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={registeringOpenhim}
+                    icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                    onClick={async () => {
+                      setRegisteringOpenhim(true);
+                      try {
+                        const r = await callJson('/api/v1/interop/openhim/register', 'POST', {
+                          core_url: openhimReg.core_url || undefined,
+                          username: openhimReg.username || undefined,
+                          password: openhimReg.password || undefined,
+                        });
+                        showToast(
+                          r.registered ? `Registered mediator ${r.urn} with OpenHIM Core.` : r.reason || 'Registration skipped.',
+                          r.registered ? 'success' : 'info'
+                        );
+                        loadData();
+                      } catch (e) {
+                        showToast(e.message, 'error');
+                      } finally {
+                        setRegisteringOpenhim(false);
+                      }
+                    }}
+                  >
+                    Register Mediator
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {isAdmin && (
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
                 <TextInput label="Alert Channel Name" value={newAlert.name} onChange={(e) => setNewAlert({ ...newAlert, name: e.target.value })} placeholder="MOH Ops Webhook" />
                 <Select
                   label="Type"
@@ -1012,8 +1183,45 @@ const EnterpriseGovernancePanels = () => {
                     { value: 'smtp', label: 'SMTP Email' },
                   ]}
                 />
-                <TextInput label="Target URL / Chat ID / SMTP" value={newAlert.target} onChange={(e) => setNewAlert({ ...newAlert, target: e.target.value })} placeholder="https://hooks.example.org/imnid" />
-                <TextInput label="Token / Secret (optional)" type="password" value={newAlert.secret} onChange={(e) => setNewAlert({ ...newAlert, secret: e.target.value })} />
+                <TextInput
+                  label={
+                    newAlert.channel_type === 'telegram'
+                      ? 'Telegram Chat ID'
+                      : newAlert.channel_type === 'smtp'
+                      ? 'host:port|from@domain|to@domain'
+                      : 'Webhook URL'
+                  }
+                  value={newAlert.target}
+                  onChange={(e) => setNewAlert({ ...newAlert, target: e.target.value })}
+                  placeholder={
+                    newAlert.channel_type === 'telegram'
+                      ? '-1001234567890'
+                      : newAlert.channel_type === 'smtp'
+                      ? 'smtp.gmail.com:587|hub@moh.et|ops@moh.et'
+                      : 'https://hooks.example.org/imnid'
+                  }
+                />
+                <TextInput
+                  label={
+                    newAlert.channel_type === 'telegram'
+                      ? 'Bot Token (required)'
+                      : newAlert.channel_type === 'smtp'
+                      ? 'SMTP user:password'
+                      : 'Bearer Secret (optional)'
+                  }
+                  type="password"
+                  value={newAlert.secret}
+                  onChange={(e) => setNewAlert({ ...newAlert, secret: e.target.value })}
+                />
+                <TextInput
+                  label="Error Rate Alert (0–1)"
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  max={1}
+                  value={String(newAlert.error_rate_threshold)}
+                  onChange={(e) => setNewAlert({ ...newAlert, error_rate_threshold: Math.min(1, Math.max(0, Number(e.target.value) || 0.2)) })}
+                />
                 <div className="flex items-end">
                   <Button
                     size="sm"
@@ -1023,7 +1231,7 @@ const EnterpriseGovernancePanels = () => {
                       try {
                         await callJson('/api/v1/interop/alerts', 'POST', newAlert);
                         showToast('Alert channel added.', 'success');
-                        setNewAlert({ name: '', channel_type: 'webhook', target: '', secret: '' });
+                        setNewAlert({ name: '', channel_type: 'webhook', target: '', secret: '', error_rate_threshold: 0.2 });
                         loadData();
                       } catch (e) {
                         showToast(e.message, 'error');
@@ -1080,10 +1288,22 @@ const EnterpriseGovernancePanels = () => {
                               size="sm"
                               variant="secondary"
                               icon={<Trash2 className="w-3 h-3" />}
-                              onClick={async () => {
-                                await callJson(`/api/v1/interop/alerts/${a.id}`, 'DELETE');
-                                loadData();
-                              }}
+                              onClick={() =>
+                                setConfirmAction({
+                                  title: 'Delete Alert Channel?',
+                                  message: `Delete alert channel "${a.name}" (${a.channel_type})?`,
+                                  confirmText: 'Delete Channel',
+                                  onConfirm: async () => {
+                                    try {
+                                      await callJson(`/api/v1/interop/alerts/${a.id}`, 'DELETE');
+                                      showToast('Alert channel deleted.', 'success');
+                                      loadData();
+                                    } catch (e) {
+                                      showToast(e.message, 'error');
+                                    }
+                                  },
+                                })
+                              }
                             />
                           </td>
                         )}
@@ -1127,12 +1347,16 @@ const EnterpriseGovernancePanels = () => {
                               size="sm"
                               variant="secondary"
                               onClick={async () => {
-                                const list = String(userFacDraft[u.id] || '*')
-                                  .split(',')
-                                  .map((s) => s.trim())
-                                  .filter(Boolean);
-                                await callJson(`/api/auth/users/${u.id}/facilities`, 'PUT', { allowed_facilities: list.length ? list : ['*'] });
-                                showToast(`Updated facility scope for ${u.username}.`, 'success');
+                                try {
+                                  const list = String(userFacDraft[u.id] || '*')
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  await callJson(`/api/auth/users/${u.id}/facilities`, 'PUT', { allowed_facilities: list.length ? list : ['*'] });
+                                  showToast(`Updated facility scope for ${u.username}.`, 'success');
+                                } catch (e) {
+                                  showToast(e.message, 'error');
+                                }
                               }}
                             >
                               Save Scope
@@ -1148,6 +1372,18 @@ const EnterpriseGovernancePanels = () => {
           </div>
         )}
       </CardContent>
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.title || 'Confirm Action'}
+        message={confirmAction?.message || 'Are you sure you want to proceed?'}
+        confirmText={confirmAction?.confirmText || 'Confirm'}
+        onConfirm={async () => {
+          const fn = confirmAction?.onConfirm;
+          setConfirmAction(null);
+          if (fn) await fn();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </Card>
   );
 };

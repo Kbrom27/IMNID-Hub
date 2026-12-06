@@ -340,12 +340,17 @@ def read_mapping_fields(
 
     for row in rows[1:]:
         item = row_to_dict(row, headers)
-        stage_name = item.get(stage_header, "").strip()
+        raw_stage_name = item.get(stage_header, "").strip()
+        stage_name = _normalize_stage_name(raw_stage_name, normalize_o3=allow_unlisted_text)
         data_element_name = item.get(data_element_header, "").strip()
         if not stage_name or not data_element_name:
             continue
 
         dictionary_field = dictionary_fields.get((stage_name, data_element_name))
+        if dictionary_field is None and raw_stage_name != stage_name:
+            dictionary_field = dictionary_fields.get((raw_stage_name, data_element_name))
+            if dictionary_field is not None:
+                stage_name = raw_stage_name
         if dictionary_field is None:
             if allow_unlisted_text:
                 dictionary_field = DictionaryField(

@@ -50,8 +50,11 @@ const ValueMappingsPage = () => {
   const [mappingData, setMappingData] = useState([]);
   const [fieldnames, setFieldnames] = useState([]);
   const [mappingFilter, setMappingFilter] = useState('');
+  const [loadingMappings, setLoadingMappings] = useState(false);
+  const [loadError, setLoadError] = useState(null);
   const [savingMapping, setSavingMapping] = useState(false);
   const [mappingMessage, setMappingMessage] = useState(null);
+  const [pendingSwitch, setPendingSwitch] = useState(null);
 
   // Pagination
   const [page, setPage] = useState(1);
@@ -84,6 +87,8 @@ const ValueMappingsPage = () => {
   };
 
   const fetchMappings = async (targetCustomPath = null) => {
+    setLoadingMappings(true);
+    setLoadError(null);
     try {
       let url = `/api/v1/interop/mappings/values?system=${valSystem}&program=${valProgram}`;
       if (targetCustomPath) {
@@ -98,9 +103,15 @@ const ValueMappingsPage = () => {
         setMappingData(rows);
         setOriginalData(JSON.parse(JSON.stringify(rows)));
         setPage(1);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setLoadError(err.detail || `Failed to load value mappings (HTTP ${res.status}).`);
       }
     } catch (err) {
       console.error('Failed to load mappings:', err);
+      setLoadError(String(err));
+    } finally {
+      setLoadingMappings(false);
     }
   };
 
@@ -115,9 +126,18 @@ const ValueMappingsPage = () => {
     return JSON.stringify(mappingData) !== JSON.stringify(originalData);
   }, [mappingData, originalData]);
 
+  const requestScopeChange = (nextSystem, nextProgram) => {
+    if (isDirty) {
+      setPendingSwitch({ system: nextSystem, program: nextProgram });
+    } else {
+      setValSystem(nextSystem);
+      setValProgram(nextProgram);
+    }
+  };
+
   const handleSelectAlternativeFile = (path) => {
     setCustomPath(path);
-    fetchMappings(path);
+    fetchMappings(path || null);
   };
 
   const handleSaveConfirm = async () => {
@@ -132,7 +152,9 @@ const ValueMappingsPage = () => {
           system: valSystem,
           program: valProgram,
           mappings: mappingData,
-          custom_filename: meta?.filename || null,
+          // Always save into the canonical active mapping file for the selected (system, program)
+          // unless user intentionally keeps default (backend resolves canonical filename when null).
+          custom_filename: null,
         }),
       });
       if (res.ok) {
@@ -143,7 +165,9 @@ const ValueMappingsPage = () => {
           text: `Saved ${result.saved_count} row(s) to ${result.file_path}. Backup created at: ${result.backup_path || 'backups'}`,
         });
         setOriginalData(JSON.parse(JSON.stringify(mappingData)));
-        fetchMappings(customPath || null);
+        setCustomPath('');
+        fetchMappings(null);
+        fetchAvailableFiles();
       } else {
         const err = await res.json().catch(() => ({}));
         showToast(err.detail || 'Failed to update mappings.', 'error');
@@ -196,7 +220,8 @@ const ValueMappingsPage = () => {
         showToast('Backup restored successfully!', 'success');
         setPendingRestoreBackup(null);
         setShowBackupsModal(false);
-        fetchMappings();
+        setCustomPath('');
+        fetchMappings(null);
       } else {
         const err = await res.json().catch(() => ({}));
         showToast(err.detail || 'Failed to restore backup.', 'error');
@@ -216,20 +241,21 @@ const ValueMappingsPage = () => {
     setMappingData([newRow, ...mappingData]);
   };
 
-  const filteredData = useMemo(() => {
-    if (!mappingFilter) return mappingData;
+  const filteredEntries = useMemo(() => {
+    const indexed = mappingData.map((row, origIdx) => ({ row, origIdx }));
+    if (!mappingFilter) return indexed;
     const q = mappingFilter.toLowerCase();
-    return mappingData.filter((row) =>
+    return indexed.filter(({ row }) =>
       Object.values(row).some((val) => String(val || '').toLowerCase().includes(q))
     );
   }, [mappingData, mappingFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredData.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const paginatedData = useMemo(() => {
+  const paginatedEntries = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return filteredData.slice(start, start + pageSize);
-  }, [filteredData, currentPage, pageSize]);
+    return filteredEntries.slice(start, start + pageSize);
+  }, [filteredEntries, currentPage, pageSize]);
 
   return (
     <div className="space-y-6 w-full">
@@ -269,7 +295,7 @@ const ValueMappingsPage = () => {
               <Select
                 aria-label="Target System"
                 value={valSystem}
-                onChange={(e) => setValSystem(e.target.value)}
+                onChange={(e) => requestScopeChange(e.target.value, valProgram)}
                 options={[
                   { value: 'bahmni', label: 'Bahmni (OpenMRS 2.x)' },
                   { value: 'o3', label: 'OpenMRS 3.x' },
@@ -280,7 +306,7 @@ const ValueMappingsPage = () => {
               <Select
                 aria-label="Target Program"
                 value={valProgram}
-                onChange={(e) => setValProgram(e.target.value)}
+                onChange={(e) => requestScopeChange(valSystem, e.target.value)}
                 options={[
                   { value: 'maternal', label: 'Maternal Inpatient' },
                   { value: 'neonatal', label: 'Neonatal Care Form' },
@@ -292,6 +318,7 @@ const ValueMappingsPage = () => {
                 variant="secondary"
                 size="sm"
                 icon={<History className="w-3.5 h-3.5" />}
+                disabled={isViewer}
                 onClick={handleOpenBackups}
               >
                 Restore Previous Version
@@ -300,6 +327,7 @@ const ValueMappingsPage = () => {
                 variant="secondary"
                 size="sm"
                 icon={<Plus className="w-3.5 h-3.5" />}
+                disabled={isViewer}
                 onClick={handleAddRow}
               >
                 Add Row
@@ -372,6 +400,10 @@ const ValueMappingsPage = () => {
             </div>
           )}
 
+          {loadError && (
+            <Alert variant="danger" description={loadError} />
+          )}
+
           {mappingMessage && (
             <Alert
               variant={mappingMessage.type === 'success' ? 'success' : 'danger'}
@@ -414,7 +446,7 @@ const ValueMappingsPage = () => {
                 <option value={200}>200</option>
               </select>
               <span className="ml-2 font-medium">
-                Page {currentPage} of {totalPages} ({filteredData.length} matches)
+                Page {currentPage} of {totalPages} ({filteredEntries.length} matches)
               </span>
               <div className="flex items-center gap-1 ml-2">
                 <button
@@ -472,54 +504,58 @@ const ValueMappingsPage = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                {paginatedData.length === 0 ? (
+                {loadingMappings ? (
+                  <tr>
+                    <td colSpan={fieldnames.length + 2} className="py-8 text-center text-slate-400 font-sans">
+                      Loading value mappings...
+                    </td>
+                  </tr>
+                ) : paginatedEntries.length === 0 ? (
                   <tr>
                     <td colSpan={fieldnames.length + 2} className="py-8 text-center text-slate-400">
                       No mapping rows found. Click "Add Row" to create mappings.
                     </td>
                   </tr>
                 ) : (
-                  paginatedData.map((row, pIdx) => {
-                    const actualIdx = (currentPage - 1) * pageSize + pIdx;
-                    return (
-                      <tr key={actualIdx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
-                        <td className="p-2 text-center text-[10px] text-slate-400 font-sans">
-                          {actualIdx + 1}
-                        </td>
-                        {fieldnames.map((col) => (
-                          <td key={col} className="p-1.5">
-                            <input
-                              type="text"
-                              aria-label={`Row ${actualIdx + 1} ${col}`}
-                              value={row[col] ?? ''}
-                              onChange={(e) => {
-                                const updated = [...mappingData];
-                                updated[actualIdx] = {
-                                  ...updated[actualIdx],
-                                  [col]: e.target.value,
-                                };
-                                setMappingData(updated);
-                              }}
-                              className="w-full border border-transparent hover:border-slate-200 dark:hover:border-slate-700 bg-transparent focus:bg-white dark:focus:bg-slate-800 focus:ring-1 focus:ring-teal-500 rounded p-1 text-xs"
-                            />
-                          </td>
-                        ))}
-                        <td className="p-1.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const updated = mappingData.filter((_, i) => i !== actualIdx);
-                              setMappingData(updated);
+                  paginatedEntries.map(({ row, origIdx }) => (
+                    <tr key={origIdx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
+                      <td className="p-2 text-center text-[10px] text-slate-400 font-sans">
+                        {origIdx + 1}
+                      </td>
+                      {fieldnames.map((col) => (
+                        <td key={col} className="p-1.5">
+                          <input
+                            type="text"
+                            aria-label={`Row ${origIdx + 1} ${col}`}
+                            value={row[col] ?? ''}
+                            readOnly={isViewer}
+                            disabled={isViewer}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setMappingData((prev) =>
+                                prev.map((item, i) => (i === origIdx ? { ...item, [col]: nextVal } : item))
+                              );
                             }}
-                            className="text-slate-400 hover:text-rose-600 transition p-1 cursor-pointer"
-                            title="Delete row"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            className="w-full border border-transparent hover:border-slate-200 dark:hover:border-slate-700 bg-transparent focus:bg-white dark:focus:bg-slate-800 focus:ring-1 focus:ring-teal-500 rounded p-1 text-xs disabled:opacity-70"
+                          />
                         </td>
-                      </tr>
-                    );
-                  })
+                      ))}
+                      <td className="p-1.5 text-center">
+                        <button
+                          type="button"
+                          disabled={isViewer}
+                          aria-label={`Delete row ${origIdx + 1}`}
+                          onClick={() => {
+                            setMappingData((prev) => prev.filter((_, i) => i !== origIdx));
+                          }}
+                          className="text-slate-400 hover:text-rose-600 transition p-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          title="Delete row"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
@@ -610,7 +646,7 @@ const ValueMappingsPage = () => {
                     variant="secondary"
                     size="sm"
                     icon={<RotateCcw className="w-3 h-3" />}
-                    disabled={restoringBackup}
+                    disabled={isViewer || restoringBackup}
                     onClick={() => setPendingRestoreBackup(b.filename)}
                   >
                     Restore
@@ -664,6 +700,38 @@ const ValueMappingsPage = () => {
             {pendingRestoreBackup}
           </code>
           ?
+        </p>
+      </Modal>
+
+      {/* Unsaved Changes Warning Modal on System/Program Switch */}
+      <Modal
+        isOpen={Boolean(pendingSwitch)}
+        onClose={() => setPendingSwitch(null)}
+        title="Discard Unsaved Changes?"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setPendingSwitch(null)}>
+              Stay &amp; Keep Edits
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                if (pendingSwitch) {
+                  setValSystem(pendingSwitch.system);
+                  setValProgram(pendingSwitch.program);
+                }
+                setPendingSwitch(null);
+              }}
+            >
+              Discard &amp; Switch
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          You have unsaved value mapping edits. Switching system or program now will discard them.
         </p>
       </Modal>
     </div>

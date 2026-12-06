@@ -5,6 +5,8 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,6 +31,7 @@ from backend.modules.interop.fhir_bundle import (
     audit_logs_to_fhir_bundle,
     build_capability_statement,
     build_fhir_r4_bundle,
+    chunk_fhir_transaction_bundle,
     fhir_bundle_to_export_rows,
     validate_fhir_r4_bundle,
     write_fhir_ndjson_zip,
@@ -126,6 +129,34 @@ except ImportError:
     from backend.modules.interop.import_.importer import import_rows
 
 logger = logging.getLogger("imnid.interop")
+_VALUE_MAPPING_LOCK = threading.Lock()
+_CHECKPOINT_LOCK = threading.Lock()
+
+
+def _raise_csv_field_limit() -> None:
+    limit = sys.maxsize
+    while True:
+        try:
+            csv.field_size_limit(limit)
+            return
+        except OverflowError:
+            limit //= 10
+
+
+def _read_csv_with_fallback(path: Path) -> Tuple[List[str], List[Dict[str, str]]]:
+    _raise_csv_field_limit()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            with path.open("r", encoding=enc, newline="") as f:
+                reader = csv.DictReader(f)
+                fieldnames = list(reader.fieldnames or [])
+                rows = [dict(r) for r in reader]
+            return fieldnames, rows
+        except UnicodeDecodeError:
+            continue
+    with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+        reader = csv.DictReader(f)
+        return list(reader.fieldnames or []), [dict(r) for r in reader]
 
 
 def get_checkpoint_path() -> Path:
@@ -333,7 +364,7 @@ def _emit_fhir_export_package(
     )
 
     fhir_json_path = out_dir / f"{base_stem}.fhir.json"
-    write_fhir_r4_bundle(bundle, fhir_json_path)
+    write_fhir_r4_bundle(bundle, fhir_json_path, facility_code=facility_code)
     ctx.artifacts["fhir_bundle"] = fhir_json_path.name
 
     if fmt == "fhir_ndjson":
@@ -523,8 +554,14 @@ def _resolve_import_input_to_csv(in_path: Path, ctx: JobContext) -> Tuple[Path, 
 
 INTEROP_JOB_MODULES = (
     "interop_bahmni",
+    "interop_bahmni_export",
+    "interop_bahmni_transform",
+    "interop_bahmni_import",
     "interop_bahmni_scheduled",
     "interop_o3",
+    "interop_o3_export",
+    "interop_o3_transform",
+    "interop_o3_import",
     "interop_o3_scheduled",
     "interop_resume",
     "interop_mediator",
@@ -591,16 +628,33 @@ def get_sync_status() -> Dict[str, Any]:
             if active_job.get("message"):
                 effective_checkpoint["message"] = active_job.get("message")
 
-    failed_records = []
+    failed_records: List[Dict[str, Any]] = []
+    failed_total = 0
+    max_failed_detail = 500
     log_file = effective_checkpoint.get("artifacts", {}).get("import_log_csv", "")
     if log_file and Path(log_file).is_file():
+        log_path = Path(log_file)
+        dec_tmp: Optional[Path] = None
         try:
-            with open(log_file, "r", encoding="utf-8-sig") as f:
+            read_target = log_path
+            if is_encrypted_artifact(log_path):
+                dec_tmp = decrypt_file_to_temp(log_path)
+                read_target = dec_tmp
+            _raise_csv_field_limit()
+            with open(read_target, "r", encoding="utf-8-sig", newline="") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
-                    failed_records.append(dict(row))
+                    failed_total += 1
+                    if len(failed_records) < max_failed_detail:
+                        failed_records.append(dict(row))
         except Exception as e:
             logger.error(f"Failed to read import log file: {e}")
+        finally:
+            if dec_tmp and dec_tmp.is_file():
+                try:
+                    dec_tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     return {
         "checkpoint": effective_checkpoint,
@@ -608,18 +662,19 @@ def get_sync_status() -> Dict[str, Any]:
         "active_job": active_job,
         "active_jobs": active_jobs,
         "recent_jobs": recent_jobs,
-        "failed_records_count": len(failed_records),
+        "failed_records_count": failed_total,
         "failed_records_detail": failed_records,
+        "failed_records_truncated": failed_total > max_failed_detail,
         "checkpoint_file": str(checkpoint_file),
     }
 
 
-def get_visit_types(
+def get_visit_types_with_meta(
     system: str = "bahmni",
     url: Optional[str] = None,
     username: Optional[str] = None,
     password: Optional[str] = None,
-) -> List[Dict[str, str]]:
+) -> Tuple[List[Dict[str, str]], str]:
     default_types = [
         {"name": "Delivery", "uuid": "delivery"},
         {"name": "NICU", "uuid": "nicu"},
@@ -640,10 +695,22 @@ def get_visit_types(
             api = create_openmrs_api(base_url, user, pw, tls_verify=emr_tls)
         vts = api.get_visit_types()
         results = [{"name": vt.get("name", ""), "uuid": vt.get("uuid", "")} for vt in vts if vt.get("name")]
-        return results if results else default_types
+        if results:
+            return results, "live"
+        return default_types, "fallback"
     except Exception as exc:
         logger.warning(f"Failed to fetch live visit types for {system}: {exc}. Using standard defaults.")
-        return default_types
+        return default_types, "fallback"
+
+
+def get_visit_types(
+    system: str = "bahmni",
+    url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    results, _source = get_visit_types_with_meta(system=system, url=url, username=username, password=password)
+    return results
 
 
 def resolve_optional_file(p_str: Optional[str]) -> Optional[Path]:
@@ -937,10 +1004,10 @@ def run_bahmni_import_worker(
         ctx.artifacts["import_log"] = log_path.name
 
     errs = int(import_stats.get("row_errors", 0) or 0)
-    proc = int(import_stats.get("processed", 0) or 0)
-    succ = max(0, proc - errs)
+    succ = int(import_stats.get("processed", 0) or 0)
+    total_attempted = succ + errs
     ctx.log(
-        f"DHIS2 Import finished: {proc} processed, "
+        f"DHIS2 Import finished: {succ} synced, "
         f"{import_stats.get('created_entities', 0)} created, "
         f"{import_stats.get('updated_entities', 0)} updated, "
         f"{import_stats.get('created_enrollments', 0)} enrollments, "
@@ -950,7 +1017,7 @@ def run_bahmni_import_worker(
     dry_prefix = "[DRY RUN] " if dry_run else ""
     ctx.update_progress(
         progress=100,
-        total=proc,
+        total=total_attempted,
         success_count=succ,
         fail_count=errs,
         message=f"{dry_prefix}DHIS2 Import complete ({succ} synced, {errs} errors, {prog_key}).",
@@ -965,6 +1032,7 @@ def _resolve_incremental_start_date(
     facility_code: str,
     visit_type_name: str,
     start_date: str,
+    end_date: Optional[str] = None,
     incremental: bool,
     ctx: JobContext,
 ) -> Tuple[str, Optional[str]]:
@@ -974,13 +1042,37 @@ def _resolve_incremental_start_date(
     if not wm or not wm.get("last_synced_at"):
         ctx.log(f"Incremental delta mode enabled: no prior watermark for {facility_code or facility_name}/{visit_type_name}; using {start_date}.")
         return start_date, None
+    if int(wm.get("records_synced") or 0) <= 0:
+        ctx.log(
+            f"Incremental delta mode: prior watermark for {facility_code or facility_name}/{visit_type_name} "
+            f"recorded 0 synced records; keeping requested start date {start_date}."
+        )
+        return start_date, None
     last_iso = str(wm["last_synced_at"])
     try:
         wm_dt = datetime.datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
         # 1-day safety overlap prevents timezone-edge misses while idempotent upsert prevents duplicates
-        effective_start = (wm_dt.date() - datetime.timedelta(days=1)).isoformat()
+        effective_start_date_obj = wm_dt.date() - datetime.timedelta(days=1)
+        effective_start = effective_start_date_obj.isoformat()
     except Exception:
         effective_start = last_iso[:10] or start_date
+        try:
+            effective_start_date_obj = datetime.date.fromisoformat(effective_start[:10])
+        except Exception:
+            effective_start_date_obj = None
+
+    if end_date and effective_start_date_obj is not None:
+        try:
+            req_end_obj = datetime.date.fromisoformat(str(end_date).strip()[:10])
+            if effective_start_date_obj > req_end_obj:
+                ctx.log(
+                    f"Incremental delta mode: watermark ({last_iso[:10]}) is after requested end date ({end_date}); "
+                    f"keeping requested start date {start_date} for this historical window."
+                )
+                return start_date, None
+        except Exception:
+            pass
+
     ctx.log(f"Incremental delta mode: resuming from watermark {last_iso} (effective start={effective_start}).")
     return effective_start, last_iso
 
@@ -997,12 +1089,19 @@ def _post_process_sync_run(
     incremental: bool,
     emit_fhir_bundle: bool,
     push_fhir_shr: bool = False,
+    end_date: Optional[str] = None,
     work_dir: Path,
     res: Dict[str, Any],
     run_started_mono: float,
 ) -> None:
     export_csv = Path(res["export_csv"]) if res.get("export_csv") else None
     transformed_csv = Path(res["transformed_csv"]) if res.get("transformed_csv") else None
+    import_log_csv = Path(res["import_log_csv"]) if res.get("import_log_csv") else (
+        Path((res.get("dhis2_import_stats") or {}).get("log_file"))
+        if (res.get("dhis2_import_stats") or {}).get("log_file")
+        else None
+    )
+    bundle_path: Optional[Path] = None
 
     if (emit_fhir_bundle or push_fhir_shr) and export_csv and export_csv.is_file():
         try:
@@ -1017,7 +1116,7 @@ def _post_process_sync_run(
                 actor=f"imnid-{system_key}-sync",
             )
             val = validate_fhir_r4_bundle(bundle)
-            bundle_path = write_fhir_r4_bundle(bundle, work_dir / "fhir_r4_bundle.json")
+            bundle_path = write_fhir_r4_bundle(bundle, work_dir / "fhir_r4_bundle.json", facility_code=facility_code)
             ctx.artifacts["fhir_bundle"] = bundle_path.name
             res["fhir_bundle_path"] = str(bundle_path)
             res["fhir_bundle_resources"] = len(bundle.get("entry") or [])
@@ -1037,8 +1136,14 @@ def _post_process_sync_run(
                         tls_verify=shr.get("tls_verify", True),
                         external_fhir=True,
                     )
-                    shr_resp = fhir_shr_client.post_transaction_bundle(bundle)
-                    res["fhir_shr_response"] = {"ok": True, "resourceType": shr_resp.get("resourceType", "Bundle")}
+                    chunks = chunk_fhir_transaction_bundle(bundle, max_patients=25)
+                    shr_resps = []
+                    for ci, ch_bundle in enumerate(chunks, start=1):
+                        shr_resps.append(fhir_shr_client.post_transaction_bundle(ch_bundle))
+                        if len(chunks) > 1:
+                            ctx.log(f"Pushed FHIR R4 transaction chunk {ci}/{len(chunks)} ({len(ch_bundle.get('entry') or [])} entries).")
+                    last_resp = shr_resps[-1] if shr_resps else {}
+                    res["fhir_shr_response"] = {"ok": True, "chunks": len(chunks), "resourceType": last_resp.get("resourceType", "Bundle")}
                     ctx.log(f"Pushed FHIR R4 transaction Bundle to external SHR ({shr['base_url']}).")
                 else:
                     ctx.log("FHIR SHR push skipped: configure External FHIR R4 Server in Settings.", level="WARNING")
@@ -1046,25 +1151,56 @@ def _post_process_sync_run(
             ctx.log(f"Warning: FHIR R4 Bundle emission/push encountered an issue: {exc}", level="WARNING")
 
     import_stats = res.get("dhis2_import_stats", {}) or {}
-    proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
-    errs = int(import_stats.get("row_errors", 0))
-    succ = max(0, proc - errs)
-    rels = int(import_stats.get("relationships_linked", 0))
+    # In importer.py, `processed` counts succeeded rows and `row_errors` counts failed rows (mutually exclusive)
+    succ = int(import_stats.get("processed", 0) or 0)
+    errs = int(import_stats.get("row_errors", 0) or 0)
+    rels = int(import_stats.get("relationships_linked", 0) or 0)
     duration_sec = round(time.monotonic() - run_started_mono, 3)
 
     if not dry_run and not ctx.is_canceled():
-        try:
-            upsert_watermark(
-                system=system_key,
-                facility_name=facility_name,
-                facility_code=facility_code,
-                visit_type=visit_type_name,
-                last_synced_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                last_job_id=ctx.job_id,
-                records_synced=succ,
-            )
-        except Exception as exc:
-            logger.warning("Failed to advance watermark: %s", exc)
+        if succ <= 0:
+            ctx.log("Watermark unchanged: 0 records synced in this window (earlier unsynced dates remain eligible).")
+        elif errs > 0:
+            ctx.log(f"Watermark held: {errs} row error(s) occurred; next incremental sync will retry this window.")
+        else:
+            try:
+                now_utc = datetime.datetime.now(datetime.timezone.utc)
+                candidate_iso = now_utc.isoformat()
+                if end_date:
+                    try:
+                        end_d = datetime.date.fromisoformat(str(end_date).strip()[:10])
+                        if end_d < now_utc.date():
+                            candidate_iso = f"{end_d.isoformat()}T23:59:59+00:00"
+                    except Exception:
+                        pass
+
+                existing_wm = get_watermark(system_key, facility_code or facility_name, visit_type_name)
+                should_upsert = True
+                if existing_wm and int(existing_wm.get("records_synced") or 0) > 0 and existing_wm.get("last_synced_at"):
+                    try:
+                        existing_dt = datetime.datetime.fromisoformat(str(existing_wm["last_synced_at"]).replace("Z", "+00:00"))
+                        candidate_dt = datetime.datetime.fromisoformat(candidate_iso.replace("Z", "+00:00"))
+                        if existing_dt > candidate_dt:
+                            should_upsert = False
+                            ctx.log(
+                                f"Watermark preserved at {existing_wm['last_synced_at']} "
+                                f"(historical backfill ended {str(end_date)[:10]})."
+                            )
+                    except Exception:
+                        pass
+
+                if should_upsert:
+                    upsert_watermark(
+                        system=system_key,
+                        facility_name=facility_name,
+                        facility_code=facility_code,
+                        visit_type=visit_type_name,
+                        last_synced_at=candidate_iso,
+                        last_job_id=ctx.job_id,
+                        records_synced=succ,
+                    )
+            except Exception as exc:
+                logger.warning("Failed to advance watermark: %s", exc)
 
     record_sync_metric(
         job_id=ctx.job_id,
@@ -1083,7 +1219,7 @@ def _post_process_sync_run(
     )
 
     apply_post_sync_phi_policy(
-        [export_csv, transformed_csv],
+        [export_csv, transformed_csv, bundle_path, import_log_csv],
         succeeded_cleanly=(errs == 0 and not ctx.is_canceled()),
         keep_for_resume=(errs > 0 or ctx.is_canceled()),
     )
@@ -1127,6 +1263,7 @@ def run_bahmni_pipeline_worker(
         facility_code=facility_code,
         visit_type_name=visit_type_name,
         start_date=start_date,
+        end_date=end_date,
         incremental=incremental,
         ctx=ctx,
     )
@@ -1137,8 +1274,9 @@ def run_bahmni_pipeline_worker(
     checkpoint_file = get_checkpoint_path()
 
     if not use_sys and not value_mapping_path:
+        inferred_prog = determine_program_from_visit_type(visit_type_name)
         expected_val_name = (
-            "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if "delivery" in visit_type_name.lower() or "maternal" in visit_type_name.lower()
+            "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if inferred_prog == MATERNAL_PROGRAM
             else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
         )
         storage_file = get_mappings_storage_dir() / expected_val_name
@@ -1149,6 +1287,11 @@ def run_bahmni_pipeline_worker(
         "job_id": ctx.job_id,
         "status": "in_progress",
         "system": "Bahmni (OpenMRS 2.x)",
+        "system_key": "bahmni",
+        "use_system_mapping": bool(use_sys),
+        "mapping_path": str(resolve_optional_file(mapping_path) or "") if not use_sys else "",
+        "dict_path": str(resolve_optional_file(dict_path) or "") if not use_sys else "",
+        "value_mapping_path": str(resolve_optional_file(value_mapping_path) or "") if not use_sys else "",
         "dhis2_url": dhis2_url,
         "dhis2_target": _infer_dhis2_target(dhis2_url),
         "facility_name": facility_name,
@@ -1164,7 +1307,8 @@ def run_bahmni_pipeline_worker(
         "can_resume": False,
         "message": "Step 1/3: Extracting patients from Bahmni...",
     }
-    save_sync_checkpoint(initial_checkpoint)
+    if not dry_run:
+        save_sync_checkpoint(initial_checkpoint)
 
     def _on_bahmni_sync_progress(pct, total, msg, succ=None, errs=None):
         ctx.update_progress(
@@ -1207,12 +1351,13 @@ def run_bahmni_pipeline_worker(
             dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
         )
     except Exception as exc:
-        chk = load_sync_checkpoint()
-        chk["status"] = "cancelled" if ctx.is_canceled() else "interrupted"
-        chk["error"] = str(exc)
-        chk["message"] = "Sync cancelled by operator" if ctx.is_canceled() else f"Sync interrupted: {exc}"
-        chk["updated_at"] = datetime.datetime.now().isoformat()
-        save_sync_checkpoint(chk)
+        if not dry_run:
+            chk = load_sync_checkpoint()
+            chk["status"] = "cancelled" if ctx.is_canceled() else "interrupted"
+            chk["error"] = str(exc)
+            chk["message"] = "Sync cancelled by operator" if ctx.is_canceled() else f"Sync interrupted: {exc}"
+            chk["updated_at"] = datetime.datetime.now().isoformat()
+            save_sync_checkpoint(chk)
         record_sync_metric(
             job_id=ctx.job_id,
             system="Bahmni (OpenMRS 2.x)",
@@ -1224,7 +1369,7 @@ def run_bahmni_pipeline_worker(
         )
         raise
 
-    if ctx.is_canceled():
+    if ctx.is_canceled() and not dry_run:
         chk = load_sync_checkpoint()
         chk["status"] = "cancelled"
         chk["message"] = "Sync cancelled by operator"
@@ -1236,6 +1381,9 @@ def run_bahmni_pipeline_worker(
     if res.get("transformed_csv"):
         ctx.artifacts["output_file"] = Path(res["transformed_csv"]).name
         ctx.set_result_file(Path(res["transformed_csv"]).name)
+    log_csv = res.get("import_log_csv") or (res.get("dhis2_import_stats") or {}).get("log_file")
+    if log_csv and Path(log_csv).is_file() and Path(log_csv).stat().st_size > 0:
+        ctx.artifacts["import_log"] = Path(log_csv).name
 
     _post_process_sync_run(
         ctx=ctx,
@@ -1248,21 +1396,22 @@ def run_bahmni_pipeline_worker(
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,
         push_fhir_shr=push_fhir_shr,
+        end_date=end_date,
         work_dir=work_dir,
         res=res,
         run_started_mono=run_started_mono,
     )
 
     import_stats = res.get("dhis2_import_stats", {}) or {}
-    proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
-    errs = int(import_stats.get("row_errors", 0))
-    succ = max(0, proc - errs)
+    succ = int(import_stats.get("processed", 0) or 0)
+    errs = int(import_stats.get("row_errors", 0) or 0)
+    total_attempted = succ + errs
     ctx.update_progress(
         progress=100,
-        total=proc or 100,
+        total=total_attempted or 100,
         success_count=succ,
         fail_count=errs,
-        message=f"Bahmni Direct Sync Completed ({proc} processed, {errs} errors).",
+        message=f"Bahmni Direct Sync Completed ({succ} processed, {errs} errors).",
     )
     return res
 
@@ -1370,11 +1519,13 @@ def run_o3_transform_worker(
         output_path, row_count, counts, missing = run_o3_transform(
             input_path=readable_csv,
             output_path=out_path,
-            custom_mapping=Path(custom_mapping) if custom_mapping else None,
-            custom_dict=Path(custom_dict) if custom_dict else None,
-            custom_value=Path(custom_value) if custom_value else None,
+            custom_mapping=resolve_optional_file(custom_mapping),
+            custom_dict=resolve_optional_file(custom_dict),
+            custom_value=resolve_optional_file(custom_value),
             log_callback=lambda msg: ctx.log(msg),
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 96, msg),
+            job_id=ctx.job_id,
+            cancel_event=ctx.cancel_event,
         )
     finally:
         if tmp_cleanup and tmp_cleanup.is_file():
@@ -1426,6 +1577,7 @@ def run_o3_import_worker(
 
     readable_csv, tmp_cleanup = _resolve_import_input_to_csv(in_path, ctx)
     o3_prog_label = ""
+    log_path = in_path.with_name(f"dhis2_import_log_{ctx.job_id}.csv")
     try:
         try:
             with readable_csv.open("r", newline="", encoding="utf-8-sig") as fh:
@@ -1438,6 +1590,7 @@ def run_o3_import_worker(
             dhis2_url=dhis2_url,
             dhis2_username=dhis2_username,
             dhis2_password=dhis2_password,
+            log_path=log_path,
             dry_run=dry_run,
             log_callback=lambda msg: ctx.log(msg),
             progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
@@ -1447,7 +1600,7 @@ def run_o3_import_worker(
             batch_size=batch_size,
             atomic_mode=atomic_mode,
             tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
-            checkpoint_file=get_checkpoint_path(),
+            checkpoint_file=None if dry_run else get_checkpoint_path(),
             checkpoint_key=ctx.job_id,
             cancel_event=ctx.cancel_event,
         )
@@ -1455,11 +1608,14 @@ def run_o3_import_worker(
         if tmp_cleanup and tmp_cleanup.is_file():
             tmp_cleanup.unlink(missing_ok=True)
 
+    if log_path.is_file() and log_path.stat().st_size > 0:
+        ctx.artifacts["import_log"] = log_path.name
+
     errs = int(import_stats.get("row_errors", 0) or 0)
-    proc = int(import_stats.get("processed", 0) or 0)
-    succ = max(0, proc - errs)
+    succ = int(import_stats.get("processed", 0) or 0)
+    total_attempted = succ + errs
     ctx.log(
-        f"DHIS2 Import finished: {proc} processed, "
+        f"DHIS2 Import finished: {succ} synced, "
         f"{import_stats.get('created_entities', 0)} created, "
         f"{import_stats.get('updated_entities', 0)} updated, "
         f"{import_stats.get('created_enrollments', 0)} enrollments, "
@@ -1470,7 +1626,7 @@ def run_o3_import_worker(
     prog_suffix = f", {o3_prog_label}" if o3_prog_label else ""
     ctx.update_progress(
         progress=100,
-        total=proc,
+        total=total_attempted,
         success_count=succ,
         fail_count=errs,
         message=f"{dry_prefix}DHIS2 Import complete ({succ} synced, {errs} errors{prog_suffix}).",
@@ -1495,6 +1651,9 @@ def run_o3_pipeline_worker(
     output_dir: Optional[str] = None,
     export_filename: Optional[str] = None,
     transform_filename: Optional[str] = None,
+    mapping_path: Optional[str] = None,
+    dict_path: Optional[str] = None,
+    value_mapping_path: Optional[str] = None,
     extraction_mode: str = "auto",
     use_tracker_api: bool = True,
     batch_size: int = 50,
@@ -1512,6 +1671,7 @@ def run_o3_pipeline_worker(
         facility_code=facility_code,
         visit_type_name=visit_type_name,
         start_date=start_date,
+        end_date=end_date,
         incremental=incremental,
         ctx=ctx,
     )
@@ -1521,13 +1681,21 @@ def run_o3_pipeline_worker(
     work_dir = resolve_safe_output_dir(output_dir, settings.exports_dir / f"job_{ctx.job_id}", ctx=ctx)
     checkpoint_file = get_checkpoint_path()
 
-    o3_val = Path(get_mappings_storage_dir() / "EMR-DHIS2 Tracker O3 Value Mappings.csv")
-    custom_val = o3_val if o3_val.is_file() else None
+    custom_map = resolve_optional_file(mapping_path)
+    custom_dict_p = resolve_optional_file(dict_path)
+    custom_val = resolve_optional_file(value_mapping_path)
+    if not custom_val or not custom_val.is_file():
+        o3_val = Path(get_mappings_storage_dir() / "EMR-DHIS2 Tracker O3 Value Mappings.csv")
+        custom_val = o3_val if o3_val.is_file() else None
 
     initial_checkpoint = {
         "job_id": ctx.job_id,
         "status": "in_progress",
         "system": "OpenMRS 3.x (O3)",
+        "system_key": "o3",
+        "mapping_path": str(custom_map) if custom_map else "",
+        "dict_path": str(custom_dict_p) if custom_dict_p else "",
+        "value_mapping_path": str(custom_val) if custom_val else "",
         "dhis2_url": dhis2_url,
         "dhis2_target": _infer_dhis2_target(dhis2_url),
         "facility_name": facility_name,
@@ -1543,7 +1711,8 @@ def run_o3_pipeline_worker(
         "can_resume": False,
         "message": "Step 1/3: Extracting patients from OpenMRS 3...",
     }
-    save_sync_checkpoint(initial_checkpoint)
+    if not dry_run:
+        save_sync_checkpoint(initial_checkpoint)
 
     def _on_o3_sync_progress(pct, total, msg, succ=None, errs=None):
         ctx.update_progress(
@@ -1568,6 +1737,8 @@ def run_o3_pipeline_worker(
             dhis2_url=dhis2_url,
             dhis2_username=dhis2_username,
             dhis2_password=dhis2_password,
+            custom_mapping=custom_map,
+            custom_dict=custom_dict_p,
             custom_value=custom_val,
             output_dir=work_dir,
             checkpoint_file=checkpoint_file,
@@ -1584,12 +1755,13 @@ def run_o3_pipeline_worker(
             dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
         )
     except Exception as exc:
-        chk = load_sync_checkpoint()
-        chk["status"] = "cancelled" if ctx.is_canceled() else "interrupted"
-        chk["error"] = str(exc)
-        chk["message"] = "Sync cancelled by operator" if ctx.is_canceled() else f"Sync interrupted: {exc}"
-        chk["updated_at"] = datetime.datetime.now().isoformat()
-        save_sync_checkpoint(chk)
+        if not dry_run:
+            chk = load_sync_checkpoint()
+            chk["status"] = "cancelled" if ctx.is_canceled() else "interrupted"
+            chk["error"] = str(exc)
+            chk["message"] = "Sync cancelled by operator" if ctx.is_canceled() else f"Sync interrupted: {exc}"
+            chk["updated_at"] = datetime.datetime.now().isoformat()
+            save_sync_checkpoint(chk)
         record_sync_metric(
             job_id=ctx.job_id,
             system="OpenMRS 3.x (O3)",
@@ -1601,7 +1773,7 @@ def run_o3_pipeline_worker(
         )
         raise
 
-    if ctx.is_canceled():
+    if ctx.is_canceled() and not dry_run:
         chk = load_sync_checkpoint()
         chk["status"] = "cancelled"
         chk["message"] = "Sync cancelled by operator"
@@ -1613,6 +1785,9 @@ def run_o3_pipeline_worker(
     if res.get("transformed_csv"):
         ctx.artifacts["output_file"] = Path(res["transformed_csv"]).name
         ctx.set_result_file(Path(res["transformed_csv"]).name)
+    log_csv = res.get("import_log_csv") or (res.get("dhis2_import_stats") or {}).get("log_file")
+    if log_csv and Path(log_csv).is_file() and Path(log_csv).stat().st_size > 0:
+        ctx.artifacts["import_log"] = Path(log_csv).name
 
     _post_process_sync_run(
         ctx=ctx,
@@ -1625,21 +1800,22 @@ def run_o3_pipeline_worker(
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,
         push_fhir_shr=push_fhir_shr,
+        end_date=end_date,
         work_dir=work_dir,
         res=res,
         run_started_mono=run_started_mono,
     )
 
-    import_stats = res.get("dhis2_import_stats", {})
-    proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
-    errs = int(import_stats.get("row_errors", 0))
-    succ = max(0, proc - errs)
+    import_stats = res.get("dhis2_import_stats", {}) or {}
+    succ = int(import_stats.get("processed", 0) or 0)
+    errs = int(import_stats.get("row_errors", 0) or 0)
+    total_attempted = succ + errs
     ctx.update_progress(
         progress=100,
-        total=proc,
+        total=total_attempted or 100,
         success_count=succ,
         fail_count=errs,
-        message=f"OpenMRS 3 Direct Sync Completed ({proc} processed, {errs} errors).",
+        message=f"OpenMRS 3 Direct Sync Completed ({succ} processed, {errs} errors).",
     )
     return res
 
@@ -1654,6 +1830,7 @@ def run_resume_worker(
     use_tracker_api: bool = True,
     batch_size: int = 50,
 ) -> Dict[str, Any]:
+    run_started_mono = time.monotonic()
     checkpoint_file = get_checkpoint_path()
     checkpoint: Optional[Dict[str, Any]] = None
     if checkpoint_key:
@@ -1686,6 +1863,34 @@ def run_resume_worker(
         target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
     prior_processed = list((checkpoint.get("cursor") or {}).get("processed_keys") or [])
 
+    # Reconstruct exact PipelineContext from persisted checkpoint metadata (O3 vs Bahmni System Mapping vs Custom)
+    from backend.modules.interop.core.context import build_pipeline_context
+    sys_raw = str(checkpoint.get("system_key") or checkpoint.get("system") or "bahmni").lower()
+    norm_sys_key = "o3" if ("o3" in sys_raw or "openmrs 3" in sys_raw or "openmrs3" in sys_raw) else "bahmni"
+    system_label = checkpoint.get("system") or ("OpenMRS 3.x (O3)" if norm_sys_key == "o3" else "Bahmni (OpenMRS 2.x)")
+    prog_val = str(checkpoint.get("program") or "") or (
+        determine_program_from_visit_type(str(checkpoint.get("visit_type") or "")) or MATERNAL_PROGRAM
+    )
+    use_sys_map = bool(checkpoint.get("use_system_mapping", False))
+    chk_map = resolve_optional_file(checkpoint.get("mapping_path"))
+    chk_dict = resolve_optional_file(checkpoint.get("dict_path"))
+    chk_val = resolve_optional_file(checkpoint.get("value_mapping_path"))
+
+    pipeline_ctx = build_pipeline_context(
+        system=norm_sys_key,
+        program_value=prog_val,
+        custom_mapping=chk_map if (chk_map and chk_map.is_file() and not use_sys_map) else None,
+        custom_dict=chk_dict if (chk_dict and chk_dict.is_file() and not use_sys_map) else None,
+        custom_value=chk_val if (chk_val and chk_val.is_file() and not use_sys_map) else None,
+        use_system_mapping=use_sys_map,
+        use_tracker_api=use_tracker_api,
+        batch_size=batch_size,
+        tls_verify=creds.get("tls_verify", True),
+        job_id=ctx.job_id,
+        cancel_event=ctx.cancel_event,
+    )
+
+    orig_key = checkpoint_key or checkpoint.get("job_id") or ctx.job_id
     checkpoint["job_id"] = ctx.job_id
     checkpoint["dhis2_url"] = target_url
     checkpoint["dhis2_target"] = resolved_target
@@ -1693,9 +1898,10 @@ def run_resume_worker(
     checkpoint["message"] = "Resuming DHIS2 Tracker import from per-row cursor..."
     checkpoint["updated_at"] = datetime.datetime.now().isoformat()
     save_sync_checkpoint(checkpoint)
+    save_checkpoint("interop", orig_key, checkpoint)
 
     ctx.log(
-        f"Resuming sync from {transformed_csv} into DHIS2 ({target_url}) "
+        f"Resuming {system_label} sync from {transformed_csv} into DHIS2 ({target_url}) "
         f"[skipping {len(prior_processed)} previously committed record(s)]..."
     )
     ctx.update_progress(10, 100, "Resuming DHIS2 Tracker import from per-row cursor...")
@@ -1711,11 +1917,12 @@ def run_resume_worker(
             progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
                 done, total, 10, 99, msg, success_count=succ, fail_count=errs
             ),
+            pipeline_ctx=pipeline_ctx,
             use_tracker_api=use_tracker_api,
             batch_size=batch_size,
             tls_verify=creds.get("tls_verify", True),
             checkpoint_file=checkpoint_file,
-            checkpoint_key=checkpoint_key or checkpoint.get("job_id") or ctx.job_id,
+            checkpoint_key=orig_key,
             resume_processed_keys=prior_processed,
             cancel_event=ctx.cancel_event,
         )
@@ -1727,6 +1934,7 @@ def run_resume_worker(
         chk["can_resume"] = True
         chk["updated_at"] = datetime.datetime.now().isoformat()
         save_sync_checkpoint(chk)
+        save_checkpoint("interop", orig_key, chk)
         raise
 
     checkpoint["status"] = "completed" if import_stats.get("row_errors", 0) == 0 else "completed_with_errors"
@@ -1737,13 +1945,43 @@ def run_resume_worker(
     }
     checkpoint["can_resume"] = import_stats.get("row_errors", 0) > 0
     checkpoint["updated_at"] = datetime.datetime.now().isoformat()
-    checkpoint_file.write_text(json.dumps(checkpoint, indent=2), encoding="utf-8")
-    save_checkpoint("interop", checkpoint_key or checkpoint.get("job_id") or ctx.job_id, checkpoint)
+    save_sync_checkpoint(checkpoint)
+    save_checkpoint("interop", orig_key, checkpoint)
 
+    res_summary: Dict[str, Any] = {
+        "status": checkpoint["status"],
+        "patients_extracted": int(checkpoint.get("patients_extracted") or 0),
+        "transformed_rows": int(checkpoint.get("transformed_rows") or 0),
+        "dhis2_import_stats": import_stats,
+        "export_csv": (checkpoint.get("artifacts") or {}).get("export_csv"),
+        "transformed_csv": transformed_csv,
+        "import_log_csv": resolved_log,
+    }
+    _post_process_sync_run(
+        ctx=ctx,
+        system_key=norm_sys_key,
+        system_label=system_label,
+        facility_name=str(checkpoint.get("facility_name") or ""),
+        facility_code=str(checkpoint.get("facility_code") or ""),
+        visit_type_name=str(checkpoint.get("visit_type") or ""),
+        dry_run=False,
+        incremental=False,
+        emit_fhir_bundle=False,
+        push_fhir_shr=False,
+        end_date=checkpoint.get("end_date"),
+        work_dir=Path(transformed_csv).parent,
+        res=res_summary,
+        run_started_mono=run_started_mono,
+    )
+
+    succ = int(import_stats.get("processed", 0) or 0)
+    errs = int(import_stats.get("row_errors", 0) or 0)
     ctx.update_progress(
         100,
-        100,
-        f"Resumption complete: {import_stats.get('processed', 0)} processed, {import_stats.get('resumed_skipped', 0)} already synced.",
+        max(succ + errs, 1),
+        f"Resumption complete: {succ} processed, {import_stats.get('resumed_skipped', 0)} already synced, {errs} errors.",
+        success_count=succ,
+        fail_count=errs,
     )
     return {
         "status": "resumed_success",
@@ -1766,7 +2004,19 @@ def save_sync_checkpoint(data: Dict[str, Any]) -> None:
     checkpoint_file = get_checkpoint_path()
     checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
     data["updated_at"] = datetime.datetime.now().isoformat()
-    checkpoint_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    payload = json.dumps(data, indent=2)
+    with _CHECKPOINT_LOCK:
+        fd, tmp_name = tempfile.mkstemp(prefix=".chk_", suffix=".tmp", dir=str(checkpoint_file.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, checkpoint_file)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def run_bahmni_pipeline(
@@ -1932,24 +2182,52 @@ def is_placeholder_rows(rows: List[Dict[str, str]]) -> bool:
     return False
 
 
+def _resolve_sandboxed_mapping_path(raw_path: str) -> Path:
+    """Resolve a user-supplied value-mapping path strictly within mappings_storage_dir or interop Resources."""
+    storage_root = get_mappings_storage_dir().resolve()
+    res_root = (Path(interop_dir) / "Resources").resolve()
+    candidate = Path(raw_path).resolve()
+    for root in (storage_root, res_root):
+        try:
+            candidate.relative_to(root)
+            if candidate.suffix.lower() != ".csv":
+                raise ValueError("Value mapping file must be a .csv file.")
+            return candidate
+        except ValueError:
+            continue
+    raise ValueError("Requested mapping file path is outside allowed mapping directories.")
+
+
+def _sanitize_mapping_filename(raw_filename: str) -> str:
+    base = Path(str(raw_filename or "").strip()).name
+    if not base or base in (".", "..") or "/" in str(raw_filename) or "\\" in str(raw_filename):
+        raise ValueError("Invalid mapping filename.")
+    if not base.lower().endswith(".csv"):
+        base = f"{base}.csv"
+    return base
+
+
 def get_value_mappings(system: str = "bahmni", program: str = "maternal", custom_path: Optional[str] = None) -> Dict[str, Any]:
-    if custom_path and Path(custom_path).is_file():
-        val_path = Path(custom_path)
+    storage_root = get_mappings_storage_dir().resolve()
+    if custom_path and str(custom_path).strip():
+        val_path = _resolve_sandboxed_mapping_path(custom_path)
+        if not val_path.is_file():
+            raise FileNotFoundError(f"Mapping file not found: {val_path.name}")
         filename = val_path.name
-        is_storage = str(get_mappings_storage_dir()) in str(val_path)
+        try:
+            val_path.relative_to(storage_root)
+            is_storage = True
+        except ValueError:
+            is_storage = False
     else:
         effective_path, bundled_path, filename = resolve_value_mapping_file(system, program)
         val_path = effective_path
-        is_storage = (effective_path == get_mappings_storage_dir() / filename)
+        is_storage = (effective_path.resolve() == (storage_root / filename).resolve())
 
     rows: List[Dict[str, str]] = []
     fieldnames: List[str] = []
     if val_path.is_file():
-        with val_path.open("r", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            fieldnames = reader.fieldnames or []
-            for r in reader:
-                rows.append(dict(r))
+        fieldnames, rows = _read_csv_with_fallback(val_path)
     else:
         fieldnames = ["program", "target_header", "source_value", "dhis2_value", "transform"]
 
@@ -1973,41 +2251,53 @@ def save_value_mappings(
     custom_filename: Optional[str] = None,
 ) -> Dict[str, Any]:
     effective_path, bundled_path, default_filename = resolve_value_mapping_file(system, program)
-    filename = custom_filename or default_filename
-    storage_dir = get_mappings_storage_dir()
-    backups_dir = get_mappings_backups_dir()
+    filename = _sanitize_mapping_filename(custom_filename) if custom_filename else default_filename
+    storage_dir = get_mappings_storage_dir().resolve()
+    backups_dir = get_mappings_backups_dir().resolve()
 
-    dest_path = storage_dir / filename
+    dest_path = (storage_dir / filename).resolve()
+    if dest_path.parent != storage_dir:
+        raise ValueError("Mapping destination escapes allowed mappings storage directory.")
 
-    # Copy current active file to backups before saving
-    backup_source = dest_path if dest_path.is_file() else (bundled_path if bundled_path.is_file() else None)
-    backup_path = None
-    if backup_source and backup_source.is_file():
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        stem = Path(filename).stem
-        backup_path = backups_dir / f"{stem}.{timestamp}.csv"
-        shutil.copy2(backup_source, backup_path)
+    with _VALUE_MAPPING_LOCK:
+        # Copy current active file to backups before saving
+        backup_source = dest_path if dest_path.is_file() else (bundled_path if bundled_path.is_file() else None)
+        backup_path = None
+        if backup_source and backup_source.is_file():
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+            stem = Path(filename).stem
+            backup_path = backups_dir / f"{stem}.{timestamp}.csv"
+            shutil.copyfile(backup_source, backup_path)
 
-    # Determine fieldnames
-    fieldnames = []
-    if rows:
-        fieldnames = list(rows[0].keys())
-    elif dest_path.is_file():
-        with dest_path.open("r", encoding="utf-8-sig") as f:
-            reader = csv.reader(f)
-            fieldnames = next(reader, [])
-    elif bundled_path.is_file():
-        with bundled_path.open("r", encoding="utf-8-sig") as f:
-            reader = csv.reader(f)
-            fieldnames = next(reader, [])
+        # Compute union of fieldnames across ALL rows so extra keys are never dropped or crash DictWriter
+        fieldnames: List[str] = []
+        seen_f: set = set()
+        for r in rows:
+            if isinstance(r, dict):
+                for k in r.keys():
+                    if k is not None and k not in seen_f:
+                        seen_f.add(k)
+                        fieldnames.append(str(k))
+        if not fieldnames and dest_path.is_file():
+            fieldnames, _ = _read_csv_with_fallback(dest_path)
+        elif not fieldnames and bundled_path.is_file():
+            fieldnames, _ = _read_csv_with_fallback(bundled_path)
+        if not fieldnames:
+            fieldnames = ["program", "target_header", "source_value", "dhis2_value", "transform"]
 
-    if not fieldnames:
-        fieldnames = ["program", "target_header", "source_value", "dhis2_value", "transform"]
-
-    with dest_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, quoting=csv.QUOTE_ALL)
-        writer.writeheader()
-        writer.writerows(rows)
+        fd, tmp_name = tempfile.mkstemp(prefix=".valmap_", suffix=".tmp", dir=str(storage_dir))
+        try:
+            with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore", quoting=csv.QUOTE_ALL)
+                writer.writeheader()
+                writer.writerows(rows)
+            os.replace(tmp_name, dest_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     return {
         "status": "success",
@@ -2024,10 +2314,11 @@ def list_value_mapping_backups(system: str, program: str) -> List[Dict[str, Any]
     backups_dir = get_mappings_backups_dir()
     backups = []
     if backups_dir.exists():
+        _raise_csv_field_limit()
         for p in sorted(backups_dir.glob(f"{stem}.*.csv"), reverse=True):
             count = 0
             try:
-                with p.open("r", encoding="utf-8-sig") as f:
+                with p.open("r", encoding="utf-8-sig", newline="") as f:
                     reader = csv.reader(f)
                     next(reader, None)
                     count = sum(1 for _ in reader)
@@ -2045,20 +2336,38 @@ def list_value_mapping_backups(system: str, program: str) -> List[Dict[str, Any]
 
 def restore_value_mapping_backup(system: str, program: str, backup_filename: str) -> Dict[str, Any]:
     _, _, filename = resolve_value_mapping_file(system, program)
-    backups_dir = get_mappings_backups_dir()
-    storage_dir = get_mappings_storage_dir()
+    stem = Path(filename).stem
+    backups_dir = get_mappings_backups_dir().resolve()
+    storage_dir = get_mappings_storage_dir().resolve()
 
-    backup_path = backups_dir / os.path.basename(backup_filename)
-    if not backup_path.is_file():
+    safe_backup_name = Path(str(backup_filename or "").strip()).name
+    if not safe_backup_name or not safe_backup_name.startswith(f"{stem}."):
+        raise ValueError(f"Backup '{safe_backup_name}' does not match target mapping '{filename}'.")
+
+    backup_path = (backups_dir / safe_backup_name).resolve()
+    if backup_path.parent != backups_dir or not backup_path.is_file():
         raise FileNotFoundError(f"Backup file not found: {backup_filename}")
 
-    dest_path = storage_dir / filename
-    if dest_path.is_file():
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        pre_restore_backup = backups_dir / f"{dest_path.stem}.pre_restore_{timestamp}.csv"
-        shutil.copy2(dest_path, pre_restore_backup)
+    dest_path = (storage_dir / filename).resolve()
+    with _VALUE_MAPPING_LOCK:
+        if dest_path.is_file():
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+            pre_restore_backup = backups_dir / f"{dest_path.stem}.pre_restore_{timestamp}.csv"
+            shutil.copyfile(dest_path, pre_restore_backup)
 
-    shutil.copy2(backup_path, dest_path)
+        # Atomic copyfile via temp+replace so st_mtime refreshes cleanly (triggers mapping cache invalidation)
+        fd, tmp_name = tempfile.mkstemp(prefix=".valmap_restore_", suffix=".tmp", dir=str(storage_dir))
+        os.close(fd)
+        try:
+            shutil.copyfile(backup_path, tmp_name)
+            os.replace(tmp_name, dest_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
     return {
         "status": "success",
         "restored_from": backup_path.name,
@@ -2074,9 +2383,10 @@ def get_available_mapping_files() -> List[Dict[str, Any]]:
     if storage_dir.exists():
         candidates.extend(list(storage_dir.glob("*.csv")))
 
+    _raise_csv_field_limit()
     seen_paths = set()
     for c in candidates:
-        if "backups" in c.parts or "data" in c.parts:
+        if "backups" in c.parts:
             continue
         canon = str(c.resolve())
         if canon in seen_paths:
@@ -2084,7 +2394,7 @@ def get_available_mapping_files() -> List[Dict[str, Any]]:
         seen_paths.add(canon)
         count = 0
         try:
-            with c.open("r", encoding="utf-8-sig") as f:
+            with c.open("r", encoding="utf-8-sig", newline="") as f:
                 reader = csv.reader(f)
                 next(reader, None)
                 count = sum(1 for _ in reader)
@@ -2092,7 +2402,9 @@ def get_available_mapping_files() -> List[Dict[str, Any]]:
             pass
 
         display_name = c.name
-        if c.parent != res_dir and c.parent != storage_dir:
+        if c.parent.resolve() == storage_dir.resolve():
+            display_name = f"Saved / {c.name}"
+        elif c.parent != res_dir:
             display_name = f"{c.parent.name} / {c.name}"
 
         files.append({

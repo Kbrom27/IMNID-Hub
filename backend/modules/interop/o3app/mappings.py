@@ -12,7 +12,9 @@ try:
         HEADER_SEPARATOR,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        O3_METADATA_PATH,
         RESOURCES_DIR,
+        WORKSPACE_METADATA_PATH,
         normalize_stage_name,
     )
     from o3app.schemas import Form, FormRegistry, load_forms_from_directories
@@ -28,7 +30,9 @@ except ImportError:
         HEADER_SEPARATOR,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        O3_METADATA_PATH,
         RESOURCES_DIR,
+        WORKSPACE_METADATA_PATH,
         normalize_stage_name,
     )
     from backend.modules.interop.o3app.schemas import Form, FormRegistry, load_forms_from_directories
@@ -45,7 +49,7 @@ DEFAULT_O3_OUTPUT_DIR = RESOURCES_DIR / "O3"
 MATERNAL_SCHEMA_DIR = "Maternal Inpatient Data"
 NEONATAL_SCHEMA_DIR = "Neonatal Care Form"
 
-DEFAULT_DICTIONARY_JSON = Path("Metadata/metadata.json")
+DEFAULT_DICTIONARY_JSON = O3_METADATA_PATH if O3_METADATA_PATH.is_file() else WORKSPACE_METADATA_PATH
 DEFAULT_MATERNAL_DICTIONARY = DEFAULT_DICTIONARY_JSON if DEFAULT_DICTIONARY_JSON.is_file() else RESOURCES_DIR / "MID data disctionary.xlsx"
 DEFAULT_NEONATAL_DICTIONARY = DEFAULT_DICTIONARY_JSON if DEFAULT_DICTIONARY_JSON.is_file() else RESOURCES_DIR / "NCF data disctionary.xlsx"
 
@@ -757,7 +761,7 @@ def generate_o3_mappings(
 ) -> Dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    metadata_json_candidate = Path("Metadata/metadata.json")
+    metadata_json_candidate = O3_METADATA_PATH if O3_METADATA_PATH.is_file() else WORKSPACE_METADATA_PATH
     if metadata_json_candidate.exists():
         if maternal_dictionary == DEFAULT_MATERNAL_DICTIONARY or not maternal_dictionary.exists():
             maternal_dictionary = metadata_json_candidate

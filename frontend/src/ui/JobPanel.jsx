@@ -17,6 +17,7 @@ import ProgressBar from './ProgressBar';
 import Button from './Button';
 import LogViewer from './LogViewer';
 import { getAuthToken } from '../hooks/useAuthFetch';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from './ToastProvider';
 import {
   getStoredDirectoryHandle,
@@ -72,6 +73,8 @@ const JobPanel = ({
   const [fetchedLogs, setFetchedLogs] = useState([]);
 
   const { showToast } = useToast();
+  const auth = useAuth();
+  const isViewer = Boolean(auth?.isViewer);
   const [downloading, setDownloading] = useState(false);
   const [resuming, setResuming] = useState(false);
   const autoSavedJobsRef = useRef(new Set());
@@ -84,7 +87,7 @@ const JobPanel = ({
   const token = getAuthToken();
   const handleReset = onReset || onDismiss;
   const isResumableStatus = status === 'failed' || status === 'canceled' || status === 'cancelled';
-  const canResume = Boolean(jobId && !isStreaming && isResumableStatus && safeJobState.can_resume !== false);
+  const canResume = Boolean(!isViewer && jobId && !isStreaming && isResumableStatus && safeJobState.can_resume !== false);
   const checkpointItemsDone = Number(safeJobState.checkpoint_summary?.items_done || 0);
 
   const handleResumeJob = async () => {

@@ -38,10 +38,14 @@ def normalize_date(raw_value: str) -> str:
         return ""
     match = re.search(r"(\d{4}-\d{2}-\d{2})", value)
     if match:
-        return match.group(1)
+        candidate = match.group(1)
+        try:
+            return datetime.strptime(candidate, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            pass
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
         try:
-            return datetime.strptime(value, fmt).strftime("%Y-%m-%d")
+            return datetime.strptime(value[:10], fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
     month_match = re.search(
@@ -52,7 +56,8 @@ def normalize_date(raw_value: str) -> str:
     )
     if month_match:
         try:
-            return datetime.strptime(month_match.group(0).replace(";", " "), "%B %d %Y").strftime("%Y-%m-%d")
+            cleaned_m = re.sub(r"\s+", " ", month_match.group(0).replace(";", " ").replace(",", " ")).strip()
+            return datetime.strptime(cleaned_m, "%B %d %Y").strftime("%Y-%m-%d")
         except ValueError:
             pass
     return value
@@ -62,10 +67,18 @@ def normalize_time(raw_value: str) -> str:
     value = str(raw_value or "").strip()
     if not value:
         return ""
-    match = re.search(r"(?:T|\b)(\d{1,2}:\d{2})(?::\d{2})?", value)
+    match = re.search(r"(?:T|\b)(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?", value, flags=re.IGNORECASE)
     if match:
-        hour, minute = match.group(1).split(":")
-        return f"{int(hour):02d}:{minute}"
+        hour = int(match.group(1))
+        minute = int(match.group(2))
+        ampm = (match.group(3) or "").upper()
+        if ampm == "PM" and 1 <= hour <= 11:
+            hour += 12
+        elif ampm == "AM" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return f"{hour:02d}:{minute:02d}"
+        return ""
     return value
 
 
@@ -288,7 +301,10 @@ def find_mapping_header(headers: Sequence[str], candidates: Sequence[str]) -> st
 
 
 def build_header_info(headers: Sequence[str]) -> List[HeaderInfo]:
-    from models import HeaderInfo
+    try:
+        from models import HeaderInfo
+    except ImportError:
+        from backend.modules.interop.models import HeaderInfo
 
     info: List[HeaderInfo] = []
     for header in headers:

@@ -74,16 +74,28 @@ def decrypt_file_to_temp(path: Path) -> Path:
     return Path(tmp_name)
 
 
+PHI_ARTIFACT_EXTENSIONS = (".csv", ".json", ".xlsx", ".zip", ".ndjson", ".jsonl")
+
+
 def secure_delete_file(path: Path) -> int:
-    """Overwrite small PHI staging files before unlinking, returning freed bytes."""
+    """Stream-overwrite PHI staging files with zeros in 64 KB chunks before unlinking, returning freed bytes."""
     if not path.is_file():
         return 0
     try:
         size = path.stat().st_size
-        if 0 < size <= 20 * 1024 * 1024:
+        if size > 0:
+            chunk = b"\x00" * 65536
+            remaining = size
             with open(path, "r+b") as f:
-                f.write(b"\x00" * size)
+                while remaining > 0:
+                    to_write = min(remaining, len(chunk))
+                    f.write(chunk if to_write == len(chunk) else chunk[:to_write])
+                    remaining -= to_write
                 f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
         path.unlink(missing_ok=True)
         return size
     except Exception:
@@ -97,19 +109,70 @@ def secure_delete_file(path: Path) -> int:
 
 def _protected_checkpoint_paths() -> Set[Path]:
     protected: Set[Path] = set()
+    import json
+
+    def _add_artifacts(data: Any) -> None:
+        if not isinstance(data, dict) or not data.get("can_resume"):
+            return
+        arts = data.get("artifacts") or {}
+        for k in ("export_csv", "transformed_csv", "import_log_csv", "fhir_bundle"):
+            p = arts.get(k)
+            if p:
+                try:
+                    protected.add(Path(p).resolve())
+                except Exception:
+                    pass
+
+    # 1. Legacy file-based sync checkpoint
     chk_file = settings.checkpoints_dir / "sync_checkpoint.json"
     if chk_file.is_file():
         try:
-            import json
-            data = json.loads(chk_file.read_text(encoding="utf-8"))
-            if data.get("can_resume"):
-                arts = data.get("artifacts") or {}
-                for k in ("transformed_csv", "import_log_csv"):
-                    p = arts.get(k)
-                    if p:
-                        protected.add(Path(p).resolve())
+            _add_artifacts(json.loads(chk_file.read_text(encoding="utf-8")))
         except Exception:
             pass
+
+    # 2. All resumable DB checkpoints across facilities/pipelines
+    try:
+        from backend.core.database import get_db_connection
+        conn = get_db_connection()
+        rows = conn.execute(
+            "SELECT data_json FROM checkpoints WHERE module LIKE 'interop%'"
+        ).fetchall()
+        conn.close()
+        for r in rows:
+            try:
+                _add_artifacts(json.loads(r["data_json"]))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    # 3. Any files/directories currently belonging to running or pending jobs
+    try:
+        from backend.core.jobs.engine import job_engine
+        with job_engine._lock:
+            active_jobs = [
+                ctx for ctx in job_engine.jobs.values()
+                if ctx.status in ("running", "pending")
+            ]
+        for ctx in active_jobs:
+            for art_val in (getattr(ctx, "artifacts", None) or {}).values():
+                if art_val:
+                    try:
+                        protected.add(Path(str(art_val)).resolve())
+                    except Exception:
+                        pass
+            if getattr(ctx, "job_id", None):
+                for p in settings.exports_dir.glob(f"*{ctx.job_id}*"):
+                    if p.is_dir():
+                        for child in p.rglob("*"):
+                            if child.is_file():
+                                protected.add(child.resolve())
+                    elif p.is_file():
+                        protected.add(p.resolve())
+    except Exception:
+        pass
+
     return protected
 
 
@@ -124,7 +187,7 @@ def get_phi_staging_status(exports_dir: Optional[Path] = None) -> Dict[str, Any]
     if root.is_dir():
         for dirpath, _dirnames, filenames in os.walk(root):
             for fname in filenames:
-                if not fname.lower().endswith((".csv", ".json", ".xlsx")):
+                if not fname.lower().endswith(PHI_ARTIFACT_EXTENSIONS):
                     continue
                 p = Path(dirpath) / fname
                 try:
@@ -179,7 +242,7 @@ def purge_expired_phi_artifacts(
         for dirpath, _dirnames, filenames in os.walk(root, topdown=False):
             dpath = Path(dirpath)
             for fname in filenames:
-                if not fname.lower().endswith((".csv", ".json", ".xlsx")):
+                if not fname.lower().endswith(PHI_ARTIFACT_EXTENSIONS):
                     continue
                 p = dpath / fname
                 try:

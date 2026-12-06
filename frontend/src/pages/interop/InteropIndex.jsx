@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeftRight, Database, Activity, ArrowRight } from 'lucide-react';
+import { ArrowLeftRight, Database, Activity, ArrowRight, FileSpreadsheet } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
 import { useI18n } from '../../context/I18nContext';
+import { useAuth } from '../../context/AuthContext';
 
 const INTEROP_MODULES = [
   {
@@ -23,15 +24,22 @@ const INTEROP_MODULES = [
     icon: Activity,
     path: '/interop/mediator',
   },
+  {
+    id: 'mappings',
+    title: 'Value Mappings Editor',
+    icon: FileSpreadsheet,
+    path: '/interop/mappings',
+  },
 ];
 
 const InteropIndex = () => {
   const { t } = useI18n();
+  const { authHeader } = useAuth();
   const [recentJobs, setRecentJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
 
   useEffect(() => {
-    fetch('/api/jobs')
+    fetch('/api/jobs?limit=50', { headers: authHeader() })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         const list = Array.isArray(data) ? data : data?.jobs || [];
@@ -40,7 +48,7 @@ const InteropIndex = () => {
       })
       .catch((e) => console.error(e))
       .finally(() => setLoadingJobs(false));
-  }, []);
+  }, [authHeader]);
 
   return (
     <div className="space-y-6 w-full">
@@ -52,8 +60,8 @@ const InteropIndex = () => {
         ]}
       />
 
-      {/* Hub Cards Grid - Balanced 3-Column Standard Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+      {/* Hub Cards Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
         {INTEROP_MODULES.map((item) => {
           const Icon = item.icon;
           return (

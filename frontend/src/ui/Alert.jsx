@@ -14,6 +14,7 @@ import { Info, CheckCircle2, AlertTriangle, AlertCircle, X } from 'lucide-react'
 const Alert = ({
   variant = 'info',
   title,
+  description,
   children,
   onClose,
   className = '',
@@ -47,7 +48,7 @@ const Alert = ({
       {current.icon}
       <div className="flex-1 min-w-0">
         {title && <h4 className="font-semibold text-xs mb-0.5">{title}</h4>}
-        <div className="leading-relaxed break-words">{children}</div>
+        <div className="leading-relaxed break-words">{children || description}</div>
       </div>
       {onClose && (
         <button

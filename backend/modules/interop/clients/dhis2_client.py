@@ -46,7 +46,8 @@ def _install_connection_retries(session: requests.Session) -> None:
         connect=5,
         read=5,
         backoff_factor=1.0,
-        status_forcelist=(500, 502, 503, 504),
+        status_forcelist=(429, 500, 502, 503, 504),
+        respect_retry_after_header=True,
         allowed_methods=frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"}),
     )
     adapter = HTTPAdapter(max_retries=retry)
@@ -92,16 +93,28 @@ def normalize_dhis2_base_url(raw: str) -> str:
 
 
 def today_date() -> str:
-    from datetime import datetime
-    return datetime.now().strftime("%Y-%m-%d")
+    import os
+    from datetime import datetime, timezone
+    tz_name = os.environ.get("APP_TIMEZONE") or os.environ.get("TZ") or "Africa/Addis_Ababa"
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def normalize_time_value(value: str) -> str:
-    match = re.search(r"(?:\b|T|\s)(\d{1,2}):(\d{2})(?::\d{2})?", str(value or ""))
+    raw = str(value or "").strip()
+    match = re.search(r"(?:\b|T|\s)(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?", raw, flags=re.IGNORECASE)
     if not match:
         return ""
     hour = int(match.group(1))
     minute = match.group(2)
+    ampm = (match.group(3) or "").upper()
+    if ampm == "PM" and 1 <= hour <= 11:
+        hour += 12
+    elif ampm == "AM" and hour == 12:
+        hour = 0
     if hour > 23 or int(minute) > 59:
         return ""
     return f"{hour:02d}:{minute}"
@@ -121,21 +134,19 @@ def normalize_numeric_value(value: str, integer_only: bool) -> str:
     cleaned = str(value or "").strip().replace(",", "")
     if not cleaned:
         return ""
-    if integer_only:
-        try:
-            return str(int(Decimal(cleaned)))
-        except (InvalidOperation, ValueError, TypeError):
-            fallback = re.sub(r"[^0-9+-]", "", cleaned)
-            if not fallback or fallback in {"+", "-"}:
-                return ""
-            try:
-                return str(int(fallback))
-            except ValueError:
-                return fallback
-    fallback = re.sub(r"[^0-9+-.]", "", cleaned)
-    if not fallback or fallback in {"+", "-", ".", "+.", "-."}:
+    # Extract the first signed decimal/integer token so "3.5 kg" -> 3.5 (not 35!) and "120/80" -> 120
+    token_match = re.search(r"[-+]?\d+(?:\.\d+)?", cleaned)
+    if not token_match:
         return ""
-    return fallback
+    token = token_match.group(0)
+    try:
+        dec = Decimal(token)
+    except (InvalidOperation, ValueError, TypeError):
+        return ""
+    if integer_only:
+        return str(int(dec))
+    # Preserve clean normalized decimal string without scientific notation
+    return format(dec.normalize(), "f") if "." in token else str(int(dec))
 
 
 def normalize_label(value: str) -> str:
@@ -319,9 +330,17 @@ def add_import_value_issue(
     field_id: str,
     value: str,
     reason: str,
+    *,
+    allow_blank_value: bool = False,
 ) -> None:
-    if issues is None or not blank_to_empty(value):
+    cleaned_val = blank_to_empty(value)
+    if issues is None:
         return
+    if not cleaned_val and not allow_blank_value:
+        # Still record blank values when DHIS2 specifically rejected a missing mandatory/required field
+        low_reason = str(reason or "").lower()
+        if not any(tok in low_reason for tok in ("mandatory", "required", "missing", "compulsory", "error")):
+            return
     issues.append(
         ImportValueIssue(
             record_id=blank_to_empty(row.get("Record ID", "")),
@@ -331,7 +350,7 @@ def add_import_value_issue(
             column=column,
             field_name=field_name,
             field_id=field_id,
-            value=blank_to_empty(value),
+            value=cleaned_val,
             reason=reason,
         )
     )
@@ -367,14 +386,15 @@ class Dhis2Client:
 
     def _request(self, method: str, path: str, **kwargs) -> Dict:
         url = f"{self.base_url}/{path.lstrip('/')}"
+        kwargs.setdefault("timeout", (15, 120))
         try:
-            response = self.session.request(method, url, timeout=120, **kwargs)
+            response = self.session.request(method, url, **kwargs)
         except requests.exceptions.SSLError:
             if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
                 import urllib3
                 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
                 self.session.verify = False
-                response = self.session.request(method, url, timeout=120, **kwargs)
+                response = self.session.request(method, url, **kwargs)
             else:
                 raise
         if response.status_code >= 400:
@@ -388,7 +408,13 @@ class Dhis2Client:
         try:
             return response.json()
         except ValueError:
-            return {}
+            snippet = response.text.strip()[:300]
+            raise Dhis2RequestError(
+                method,
+                url,
+                response.status_code,
+                f"Expected JSON from DHIS2 but received non-JSON response (possible login redirect/proxy error): {snippet}",
+            )
 
     def validate_credentials(self) -> None:
         self._request("GET", "me.json", params={"fields": "id,displayName,username"})
@@ -403,18 +429,20 @@ class Dhis2Client:
         backoff: float = 1.5,
         **kwargs,
     ) -> object:
-        last_error: Optional[requests.ConnectionError] = None
+        last_error: Optional[Exception] = None
         for attempt in range(attempts):
             try:
                 return self._request(method, path, **kwargs)
-            except requests.ConnectionError as exc:
+            except (requests.ConnectionError, requests.Timeout, Dhis2RequestError) as exc:
+                if isinstance(exc, Dhis2RequestError) and exc.status_code not in (429, 502, 503, 504):
+                    raise
                 last_error = exc
                 if attempt == attempts - 1:
                     break
                 applied = None
                 try:
                     applied = verify()
-                except requests.ConnectionError:
+                except Exception:
                     applied = None
                 if applied:
                     return applied
@@ -612,7 +640,6 @@ class Dhis2Client:
         org_unit_id: str = "",
     ) -> Optional[Dict]:
         params = {
-            "ouMode": "ACCESSIBLE",
             "filter": f"{record_attribute_id}:EQ:{record_id}",
             "fields": (
                 "trackedEntityInstance,orgUnit,attributes[attribute,value],"
@@ -626,6 +653,8 @@ class Dhis2Client:
             params["program"] = program_uid
         if org_unit_id:
             params["ou"] = org_unit_id
+        else:
+            params["ouMode"] = "ACCESSIBLE"
 
         payload = self._request(
             "GET",
@@ -697,9 +726,12 @@ class Dhis2Client:
     ) -> str:
         submitted_attributes = list(attributes)
         record_id = next(
-            value["value"]
-            for value in attributes
-            if value["attribute"] == config.record_id_attribute_id
+            (
+                value["value"]
+                for value in attributes
+                if value["attribute"] == config.record_id_attribute_id
+            ),
+            "",
         )
 
         def _already_created() -> str:
@@ -744,9 +776,12 @@ class Dhis2Client:
             return created_id
 
         record_id = next(
-            value["value"]
-            for value in attributes
-            if value["attribute"] == config.record_id_attribute_id
+            (
+                value["value"]
+                for value in attributes
+                if value["attribute"] == config.record_id_attribute_id
+            ),
+            "",
         )
         created = self.search_tracked_entity(
             record_attribute_id=config.record_id_attribute_id,
@@ -874,42 +909,64 @@ class Dhis2Client:
             return {}
 
         found: Dict[str, Dict] = {}
-        # Try DHIS2 2.41 /api/tracker/trackedEntities batch IN filter first
+        # Try DHIS2 2.41 /api/tracker/trackedEntities batch IN filter in <=40-ID chunks with explicit pagination
+        # (DHIS2 2.41 ignores paging=false and defaults to pageSize=50; chunking also avoids HTTP 414 URI limits).
         try:
-            params: Dict[str, str] = {
-                "ouMode": "ACCESSIBLE",
-                "filter": f"{record_attribute_id}:IN:{';'.join(unique_ids)}",
-                "fields": (
-                    "trackedEntity,orgUnit,trackedEntityType,attributes[attribute,value],"
-                    "enrollments[enrollment,program,status,enrolledAt,events[event,programStage,occurredAt,status,dataValues[dataElement,value]]]"
-                ),
-                "paging": "false",
-            }
-            if program_uid:
-                params["program"] = program_uid
-            elif tracked_entity_type:
-                params["trackedEntityType"] = tracked_entity_type
-            if org_unit_id:
-                params["orgUnit"] = org_unit_id
+            chunk_size = 40
+            page_size = 50
+            for start in range(0, len(unique_ids), chunk_size):
+                id_chunk = unique_ids[start : start + chunk_size]
+                page = 1
+                while True:
+                    params: Dict[str, str] = {
+                        "filter": f"{record_attribute_id}:IN:{';'.join(id_chunk)}",
+                        "fields": (
+                            "trackedEntity,orgUnit,trackedEntityType,attributes[attribute,value],"
+                            "enrollments[enrollment,program,status,enrolledAt,events[event,programStage,occurredAt,status,dataValues[dataElement,value]]]"
+                        ),
+                        "page": str(page),
+                        "pageSize": str(page_size),
+                    }
+                    if program_uid:
+                        params["program"] = program_uid
+                    elif tracked_entity_type:
+                        params["trackedEntityType"] = tracked_entity_type
+                    if org_unit_id:
+                        params["orgUnit"] = org_unit_id
+                        params["orgUnitMode"] = "SELECTED"
+                    else:
+                        params["orgUnitMode"] = "ACCESSIBLE"
 
-            payload = self._request("GET", "tracker/trackedEntities", params=params)
-            instances = payload.get("trackedEntities") or payload.get("instances") or []
-            for inst in instances:
-                tei_uid = str(inst.get("trackedEntity") or inst.get("trackedEntityInstance") or "").strip()
-                if not tei_uid:
-                    continue
-                normalized = dict(inst)
-                normalized.setdefault("trackedEntity", tei_uid)
-                normalized.setdefault("trackedEntityInstance", tei_uid)
-                for attr in inst.get("attributes") or []:
-                    if str(attr.get("attribute") or "") == record_attribute_id:
-                        rid = str(attr.get("value") or "").strip()
-                        if rid:
-                            found[rid] = normalized
+                    payload = self._request("GET", "tracker/trackedEntities", params=params)
+                    instances = payload.get("trackedEntities") or payload.get("instances") or []
+                    for inst in instances:
+                        tei_uid = str(inst.get("trackedEntity") or inst.get("trackedEntityInstance") or "").strip()
+                        if not tei_uid:
+                            continue
+                        normalized = dict(inst)
+                        normalized.setdefault("trackedEntity", tei_uid)
+                        normalized.setdefault("trackedEntityInstance", tei_uid)
+                        for attr in inst.get("attributes") or []:
+                            if str(attr.get("attribute") or "") == record_attribute_id:
+                                rid = str(attr.get("value") or "").strip()
+                                if rid:
+                                    found[rid] = normalized
+                                    break
+                    next_page = payload.get("nextPage")
+                    pager = payload.get("pager") if isinstance(payload.get("pager"), dict) else {}
+                    try:
+                        page_count = int(payload.get("pageCount") or pager.get("pageCount") or 0)
+                    except (TypeError, ValueError):
+                        page_count = 0
+                    if next_page or (page_count > page) or (len(instances) >= page_size):
+                        page += 1
+                        if page > 20:
                             break
+                    else:
+                        break
             return found
         except Dhis2RequestError as exc:
-            if exc.status_code not in (400, 404, 405, 409):
+            if exc.status_code not in (400, 404, 405, 409, 414):
                 raise
         except Exception:
             pass
@@ -1181,12 +1238,17 @@ class Dhis2Client:
             ]
         }
         try:
-            self._request(
+            resp = self._request(
                 "POST",
                 "tracker",
                 params={"async": "false", "importStrategy": "CREATE_AND_UPDATE"},
                 json=payload,
             )
+            if isinstance(resp, dict):
+                status_val = str(resp.get("status") or "").upper()
+                val_errors = ((resp.get("validationReport") or {}).get("errorReports")) or []
+                if status_val == "ERROR" or val_errors:
+                    return "failed"
             return "created"
         except Exception:
             return "failed"

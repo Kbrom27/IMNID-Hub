@@ -3,14 +3,15 @@ import platform
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, UploadFile, File, Form
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from backend.core.config import settings
 from backend.core.database import (
     delete_watermark,
+    get_checkpoint,
     get_database_backend_info,
     list_checkpoints,
     list_openhim_audit_logs,
@@ -35,6 +36,7 @@ from backend.modules.interop.facility_registry import (
 from backend.modules.interop.fhir_bundle import (
     audit_logs_to_fhir_bundle,
     build_capability_statement,
+    chunk_fhir_transaction_bundle,
     latest_fhir_bundle_pointer,
     validate_fhir_r4_bundle,
     write_fhir_ndjson_zip,
@@ -53,7 +55,9 @@ from backend.modules.interop.openhim import (
     send_openhim_heartbeat,
 )
 from backend.modules.interop.phi_protection import (
+    decrypt_file_bytes,
     get_phi_staging_status,
+    is_encrypted_artifact,
     purge_expired_phi_artifacts,
 )
 from backend.modules.interop.terminology import (
@@ -73,6 +77,7 @@ from backend.modules.interop.scheduler import (
     update_schedule,
 )
 from backend.modules.interop.service import (
+    _infer_dhis2_target,
     get_dhis2_credentials,
     get_emr_credentials,
     get_fhir_shr_credentials,
@@ -83,6 +88,8 @@ from backend.modules.interop.service import (
     restore_value_mapping_backup,
     get_available_mapping_files,
     get_visit_types,
+    get_visit_types_with_meta,
+    load_sync_checkpoint,
     run_bahmni_export_worker,
     run_bahmni_transform_worker,
     run_bahmni_import_worker,
@@ -144,8 +151,8 @@ class ImportRequest(BaseModel):
     input_csv: Optional[str] = None
     dry_run: bool = False
     use_tracker_api: bool = True
-    batch_size: int = 50
-    atomic_mode: str = "OBJECT"
+    batch_size: int = Field(default=50, ge=1, le=200)
+    atomic_mode: Literal["OBJECT", "ALL"] = "OBJECT"
     incremental: bool = False
     emit_fhir_bundle: bool = False
 
@@ -174,8 +181,8 @@ class SyncPipelineRequest(BaseModel):
     mapping_mode: Optional[str] = "upload"  # "system" or "upload"
     extraction_mode: str = "auto"  # "auto", "fhir", or "rest" (O3)
     use_tracker_api: bool = True
-    batch_size: int = 50
-    atomic_mode: str = "OBJECT"
+    batch_size: int = Field(default=50, ge=1, le=200)
+    atomic_mode: Literal["OBJECT", "ALL"] = "OBJECT"
     incremental: bool = False
     emit_fhir_bundle: bool = False
     push_fhir_shr: bool = False
@@ -188,7 +195,7 @@ class ResumeRequest(BaseModel):
     dhis2_password: Optional[str] = None
     checkpoint_key: Optional[str] = None
     use_tracker_api: bool = True
-    batch_size: int = 50
+    batch_size: int = Field(default=50, ge=1, le=200)
 
 
 class ScheduleCreateRequest(BaseModel):
@@ -200,12 +207,13 @@ class ScheduleCreateRequest(BaseModel):
     visit_type_name: str
     dhis2_target: str = "online"
     cron_expr: str = "0 2 * * *"
-    lookback_days: int = 1
+    lookback_days: int = Field(default=1, ge=0, le=365)
     mapping_mode: str = "upload"
     dry_run: bool = False
     use_tracker_api: bool = True
     incremental: bool = False
     emit_fhir_bundle: bool = False
+    push_fhir_shr: bool = False
     enabled: bool = True
 
 
@@ -218,13 +226,21 @@ class ScheduleUpdateRequest(BaseModel):
     visit_type_name: Optional[str] = None
     dhis2_target: Optional[str] = None
     cron_expr: Optional[str] = None
-    lookback_days: Optional[int] = None
+    lookback_days: Optional[int] = Field(default=None, ge=0, le=365)
     mapping_mode: Optional[str] = None
     dry_run: Optional[bool] = None
     use_tracker_api: Optional[bool] = None
     incremental: Optional[bool] = None
     emit_fhir_bundle: Optional[bool] = None
+    push_fhir_shr: Optional[bool] = None
     enabled: Optional[bool] = None
+
+
+class VisitTypesRequest(BaseModel):
+    system: str = "bahmni"
+    url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
 
 
 class OpenHIMRegisterRequest(BaseModel):
@@ -248,6 +264,7 @@ class FacilityDhis2SyncRequest(BaseModel):
     dhis2_target: str = "dhis2_online"
     level: Optional[int] = None
     name_filter: Optional[str] = None
+    leaf_only: bool = False
 
 
 class FacilityMfrSyncRequest(BaseModel):
@@ -363,6 +380,7 @@ def sync_facilities_dhis2(
             password=creds["password"],
             level=req.level,
             name_filter=req.name_filter,
+            leaf_only=req.leaf_only,
             tls_verify=creds.get("tls_verify"),
         )
     except Exception as exc:
@@ -391,10 +409,31 @@ def fetch_visit_types(
     current_user: Dict = Depends(get_current_user),
 ):
     try:
-        types = get_visit_types(system=system, url=url, username=username, password=password)
-        return {"status": "success", "visit_types": types}
+        types, source = get_visit_types_with_meta(system=system, url=url, username=username, password=password)
+        return {"status": "success", "source": source, "visit_types": types}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to load visit types: {str(e)}")
+
+
+@router.post("/visit-types")
+def fetch_visit_types_post(
+    req: VisitTypesRequest,
+    current_user: Dict = Depends(get_current_user),
+):
+    """POST variant so optional EMR override credentials are passed in request body rather than URL query params."""
+    try:
+        types, source = get_visit_types_with_meta(
+            system=req.system,
+            url=req.url,
+            username=req.username,
+            password=req.password,
+        )
+        return {"status": "success", "source": source, "visit_types": types}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to load visit types: {str(e)}")
+
+
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024  # 250 MB safety cap
 
 
 @router.post("/upload")
@@ -411,14 +450,26 @@ async def upload_interop_file(
     if dest_path.parent != upload_dir.resolve():
         raise HTTPException(status_code=400, detail="Upload destination escapes sandbox directory.")
 
-    with open(dest_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    written = 0
+    try:
+        with open(dest_path, "wb") as buffer:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Uploaded file exceeds 250 MB limit.")
+                buffer.write(chunk)
+    except HTTPException:
+        dest_path.unlink(missing_ok=True)
+        raise
 
     return {
         "status": "success",
         "filename": safe_name,
         "filepath": str(dest_path),
-        "size": dest_path.stat().st_size,
+        "size": written,
     }
 
 
@@ -729,13 +780,13 @@ def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(requi
         raise HTTPException(status_code=400, detail="Input transformed file path (.dhis2.json or .csv) is required.")
 
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
-    target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
+    target_key = _infer_dhis2_target(req.dhis2_url, explicit_target=target_val)
     dhis2_creds = get_dhis2_credentials(target_key)
     resolved_dhis2_url = req.dhis2_url or dhis2_creds["base_url"]
     resolved_dhis2_user = req.dhis2_username or dhis2_creds["username"]
     resolved_dhis2_pass = req.dhis2_password or dhis2_creds["password"]
 
-    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Import to DHIS2 ({'Offline' if target_val == 'offline' else 'Online'})"
+    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Import to DHIS2 ({'Offline' if target_key == 'dhis2_offline' else ('MOH' if target_key == 'dhis2_moh' else 'Online')})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_bahmni_import",
@@ -760,7 +811,7 @@ def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(requi
 @router.post("/sync/bahmni")
 def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(require_operator)):
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
-    target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
+    target_key = _infer_dhis2_target(req.dhis2_url, explicit_target=target_val)
     dhis2_creds = get_dhis2_credentials(target_key)
     emr_creds = get_emr_credentials("bahmni")
 
@@ -928,13 +979,13 @@ def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(require_o
         raise HTTPException(status_code=400, detail="Input transformed file path (.dhis2.json or .csv) is required.")
 
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
-    target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
+    target_key = _infer_dhis2_target(req.dhis2_url, explicit_target=target_val)
     dhis2_creds = get_dhis2_credentials(target_key)
     resolved_dhis2_url = req.dhis2_url or dhis2_creds["base_url"]
     resolved_dhis2_user = req.dhis2_username or dhis2_creds["username"]
     resolved_dhis2_pass = req.dhis2_password or dhis2_creds["password"]
 
-    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Import to DHIS2 ({'Offline' if target_val == 'offline' else 'Online'})"
+    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Import to DHIS2 ({'Offline' if target_key == 'dhis2_offline' else ('MOH' if target_key == 'dhis2_moh' else 'Online')})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_o3_import",
@@ -959,7 +1010,7 @@ def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(require_o
 @router.post("/sync/o3")
 def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(require_operator)):
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
-    target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
+    target_key = _infer_dhis2_target(req.dhis2_url, explicit_target=target_val)
     dhis2_creds = get_dhis2_credentials(target_key)
     emr_creds = get_emr_credentials("o3")
 
@@ -1000,6 +1051,9 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
             "output_dir": req.output_dir,
             "export_filename": req.export_filename,
             "transform_filename": req.transform_filename,
+            "mapping_path": req.mapping_path,
+            "dict_path": req.dict_path,
+            "value_mapping_path": req.value_mapping_path,
             "extraction_mode": req.extraction_mode,
             "use_tracker_api": req.use_tracker_api,
             "batch_size": req.batch_size,
@@ -1021,6 +1075,13 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
 # ==============================================================================
 @router.post("/sync/resume")
 def trigger_resume_sync(req: ResumeRequest, current_user: Dict = Depends(require_operator)):
+    chk = get_checkpoint("interop", req.checkpoint_key) if req.checkpoint_key else load_sync_checkpoint()
+    if isinstance(chk, dict) and (chk.get("facility_name") or chk.get("facility_code")):
+        assert_facility_access(
+            current_user,
+            facility_name=chk.get("facility_name"),
+            facility_code=chk.get("facility_code"),
+        )
     job_title = "Resume Interrupted Direct Sync"
     job_id = job_engine.submit_job(
         title=job_title,
@@ -1045,7 +1106,17 @@ def get_interop_checkpoints(
     limit: int = Query(default=25, ge=1, le=200),
     current_user: Dict = Depends(get_current_user),
 ):
-    return {"checkpoints": list_checkpoints("interop", limit=limit)}
+    rows = list_checkpoints("interop", limit=limit)
+    scoped = []
+    for item in rows:
+        data = item.get("data") if isinstance(item, dict) and isinstance(item.get("data"), dict) else item
+        fname = (data or {}).get("facility_name") if isinstance(data, dict) else None
+        fcode = (data or {}).get("facility_code") if isinstance(data, dict) else None
+        if not fname and not fcode:
+            scoped.append(item)
+        elif user_can_access_facility(current_user, facility_name=fname, facility_code=fcode):
+            scoped.append(item)
+    return {"checkpoints": scoped}
 
 
 @router.get("/schedules")
@@ -1081,6 +1152,7 @@ def create_interop_schedule(
             use_tracker_api=req.use_tracker_api,
             incremental=req.incremental,
             emit_fhir_bundle=req.emit_fhir_bundle,
+            push_fhir_shr=req.push_fhir_shr,
             enabled=req.enabled,
             created_by=current_user.get("username", "system"),
         )
@@ -1095,6 +1167,18 @@ def update_interop_schedule(
     req: ScheduleUpdateRequest,
     current_user: Dict = Depends(require_operator),
 ):
+    existing = get_schedule(schedule_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    assert_facility_access(
+        current_user,
+        facility_name=existing.get("facility_name"),
+        facility_code=existing.get("facility_code"),
+    )
+    if req.facility_name is not None or req.facility_code is not None:
+        new_fname = req.facility_name or existing.get("facility_name") or ""
+        new_fcode = req.facility_code or resolve_facility_code(new_fname)
+        assert_facility_access(current_user, facility_name=new_fname, facility_code=new_fcode)
     try:
         updated = update_schedule(schedule_id, req.model_dump(exclude_none=True))
     except ValueError as exc:
@@ -1109,6 +1193,14 @@ def delete_interop_schedule(
     schedule_id: str,
     current_user: Dict = Depends(require_operator),
 ):
+    existing = get_schedule(schedule_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    assert_facility_access(
+        current_user,
+        facility_name=existing.get("facility_name"),
+        facility_code=existing.get("facility_code"),
+    )
     if not delete_schedule(schedule_id):
         raise HTTPException(status_code=404, detail="Schedule not found.")
     return {"status": "deleted", "schedule_id": schedule_id}
@@ -1119,6 +1211,14 @@ def run_interop_schedule_now(
     schedule_id: str,
     current_user: Dict = Depends(require_operator),
 ):
+    existing = get_schedule(schedule_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    assert_facility_access(
+        current_user,
+        facility_name=existing.get("facility_name"),
+        facility_code=existing.get("facility_code"),
+    )
     try:
         res = trigger_schedule_now(schedule_id, triggered_by=current_user.get("username", "operator"))
         return {"status": "submitted", **res}
@@ -1187,6 +1287,14 @@ def reset_interop_watermark(
     watermark_key: str,
     current_user: Dict = Depends(require_operator),
 ):
+    target_wm = next((w for w in list_watermarks() if w.get("watermark_key") == watermark_key), None)
+    if not target_wm:
+        raise HTTPException(status_code=404, detail="Watermark not found.")
+    assert_facility_access(
+        current_user,
+        facility_name=target_wm.get("facility_name"),
+        facility_code=target_wm.get("facility_code"),
+    )
     if not delete_watermark(watermark_key):
         raise HTTPException(status_code=404, detail="Watermark not found.")
     return {"status": "deleted", "watermark_key": watermark_key}
@@ -1282,17 +1390,23 @@ def trigger_ocl_sync(
         raise HTTPException(status_code=502, detail=f"OCL terminology sync failed: {exc}")
 
 
-def _load_latest_fhir_bundle() -> tuple[Dict[str, Any], Path, Dict[str, Any]]:
+def _load_latest_fhir_bundle(current_user: Optional[Dict] = None) -> tuple[Dict[str, Any], Path, Dict[str, Any]]:
     import json as _json
 
     ptr = latest_fhir_bundle_pointer()
     if not ptr.is_file():
         raise HTTPException(status_code=404, detail="No canonical FHIR R4 Bundle has been emitted yet.")
     meta = _json.loads(ptr.read_text(encoding="utf-8"))
+    if current_user is not None and meta.get("facility_code"):
+        assert_facility_access(current_user, facility_code=meta.get("facility_code"))
     bpath = Path(meta.get("bundle_path", ""))
     if not bpath.is_file():
         raise HTTPException(status_code=404, detail="Latest FHIR R4 Bundle file is no longer on disk.")
-    bundle = _json.loads(bpath.read_text(encoding="utf-8"))
+    if is_encrypted_artifact(bpath):
+        raw_text = decrypt_file_bytes(bpath).decode("utf-8")
+    else:
+        raw_text = bpath.read_text(encoding="utf-8")
+    bundle = _json.loads(raw_text)
     return bundle, bpath, meta
 
 
@@ -1305,7 +1419,14 @@ def get_fhir_capability_statement(request: Request):
 
 @router.get("/fhir/bundle/latest")
 def download_latest_fhir_bundle(current_user: Dict = Depends(get_current_user)):
-    _bundle, bpath, _meta = _load_latest_fhir_bundle()
+    bundle, bpath, _meta = _load_latest_fhir_bundle(current_user=current_user)
+    if is_encrypted_artifact(bpath):
+        import json as _json
+        return Response(
+            content=_json.dumps(bundle, indent=2, ensure_ascii=False).encode("utf-8"),
+            media_type="application/fhir+json",
+            headers={"Content-Disposition": f'attachment; filename="{bpath.name}"'},
+        )
     return FileResponse(path=str(bpath), filename=bpath.name, media_type="application/fhir+json")
 
 
@@ -1318,6 +1439,8 @@ def get_latest_fhir_bundle_info(current_user: Dict = Depends(get_current_user)):
         return {"available": False}
     try:
         meta = _json.loads(ptr.read_text(encoding="utf-8"))
+        if meta.get("facility_code") and not user_can_access_facility(current_user, facility_code=meta.get("facility_code")):
+            return {"available": False}
         bpath = Path(meta.get("bundle_path", ""))
         return {
             "available": bpath.is_file(),
@@ -1330,7 +1453,7 @@ def get_latest_fhir_bundle_info(current_user: Dict = Depends(get_current_user)):
 
 @router.get("/fhir/bundle/latest/ndjson")
 def download_latest_fhir_ndjson(current_user: Dict = Depends(get_current_user)):
-    bundle, bpath, _meta = _load_latest_fhir_bundle()
+    bundle, bpath, _meta = _load_latest_fhir_bundle(current_user=current_user)
     zip_path = bpath.with_name(f"{bpath.stem}.ndjson.zip")
     write_fhir_ndjson_zip(bundle, zip_path)
     return FileResponse(path=str(zip_path), filename=zip_path.name, media_type="application/zip")
@@ -1351,13 +1474,15 @@ def validate_fhir_bundle_endpoint(
         bundle = payload["bundle"]
         source = "request_body"
     else:
-        bundle, bpath, _meta = _load_latest_fhir_bundle()
+        bundle, bpath, _meta = _load_latest_fhir_bundle(current_user=current_user)
         source = bpath.name
 
     result = validate_fhir_r4_bundle(bundle)
     response: Dict[str, Any] = {**result, "source": source}
 
     if remote:
+        if current_user.get("role") not in ("admin", "operator"):
+            raise HTTPException(status_code=403, detail="Operator or Admin role required for remote SHR $validate.")
         shr_creds = get_fhir_shr_credentials()
         if not shr_creds.get("base_url"):
             response["remote_validation"] = {
@@ -1404,7 +1529,7 @@ def push_fhir_bundle_to_shr(
         bundle = dict(opts["bundle"])
         source = "request_body"
     else:
-        bundle, bpath, _meta = _load_latest_fhir_bundle()
+        bundle, bpath, _meta = _load_latest_fhir_bundle(current_user=current_user)
         bundle = dict(bundle)
         source = bpath.name
 
@@ -1419,10 +1544,10 @@ def push_fhir_bundle_to_shr(
             rt = str(res.get("resourceType") or "")
             rid = str(res.get("id") or "")
             if rt and not new_e.get("request"):
-                req_obj: Dict[str, str] = {"method": "POST", "url": rt}
                 if rid:
-                    req_obj["ifNoneExist"] = f"_id={rid}"
-                new_e["request"] = req_obj
+                    new_e["request"] = {"method": "PUT", "url": f"{rt}/{rid}"}
+                else:
+                    new_e["request"] = {"method": "POST", "url": rt}
             upgraded_entries.append(new_e)
         bundle["type"] = "transaction"
         bundle.pop("total", None)
@@ -1459,13 +1584,16 @@ def push_fhir_bundle_to_shr(
             tls_verify=shr_creds.get("tls_verify", True),
             external_fhir=True,
         )
-        shr_resp = client.post_transaction_bundle(bundle)
+        chunks = chunk_fhir_transaction_bundle(bundle, max_patients=25)
+        shr_resps = [client.post_transaction_bundle(ch_b) for ch_b in chunks]
+        shr_resp = shr_resps[0] if len(shr_resps) == 1 else {"chunks": len(shr_resps), "responses": shr_resps}
         return {
             "status": "pushed",
             "source": source,
             "target_url": client.base_url,
             "bundle_id": bundle.get("id"),
             "total_entries": len(bundle.get("entry") or []),
+            "chunks_sent": len(chunks),
             "validation": {
                 "valid": validation["valid"],
                 "errors": validation["errors"],
@@ -1560,7 +1688,12 @@ def get_values(
     custom_path: Optional[str] = Query(default=None),
     current_user: Dict = Depends(get_current_user),
 ):
-    return get_value_mappings(system, program, custom_path=custom_path)
+    try:
+        return get_value_mappings(system, program, custom_path=custom_path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @router.put("/mappings/values")
@@ -1568,12 +1701,15 @@ def update_values(
     payload: ValueMappingUpdateRequest,
     current_user: Dict = Depends(require_operator),
 ):
-    return save_value_mappings(
-        payload.system,
-        payload.program,
-        payload.mappings,
-        payload.custom_filename,
-    )
+    try:
+        return save_value_mappings(
+            payload.system,
+            payload.program,
+            payload.mappings,
+            payload.custom_filename,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/mappings/values/backups")
@@ -1592,6 +1728,8 @@ def restore_backup(
 ):
     try:
         return restore_value_mapping_backup(payload.system, payload.program, payload.backup_filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
 

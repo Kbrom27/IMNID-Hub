@@ -1693,5 +1693,487 @@ def test_dashboard_sync_analytics_all_pathways_and_newborn_counts():
     assert jan15["by_source"]["smartcare"]["rejected"] == 3
 
 
+def test_incremental_watermark_safety_rules(tmp_path: Path):
+    """Ensure 0-record / error runs do not advance watermarks, historical runs cap at end_date,
+    stale 0-record watermarks are ignored, and incremental mode never produces start > end."""
+    import time as _time
+    from backend.core.database import delete_watermark, get_watermark, upsert_watermark
+    from backend.modules.interop.service import _post_process_sync_run, _resolve_incremental_start_date
+
+    init_db()
+
+    class _FakeCtx:
+        def __init__(self, job_id: str):
+            self.job_id = job_id
+            self.logs = []
+            self.artifacts = {}
+
+        def log(self, msg: str, level: str = "INFO"):
+            self.logs.append(msg)
+
+        def is_canceled(self) -> bool:
+            return False
+
+    fac_code = "WM_SAFE_TEST"
+    vtype = "Delivery"
+    existing = get_watermark("bahmni", fac_code, vtype)
+    if existing:
+        delete_watermark(existing["watermark_key"])
+
+    # 1. Zero-record run must NOT create/advance watermark
+    ctx0 = _FakeCtx("job-zero-1")
+    _post_process_sync_run(
+        ctx=ctx0,
+        system_key="bahmni",
+        system_label="Bahmni (OpenMRS 2.x)",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        dry_run=False,
+        incremental=True,
+        emit_fhir_bundle=False,
+        end_date="2026-12-06",
+        work_dir=tmp_path,
+        res={"dhis2_import_stats": {"processed": 0, "row_errors": 0}, "transformed_rows": 0},
+        run_started_mono=_time.monotonic(),
+    )
+    assert get_watermark("bahmni", fac_code, vtype) is None
+
+    # 2. Run with row errors must NOT advance watermark
+    ctx_err = _FakeCtx("job-err-1")
+    _post_process_sync_run(
+        ctx=ctx_err,
+        system_key="bahmni",
+        system_label="Bahmni (OpenMRS 2.x)",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        dry_run=False,
+        incremental=True,
+        emit_fhir_bundle=False,
+        end_date="2026-12-02",
+        work_dir=tmp_path,
+        res={"dhis2_import_stats": {"processed": 5, "row_errors": 1}, "transformed_rows": 5},
+        run_started_mono=_time.monotonic(),
+    )
+    assert get_watermark("bahmni", fac_code, vtype) is None
+
+    # 3. Existing stale 0-record watermark in DB is ignored so unsynced records are synced
+    upsert_watermark(
+        system="bahmni",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type=vtype,
+        last_synced_at="2026-12-06T17:54:00+00:00",
+        last_job_id="legacy-zero-job",
+        records_synced=0,
+    )
+    ctx_res0 = _FakeCtx("job-res-0")
+    eff_start, wm_iso = _resolve_incremental_start_date(
+        system="bahmni",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        start_date="2026-11-01",
+        end_date="2026-12-06",
+        incremental=True,
+        ctx=ctx_res0,
+    )
+    assert eff_start == "2026-11-01"
+    assert wm_iso is None
+
+    # 4. Clean historical sync ending 2026-12-02 advances watermark to 2026-12-02 (not today's clock)
+    ctx_ok = _FakeCtx("job-ok-1")
+    _post_process_sync_run(
+        ctx=ctx_ok,
+        system_key="bahmni",
+        system_label="Bahmni (OpenMRS 2.x)",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        dry_run=False,
+        incremental=False,
+        emit_fhir_bundle=False,
+        end_date="2026-12-02",
+        work_dir=tmp_path,
+        res={"dhis2_import_stats": {"processed": 12, "row_errors": 0}, "transformed_rows": 12},
+        run_started_mono=_time.monotonic(),
+    )
+    wm_after = get_watermark("bahmni", fac_code, vtype)
+    assert wm_after is not None
+    assert wm_after["records_synced"] == 12
+    assert wm_after["last_synced_at"].startswith("2026-12-02")
+
+    # 5. Next incremental run up to 2026-12-06 resumes from 2026-12-01 (1-day overlap)
+    eff_next, _ = _resolve_incremental_start_date(
+        system="bahmni",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        start_date="2026-11-01",
+        end_date="2026-12-06",
+        incremental=True,
+        ctx=_FakeCtx("job-inc-next"),
+    )
+    assert eff_next == "2026-12-01"
+
+    # 6. Incremental run with earlier historical end_date (2026-11-15) keeps requested start_date (no inverted range)
+    eff_hist, _ = _resolve_incremental_start_date(
+        system="bahmni",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        start_date="2026-11-01",
+        end_date="2026-11-15",
+        incremental=True,
+        ctx=_FakeCtx("job-inc-hist"),
+    )
+    assert eff_hist == "2026-11-01"
+
+    # 7. Historical backfill ending 2026-10-15 must NOT regress watermark backward from 2026-12-02
+    _post_process_sync_run(
+        ctx=_FakeCtx("job-backfill"),
+        system_key="bahmni",
+        system_label="Bahmni (OpenMRS 2.x)",
+        facility_name="Test Facility",
+        facility_code=fac_code,
+        visit_type_name=vtype,
+        dry_run=False,
+        incremental=False,
+        emit_fhir_bundle=False,
+        end_date="2026-10-15",
+        work_dir=tmp_path,
+        res={"dhis2_import_stats": {"processed": 4, "row_errors": 0}, "transformed_rows": 4},
+        run_started_mono=_time.monotonic(),
+    )
+    wm_preserved = get_watermark("bahmni", fac_code, vtype)
+    assert wm_preserved["last_synced_at"].startswith("2026-12-02")
+
+
+def test_openmrs_client_pagination_next_link_401_relogin_and_tz_padding():
+    """Verify OpenMRS ApiClient follows links[rel=next] regardless of server maxResultsAbsolute,
+    auto-reauthenticates once on 401 session expiry, and pads get_visits dates by +/-1 day."""
+    omrs = ApiClient("https://emr.example.org/openmrs/spa", "admin", "secret")
+    assert omrs.base_url == "https://emr.example.org/openmrs/ws/rest/v1"
+
+    # 1. Server returns 25 rows (< 100) with a rel=next link -> must follow link!
+    pages_called: List[str] = []
+
+    def _fake_get_json(url: str, params=None):
+        pages_called.append(url)
+        if "startIndex=25" in url:
+            return {"results": [{"uuid": f"v-{i}"} for i in range(25, 35)], "links": []}
+        return {
+            "results": [{"uuid": f"v-{i}"} for i in range(25)],
+            "links": [{"rel": "next", "uri": "http://internal-proxy:8080/openmrs/ws/rest/v1/visit?startIndex=25&limit=25"}],
+        }
+
+    with patch.object(omrs, "get_json", side_effect=_fake_get_json):
+        all_rows = omrs.get_all_results(f"{omrs.base_url}/visit")
+    assert len(all_rows) == 35
+    assert len(pages_called) == 2
+    # Must rebase internal proxy host/http back onto client's HTTPS base_url
+    assert pages_called[1].startswith("https://emr.example.org/")
+
+    # 2. get_visits pads fromStartDate by -1 day and toStartDate by +1 day for UTC+3 safety
+    seen_params = []
+
+    def _fake_params_fetch(url, params, limit=100):
+        seen_params.append(dict(params))
+        return []
+
+    with patch.object(omrs, "get_all_results_by_params", side_effect=_fake_params_fetch):
+        omrs.get_visits(visit_start_date="2026-12-05", visit_end_date="2026-12-06", visit_type_uuid="vt-1")
+    assert seen_params[0]["fromStartDate"].startswith("2026-12-04")
+    assert seen_params[0]["toStartDate"].startswith("2026-12-07")
+
+    # 3. Single 401 auto-relogin retry succeeds cleanly
+    class _Resp:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload if payload is not None else {}
+            self.url = f"{omrs.base_url}/visit"
+            self.text = ""
+            self.content = b"{}"
+            self.headers = {"content-type": "application/json"}
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import requests
+                raise requests.HTTPError(response=self)
+
+    calls = {"n": 0}
+
+    def _fake_session_get(url, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _Resp(401)
+        return _Resp(200, {"results": [{"uuid": "ok-after-relogin"}]})
+
+    relogin_called = {"n": 0}
+
+    def _fake_login_session():
+        relogin_called["n"] += 1
+        omrs.session_ok = True
+        return True
+
+    omrs.session_ok = True
+    with patch.object(omrs.session, "get", side_effect=_fake_session_get), patch.object(
+        omrs, "login_session", side_effect=_fake_login_session
+    ):
+        res = omrs.get_json(f"{omrs.base_url}/visit")
+    assert res == {"results": [{"uuid": "ok-after-relogin"}]}
+    assert relogin_called["n"] == 1
+    assert calls["n"] == 2
+
+
+def test_dhis2_client_batch_chunking_pagination_non_json_and_normalizers():
+    """Verify DHIS2 batch search chunks >40 IDs, paginates >50 results, rejects HTML 200s,
+    and normalizes units/AM-PM times accurately."""
+    from backend.modules.interop.clients.dhis2_client import normalize_numeric_value, normalize_time_value
+
+    assert normalize_numeric_value("3.5 kg", False) == "3.5"
+    assert normalize_numeric_value("3.5 kg", True) == "3"
+    assert normalize_numeric_value("3200 g", True) == "3200"
+    assert normalize_time_value("2:30 PM") == "14:30"
+    assert normalize_time_value("12:05 AM") == "00:05"
+    assert normalize_time_value("12:15 PM") == "12:15"
+
+    client = Dhis2Client("https://dhis2.example.org", "u", "p")
+
+    # Non-JSON HTTP 200 HTML login page must raise Dhis2RequestError
+    class _HtmlResp:
+        status_code = 200
+        text = "<html><body>DHIS2 Login</body></html>"
+        content = b"<html><body>DHIS2 Login</body></html>"
+        headers = {"content-type": "text/html"}
+
+        def json(self):
+            raise ValueError("not json")
+
+    with patch.object(client.session, "request", return_value=_HtmlResp()):
+        with pytest.raises(Dhis2RequestError):
+            client._request("GET", "me.json")
+
+    # Batch search with 85 unique IDs must chunk into 3 calls (40, 40, 5) and paginate pages!
+    batch_calls = []
+
+    def _fake_batch_req(method, path, params=None, **kwargs):
+        batch_calls.append(dict(params or {}))
+        filt = str((params or {}).get("filter") or "")
+        ids_part = filt.split(":IN:", 1)[1] if ":IN:" in filt else ""
+        ids = [x for x in ids_part.split(";") if x]
+        assert len(ids) <= 40
+        assert not ("orgUnit" in (params or {}) and (params or {}).get("orgUnitMode") == "ACCESSIBLE")
+        page = int((params or {}).get("page") or 1)
+        if page == 1 and len(ids) == 40:
+            # Simulate server returning page 1 of 2 (20 items) then page 2 (20 items)
+            return {
+                "trackedEntities": [
+                    {"trackedEntity": f"tei-{uid}", "attributes": [{"attribute": "attrRec", "value": uid}]}
+                    for uid in ids[:20]
+                ],
+                "page": 1,
+                "pageCount": 2,
+                "total": 40,
+            }
+        subset = ids[20:] if page == 2 else ids
+        return {
+            "trackedEntities": [
+                {"trackedEntity": f"tei-{uid}", "attributes": [{"attribute": "attrRec", "value": uid}]}
+                for uid in subset
+            ],
+            "page": page,
+            "pageCount": page,
+        }
+
+    unique_ids = [f"ADMT-{i:04d}" for i in range(85)]
+    with patch.object(client, "_request", side_effect=_fake_batch_req):
+        found = client.search_tracked_entities_batch(
+            program_uid="prog1",
+            org_unit_id="ou1",
+            record_attribute_id="attrRec",
+            record_ids=unique_ids,
+        )
+    assert len(found) == 85
+    assert "ADMT-0084" in found
+
+
+def test_o3_mapping_stage_normalization_preserves_all_headers():
+    """Verify read_mapping_fields normalizes O3 stage names (e.g. NICU Admission Careform -> NICU Admission)
+    so zero O3 mapped fields are silently dropped during DHIS2 import."""
+    from backend.modules.interop.transform.mapping import read_dictionary_fields, read_mapping_fields
+
+    for prog in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
+        ctx = build_pipeline_context(system="o3", program_value=prog)
+        cfg = build_program_configs(pipeline_ctx=ctx)[prog]
+        stage_names_lower = {s.lower() for s in cfg.stages.keys()}
+        dict_fields = read_dictionary_fields(ctx.dictionary_path, prog, normalize_o3_stages=True)
+        fields = read_mapping_fields(ctx.mapping_path, dict_fields, allow_unlisted_text=True)
+        mapped_stages = {f.stage_name for f in fields if f.stage_name and f.stage_name.lower() != "tracked entity attributes"}
+        unmatched = [s for s in mapped_stages if s.lower() not in stage_names_lower]
+        assert unmatched == [], f"Unmatched O3 stages for {prog}: {unmatched}"
+
+
+def test_storage_and_value_mapping_security_and_data_dir_listing(tmp_path: Path):
+    """Verify resolve_export_file blocks repo/CWD reads & wildcards, and value mappings sandbox paths
+    while listing saved CSVs under mappings_storage_dir."""
+    from backend.core.storage import resolve_export_file
+    from backend.modules.interop.service import (
+        get_available_mapping_files,
+        get_value_mappings,
+        restore_value_mapping_backup,
+        save_value_mappings,
+    )
+
+    # Storage must NEVER return files outside exports_dir/registered dirs or match wildcards
+    assert resolve_export_file("pyproject.toml") is None
+    assert resolve_export_file("*") is None
+    assert resolve_export_file("../imnid.db") is None
+
+    # Value mapping path traversal must be rejected
+    with pytest.raises(ValueError):
+        get_value_mappings("bahmni", "maternal", custom_path="/etc/passwd")
+    with pytest.raises(ValueError):
+        save_value_mappings("bahmni", "maternal", [], custom_filename="../../escape.csv")
+    with pytest.raises(ValueError):
+        restore_value_mapping_backup("bahmni", "maternal", "EMR-DHIS2 Tracker Neonatal Value Mappings.20260101.csv")
+
+    # Saving a value mapping CSV makes it discoverable via get_available_mapping_files()
+    saved = save_value_mappings(
+        "bahmni",
+        "maternal",
+        [{"program": MATERNAL_PROGRAM, "target_header": "Vitals :: Temp", "source_value": "Normal", "dhis2_value": "NORMAL", "transform": ""}],
+    )
+    assert Path(saved["file_path"]).is_file()
+    avail = get_available_mapping_files()
+    assert any(Path(f["path"]).resolve() == Path(saved["file_path"]).resolve() for f in avail)
+
+
+def test_fhir_bundle_multivisit_dedup_twins_leading_zeros_and_chunking():
+    """Verify multi-visit deduplication of Patient fullUrl, unique twin RelatedPerson keys,
+    leading-zero string preservation, facility-code org_unit roundtrip, and chunking."""
+    from backend.modules.interop.fhir_bundle import (
+        build_fhir_r4_bundle,
+        chunk_fhir_transaction_bundle,
+        fhir_bundle_to_export_rows,
+        validate_fhir_r4_bundle,
+    )
+
+    rows = [
+        # Multi-visit patient (2 visits, same patient_uuid)
+        {
+            "patient_uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "patient_id": "000123",
+            "Record ID": "ADMT-000123",
+            "first_name": "Sara",
+            "gender": "F",
+            "visit_date": "2026-12-01",
+            "Mother Record ID": "ADMT-M001",
+            "Ward Code": "0042",
+            "Maternal Weight": "62.5",
+        },
+        {
+            "patient_uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "patient_id": "000123",
+            "Record ID": "ADMT-000123",
+            "first_name": "Sara",
+            "gender": "F",
+            "visit_date": "2026-12-04",
+            "Mother Record ID": "ADMT-M001",
+            "Ward Code": "0042",
+            "Maternal Weight": "63.0",
+        },
+        # Twin sibling sharing the SAME Mother Record ID
+        {
+            "patient_uuid": "11111111-2222-4333-8444-666666666666",
+            "patient_id": "000124",
+            "Record ID": "ADMT-000124",
+            "first_name": "Twin B",
+            "gender": "M",
+            "visit_date": "2026-12-01",
+            "Mother Record ID": "ADMT-M001",
+        },
+    ]
+    bundle = build_fhir_r4_bundle(rows, facility_name="Adama Teaching Hospital", facility_code="ADMT", program_name="NICU")
+    val = validate_fhir_r4_bundle(bundle)
+    assert val["valid"] is True, f"Bundle errors: {val['operation_outcome']}"
+    assert val["resource_counts"]["Patient"] == 2
+    assert val["resource_counts"]["Encounter"] == 3
+    assert val["resource_counts"]["RelatedPerson"] == 2
+
+    # Twin RelatedPerson entries must have distinct ifNoneExist keys
+    rp_reqs = [e["request"]["ifNoneExist"] for e in bundle["entry"] if e["resource"]["resourceType"] == "RelatedPerson"]
+    assert len(set(rp_reqs)) == 2
+
+    # Leading-zero string "0042" stays valueString; Maternal Weight gets kg unit
+    ward_obs = next(e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == "Observation" and e["resource"]["code"]["text"] == "Ward Code")
+    assert ward_obs.get("valueString") == "0042"
+    wt_obs = next(e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == "Observation" and e["resource"]["code"]["text"] == "Maternal Weight")
+    assert wt_obs["valueQuantity"]["code"] == "kg"
+
+    # Roundtrip preserves facility code ("ADMT"), multi-visit rows (3 encounters), and Mother Record ID
+    _hdrs, rt_rows = fhir_bundle_to_export_rows(bundle)
+    assert len(rt_rows) == 3
+    assert all(r["org_unit"] == "ADMT" for r in rt_rows)
+    assert all(r["Mother Record ID"] == "ADMT-M001" for r in rt_rows)
+
+    # Chunking splits 3 patients with max_patients=1 into 2 self-contained valid sub-bundles (2 unique patients)
+    chunks = chunk_fhir_transaction_bundle(bundle, max_patients=1)
+    assert len(chunks) == 2
+    for ch in chunks:
+        assert validate_fhir_r4_bundle(ch)["valid"] is True
+
+
+def test_scheduler_posix_dom_dow_or_and_push_fhir_shr_and_sql_prometheus():
+    """Verify POSIX DOM/DOW OR semantics, push_fhir_shr persistence, and SQL Prometheus aggregation."""
+    from backend.modules.interop.observability import record_sync_metric, render_prometheus_metrics
+
+    # 2026-12-07 is a Monday (cron_dow = 1), day = 7
+    # 2026-12-15 is a Tuesday (cron_dow = 2), day = 15
+    # Expression "0 2 15 * 1" restricts BOTH DOM (15) and DOW (Mon=1) -> POSIX OR: matches BOTH dates!
+    mon_7 = datetime(2026, 12, 7, 2, 0, tzinfo=timezone.utc)
+    tue_15 = datetime(2026, 12, 15, 2, 0, tzinfo=timezone.utc)
+    tue_8 = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    assert cron_matches("0 2 15 * 1", mon_7) is True
+    assert cron_matches("0 2 15 * 1", tue_15) is True
+    assert cron_matches("0 2 15 * 1", tue_8) is False
+    assert cron_matches("0 2 * DEC MON", mon_7) is True
+
+    init_db()
+    sched = create_schedule(
+        name="SHR Auto Push",
+        system="bahmni",
+        facility_name="Adama Teaching Hospital",
+        visit_type_name="Delivery",
+        cron_expr="0 3 * * *",
+        lookback_days=0,
+        emit_fhir_bundle=True,
+        push_fhir_shr=True,
+    )
+    assert sched["lookback_days"] == 0
+    assert sched["push_fhir_shr"] is True
+    assert delete_schedule(sched["id"]) is True
+
+    # SQL Prometheus aggregation handles special characters cleanly
+    record_sync_metric(
+        job_id="prom-sql-test",
+        system="Bahmni",
+        facility_name="Adama\r\nHospital",
+        visit_type="Delivery",
+        status="completed",
+        patients_extracted=10,
+        imported_ok=10,
+    )
+    prom_text = render_prometheus_metrics()
+    assert "\r" not in prom_text
+    assert 'facility="Adama  Hospital"' in prom_text
+
+
+
+
 
 
