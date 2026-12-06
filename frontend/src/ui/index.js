@@ -35,3 +35,4 @@ export { default as OperationsTable } from './OperationsTable';
 export { default as AttentionNeeded } from './AttentionNeeded';
 export { default as DirectoryPicker } from './DirectoryPicker';
 export { default as ErrorBoundary } from './ErrorBoundary';
+export { TrendBarAreaChart, DonutMetricChart, HorizontalBreakdownChart } from './Charts';

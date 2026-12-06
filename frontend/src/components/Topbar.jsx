@@ -14,9 +14,11 @@ import {
   Server,
   X,
   ExternalLink,
+  Languages,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { useI18n } from '../context/I18nContext';
 import { useConnections } from '../context/ConnectionContext';
 import { Tooltip } from '../ui';
 import CommandPalette from './CommandPalette';
@@ -36,8 +38,9 @@ import CommandPalette from './CommandPalette';
  * - Restyled for dark surface with WCAG AA contrast, light text, visible focus rings
  */
 export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
-  const { user, logout, changePassword } = useAuth();
+  const { user, logout, changePassword, authHeader } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const { locale, toggleLocale, t } = useI18n();
   const { summary, loading: connLoading, secondsAgo, testSingle, testAll, testingAll } = useConnections();
   const navigate = useNavigate();
 
@@ -77,7 +80,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
     let mounted = true;
     const fetchJobs = async () => {
       try {
-        const res = await fetch('/api/jobs');
+        const res = await fetch('/api/jobs', { headers: authHeader() });
         if (res.ok && mounted) {
           const data = await res.json();
           const list = Array.isArray(data) ? data : data.jobs || [];
@@ -93,7 +96,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
       mounted = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [authHeader]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -214,7 +217,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                 </span>
                 {/* Tagline: visible on >=1100px, hidden below ~1100px */}
                 <span className="hidden min-[1100px]:inline-block text-xs text-teal-400 font-medium tracking-wide leading-tight mt-1">
-                  Interoperability Platform
+                  {t('app.tagline', 'Interoperability Platform')}
                 </span>
               </div>
             </Link>
@@ -231,7 +234,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
               title="Search and quick jump (Ctrl+K)"
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
-              <span className="font-medium text-slate-300">Search tools...</span>
+              <span className="font-medium text-slate-300">{t('topbar.search', 'Search tools...')}</span>
               <kbd className="hidden lg:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-400 bg-slate-800 border border-slate-700 rounded ml-1">
                 Ctrl+K
               </kbd>
@@ -459,7 +462,20 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
               )}
             </div>
 
-            {/* 4. Theme Toggle (with accessible tooltip) */}
+            {/* 4. Language Switcher (English / Amharic) */}
+            <Tooltip content={t('topbar.switchLanguage', 'Switch language (English / አማርኛ)')}>
+              <button
+                type="button"
+                onClick={toggleLocale}
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold text-slate-300 hover:text-white rounded-lg hover:bg-slate-800 border border-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 cursor-pointer"
+                aria-label={t('topbar.switchLanguage', 'Switch language')}
+              >
+                <Languages className="w-3.5 h-3.5 text-teal-400" />
+                <span>{locale === 'am' ? 'አማ' : 'EN'}</span>
+              </button>
+            </Tooltip>
+
+            {/* 5. Theme Toggle (with accessible tooltip) */}
             <Tooltip content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
               <button
                 type="button"

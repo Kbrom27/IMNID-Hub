@@ -1,0 +1,395 @@
+import React, { useState, useMemo } from 'react';
+
+/**
+ * TrendBarAreaChart
+ * Lightweight, zero-dependency, offline-safe interactive SVG chart for operational trends.
+ */
+export const TrendBarAreaChart = ({
+  data = [],
+  title,
+  subtitle,
+  primaryLabel = 'Success',
+  secondaryLabel = 'Failed',
+  primaryColor = '#0d9488',
+  secondaryColor = '#e11d48',
+  emptyText = 'No operational trend data recorded yet.',
+  height = 176,
+}) => {
+  const [hoveredIdx, setHoveredIdx] = useState(null);
+
+  const safeData = useMemo(() => (Array.isArray(data) ? data : []), [data]);
+  const hasValues = safeData.some((d) => Number(d.primary || 0) > 0 || Number(d.secondary || 0) > 0);
+
+  const maxVal = useMemo(() => {
+    const rawMax = safeData.reduce(
+      (acc, d) => Math.max(acc, Number(d.primary || 0) + Number(d.secondary || 0)),
+      0
+    );
+    if (rawMax <= 4) return 4;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(rawMax)));
+    return Math.ceil(rawMax / magnitude) * magnitude;
+  }, [safeData]);
+
+  const width = 560;
+  const padLeft = 34;
+  const padRight = 14;
+  const padTop = 14;
+  const padBottom = 26;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const activePoint = hoveredIdx !== null && safeData[hoveredIdx] ? safeData[hoveredIdx] : null;
+
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          {title && (
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+              {title}
+            </h3>
+          )}
+          {subtitle && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+          )}
+        </div>
+        <div className="flex items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: primaryColor }} />
+            {primaryLabel}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: secondaryColor }} />
+            {secondaryLabel}
+          </span>
+        </div>
+      </div>
+
+      {/* Live hover readout strip */}
+      <div className="h-5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        {activePoint ? (
+          <div className="flex items-center gap-3 text-slate-700 dark:text-slate-200 font-semibold">
+            <span>{activePoint.label}</span>
+            <span style={{ color: primaryColor }}>
+              {primaryLabel}: {activePoint.primary}
+            </span>
+            <span style={{ color: secondaryColor }}>
+              {secondaryLabel}: {activePoint.secondary}
+            </span>
+            {activePoint.meta && <span className="text-slate-400 font-normal">({activePoint.meta})</span>}
+          </div>
+        ) : (
+          <span>{hasValues ? 'Hover any bar to inspect exact counts' : ''}</span>
+        )}
+      </div>
+
+      {!hasValues ? (
+        <div
+          className="flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-400 dark:text-slate-500"
+          style={{ height }}
+        >
+          {emptyText}
+        </div>
+      ) : (
+        <div className="w-full overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            role="img"
+            aria-label={title || 'Operational trend chart'}
+            className="w-full h-auto min-w-[320px] select-none"
+          >
+            {/* Horizontal grid lines & Y-axis labels */}
+            {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+              const y = padTop + plotH * (1 - ratio);
+              const tick = Math.round(maxVal * ratio);
+              return (
+                <g key={ratio}>
+                  <line
+                    x1={padLeft}
+                    y1={y}
+                    x2={width - padRight}
+                    y2={y}
+                    className="stroke-slate-200 dark:stroke-slate-800"
+                    strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={padLeft - 6}
+                    y={y + 3.5}
+                    textAnchor="end"
+                    className="fill-slate-400 dark:fill-slate-500 text-[10px] font-mono"
+                  >
+                    {tick}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Stacked bars */}
+            {safeData.map((d, idx) => {
+              const step = plotW / Math.max(safeData.length, 1);
+              const barW = Math.min(26, Math.max(8, step * 0.62));
+              const cx = padLeft + step * idx + step / 2;
+              const x = cx - barW / 2;
+
+              const pVal = Math.max(0, Number(d.primary || 0));
+              const sVal = Math.max(0, Number(d.secondary || 0));
+              const pH = (pVal / maxVal) * plotH;
+              const sH = (sVal / maxVal) * plotH;
+
+              const pY = padTop + plotH - pH;
+              const sY = pY - sH;
+              const isHovered = hoveredIdx === idx;
+              const showTick =
+                safeData.length <= 8 ||
+                idx === 0 ||
+                idx === safeData.length - 1 ||
+                idx % Math.ceil(safeData.length / 7) === 0;
+
+              return (
+                <g
+                  key={`${d.label}-${idx}`}
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                  className="cursor-pointer"
+                >
+                  {/* Transparent hit target */}
+                  <rect
+                    x={padLeft + step * idx}
+                    y={padTop}
+                    width={step}
+                    height={plotH + padBottom}
+                    fill={isHovered ? 'rgba(20, 184, 166, 0.08)' : 'transparent'}
+                    rx="4"
+                  />
+                  {pH > 0 && (
+                    <rect
+                      x={x}
+                      y={pY}
+                      width={barW}
+                      height={pH}
+                      rx="3"
+                      fill={primaryColor}
+                      opacity={hoveredIdx === null || isHovered ? 0.92 : 0.45}
+                    />
+                  )}
+                  {sH > 0 && (
+                    <rect
+                      x={x}
+                      y={sY}
+                      width={barW}
+                      height={sH}
+                      rx="3"
+                      fill={secondaryColor}
+                      opacity={hoveredIdx === null || isHovered ? 0.95 : 0.5}
+                    />
+                  )}
+                  {showTick && (
+                    <text
+                      x={cx}
+                      y={height - 6}
+                      textAnchor="middle"
+                      className="fill-slate-400 dark:fill-slate-500 text-[10px] font-mono"
+                    >
+                      {d.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * DonutMetricChart
+ * Crisp SVG multi-segment donut showing status/outcome distribution with center readout.
+ */
+export const DonutMetricChart = ({
+  segments = [],
+  centerValue = '100%',
+  centerLabel = 'Success',
+  title,
+  subtitle,
+  size = 132,
+}) => {
+  const safeSegments = (Array.isArray(segments) ? segments : []).filter((s) => Number(s.value || 0) >= 0);
+  const total = safeSegments.reduce((acc, s) => acc + Number(s.value || 0), 0);
+
+  const strokeWidth = 16;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+
+  let cumulativeOffset = 0;
+
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card flex flex-col justify-between space-y-3 h-full">
+      <div>
+        {title && (
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+            {title}
+          </h3>
+        )}
+        {subtitle && (
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+        )}
+      </div>
+
+      <div className="flex flex-col sm:flex-row items-center gap-5 pt-1">
+        <div className="relative flex items-center justify-center shrink-0" style={{ width: size, height: size }}>
+          <svg
+            width={size}
+            height={size}
+            viewBox={`0 0 ${size} ${size}`}
+            role="img"
+            aria-label={title || 'Status breakdown chart'}
+            className="-rotate-90"
+          >
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={radius}
+              fill="none"
+              className="stroke-slate-100 dark:stroke-slate-800"
+              strokeWidth={strokeWidth}
+            />
+            {total > 0 &&
+              safeSegments.map((seg, idx) => {
+                const val = Number(seg.value || 0);
+                if (val <= 0) return null;
+                const frac = val / total;
+                const dash = frac * circumference;
+                const dashOffset = -cumulativeOffset;
+                cumulativeOffset += dash;
+                return (
+                  <circle
+                    key={`${seg.label}-${idx}`}
+                    cx={size / 2}
+                    cy={size / 2}
+                    r={radius}
+                    fill="none"
+                    stroke={seg.color || '#0d9488'}
+                    strokeWidth={strokeWidth}
+                    strokeDasharray={`${dash} ${circumference}`}
+                    strokeDashoffset={dashOffset}
+                    strokeLinecap="butt"
+                  />
+                );
+              })}
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
+            <span className="text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100 leading-none">
+              {centerValue}
+            </span>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-1">
+              {centerLabel}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex-1 w-full space-y-2 text-xs">
+          {safeSegments.map((seg, idx) => {
+            const val = Number(seg.value || 0);
+            const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+            return (
+              <div key={`${seg.label}-${idx}`} className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: seg.color || '#0d9488' }}
+                  />
+                  <span className="text-slate-700 dark:text-slate-300 truncate">{seg.label}</span>
+                </div>
+                <div className="font-mono tabular-nums text-slate-800 dark:text-slate-200 font-semibold shrink-0">
+                  {val} <span className="text-slate-400 font-normal">({pct}%)</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * HorizontalBreakdownChart
+ * Clean proportional bar list comparing facilities or modules with optional error indicators.
+ */
+export const HorizontalBreakdownChart = ({
+  items = [],
+  title,
+  subtitle,
+  valueSuffix = '',
+  emptyText = 'No breakdown data available yet.',
+}) => {
+  const safeItems = Array.isArray(items) ? items : [];
+  const maxVal = Math.max(1, ...safeItems.map((i) => Number(i.value || 0) + Number(i.errors || 0)));
+
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3">
+      <div>
+        {title && (
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+            {title}
+          </h3>
+        )}
+        {subtitle && (
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+        )}
+      </div>
+
+      {safeItems.length === 0 ? (
+        <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+          {emptyText}
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {safeItems.map((item, idx) => {
+            const val = Number(item.value || 0);
+            const errs = Number(item.errors || 0);
+            const okPct = Math.min(100, (val / maxVal) * 100);
+            const errPct = Math.min(100 - okPct, (errs / maxVal) * 100);
+            return (
+              <div key={`${item.label}-${idx}`} className="space-y-1 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="font-medium text-slate-700 dark:text-slate-200 truncate"
+                    title={item.label}
+                  >
+                    {item.label}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                    <strong>{val}</strong>
+                    {valueSuffix}
+                    {errs > 0 && (
+                      <span className="text-rose-600 dark:text-rose-400 ml-1.5">({errs} err)</span>
+                    )}
+                    {item.sublabel && (
+                      <span className="text-slate-400 ml-1.5">• {item.sublabel}</span>
+                    )}
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                  <div
+                    className="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-300"
+                    style={{ width: `${okPct}%` }}
+                  />
+                  {errPct > 0 && (
+                    <div
+                      className="h-full bg-rose-500 transition-all duration-300"
+                      style={{ width: `${errPct}%` }}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

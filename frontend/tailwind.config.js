@@ -32,9 +32,17 @@ export default {
         '2xl': '16px',
       },
       boxShadow: {
+        '2xs': '0 1px 0 0 rgb(0 0 0 / 0.05)',
+        'xs': '0 1px 2px 0 rgb(0 0 0 / 0.05)',
         'card': '0 1px 3px 0 rgb(0 0 0 / 0.04), 0 1px 2px -1px rgb(0 0 0 / 0.04)',
         'card-hover': '0 4px 6px -1px rgb(0 0 0 / 0.06), 0 2px 4px -2px rgb(0 0 0 / 0.04)',
         'dropdown': '0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.08)',
+      },
+      backdropBlur: {
+        xs: '4px',
+      },
+      spacing: {
+        '0.2': '0.125rem',
       },
       colors: {
         app: 'var(--bg-app)',
@@ -78,7 +86,10 @@ export default {
           500: '#64748b',
           600: '#475569',
           700: '#334155',
+          750: '#273549',
           800: '#1e293b',
+          850: '#162032',
+          855: '#141e30',
           900: '#0f172a',
           950: '#090d16',
         },

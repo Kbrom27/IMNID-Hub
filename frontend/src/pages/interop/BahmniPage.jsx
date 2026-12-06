@@ -1,19 +1,13 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState } from 'react';
 import {
   Download,
   Shuffle,
   Upload,
   RefreshCw,
-  Play,
   RotateCw,
-  AlertTriangle,
   CheckCircle2,
   Info,
   FileCheck,
-  Search,
-  ChevronDown,
-  Check,
-  X,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -38,6 +32,7 @@ import { useVisitTypes } from './useVisitTypes';
 import DirectoryPicker from './DirectoryPicker';
 import FileUploadField from './FileUploadField';
 import Dhis2TargetSelector from './Dhis2TargetSelector';
+import SearchableFacilitySelect from './SearchableFacilitySelect';
 
 const SUB_TABS = [
   { id: 'export', label: '1. Export EMR Data', icon: Download },
@@ -45,142 +40,6 @@ const SUB_TABS = [
   { id: 'import', label: '3. Import to DHIS2', icon: Upload },
   { id: 'sync', label: '4. Full Sync Pipeline', icon: RotateCw },
 ];
-
-/**
- * Searchable dropdown selector for Target Facility (filters by name or code).
- * Scoped exclusively to BahmniPage so other pages remain untouched.
- */
-const SearchableFacilitySelect = ({ label = 'Target Facility', value, facilities = [], onSelect }) => {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const containerRef = useRef(null);
-  const inputRef = useRef(null);
-
-  const selectedFacility = useMemo(
-    () => facilities.find((f) => f.name === value) || null,
-    [facilities, value]
-  );
-
-  const filteredFacilities = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return facilities;
-    return facilities.filter(
-      (f) =>
-        String(f.name || '').toLowerCase().includes(q) ||
-        String(f.code || '').toLowerCase().includes(q)
-    );
-  }, [facilities, query]);
-
-  useEffect(() => {
-    if (!open) return;
-    const timer = setTimeout(() => inputRef.current?.focus(), 20);
-    const handleClickOutside = (e) => {
-      if (containerRef.current && !containerRef.current.contains(e.target)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
-
-  return (
-    <div className="space-y-1.5 relative" ref={containerRef}>
-      {label && (
-        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-          {label}
-        </label>
-      )}
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="w-full h-11 px-3.5 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm text-left flex items-center justify-between focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors relative"
-      >
-        <span className="truncate">
-          {selectedFacility
-            ? `${selectedFacility.name} (${selectedFacility.code})`
-            : value || 'Select a facility...'}
-        </span>
-        <ChevronDown
-          className={`w-4 h-4 text-slate-400 absolute right-3 top-3.5 transition-transform ${
-            open ? 'rotate-180' : ''
-          }`}
-        />
-      </button>
-
-      {open && (
-        <div className="absolute left-0 right-0 top-full mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 overflow-hidden">
-          <div className="p-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search facility by name or code..."
-                className="w-full h-8 pl-8 pr-7 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                  title="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="max-h-60 overflow-y-auto p-1">
-            {filteredFacilities.length === 0 ? (
-              <div className="px-3 py-4 text-xs text-center text-slate-500 dark:text-slate-400">
-                No facilities match &ldquo;{query}&rdquo;
-              </div>
-            ) : (
-              filteredFacilities.map((fac) => {
-                const isSelected = fac.name === value;
-                return (
-                  <button
-                    key={`${fac.name}-${fac.code}`}
-                    type="button"
-                    onClick={() => {
-                      onSelect(fac);
-                      setOpen(false);
-                      setQuery('');
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-left transition-colors ${
-                      isSelected
-                        ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 font-semibold'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <span className="truncate">
-                      {fac.name}{' '}
-                      <span className="text-slate-400 dark:text-slate-500 font-mono">
-                        ({fac.code})
-                      </span>
-                    </span>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-teal-600 shrink-0 ml-2" />}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
 
 /**
  * Bahmni / OpenMRS 2.x Interoperability Page

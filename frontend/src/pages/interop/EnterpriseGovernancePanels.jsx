@@ -28,6 +28,8 @@ import {
   Badge,
   TextInput,
   Select,
+  TrendBarAreaChart,
+  HorizontalBreakdownChart,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -537,6 +539,40 @@ const EnterpriseGovernancePanels = () => {
                 <div className="text-lg font-bold text-slate-800 dark:text-slate-100">{totals.rejection_rate_pct || 0}%</div>
                 <div className="text-[10px] text-slate-400">{totals.avg_throughput_records_per_sec || 0} rec/s avg</div>
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <TrendBarAreaChart
+                title="Recent Sync Throughput (Imported vs. Row Errors)"
+                subtitle="Latest recorded EMR-to-DHIS2 pipeline runs"
+                primaryLabel="Imported OK"
+                secondaryLabel="Row Errors"
+                data={(analytics?.recent_runs || [])
+                  .slice(0, 14)
+                  .reverse()
+                  .map((r, idx) => ({
+                    label: String(r.created_at || `#${idx + 1}`).slice(5, 10) || `#${idx + 1}`,
+                    primary: Number(r.imported_ok || 0),
+                    secondary: Number(r.row_errors || 0),
+                    meta: r.facility_name || r.system || '',
+                  }))}
+                emptyText="Run an interoperability sync to visualize throughput and error trends."
+              />
+              <HorizontalBreakdownChart
+                title="Facility Sync Comparison"
+                subtitle="Total Tracker records imported and errors by health facility"
+                valueSuffix=" rec"
+                items={Object.entries(analytics?.by_facility || {})
+                  .map(([name, m]) => ({
+                    label: name,
+                    value: Number(m.imported_ok || 0),
+                    errors: Number(m.row_errors || 0),
+                    sublabel: `${m.runs || 0} run${m.runs === 1 ? '' : 's'}`,
+                  }))
+                  .sort((a, b) => b.value - a.value)
+                  .slice(0, 8)}
+                emptyText="No facility sync metrics recorded yet."
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">

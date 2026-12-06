@@ -33,6 +33,7 @@ import { useVisitTypes } from './useVisitTypes';
 import DirectoryPicker from './DirectoryPicker';
 import FileUploadField from './FileUploadField';
 import Dhis2TargetSelector from './Dhis2TargetSelector';
+import SearchableFacilitySelect from './SearchableFacilitySelect';
 
 const SUB_TABS = [
   { id: 'export', label: '1. Export EMR Data', icon: Download },
@@ -302,18 +303,18 @@ const Openmrs3Page = () => {
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Select
+              <SearchableFacilitySelect
+                id="o3-export-facility"
                 label="Target Facility"
                 value={exportForm.facility_name}
-                onChange={(e) => {
-                  const sel = facilities.find((f) => f.name === e.target.value);
+                facilities={facilities}
+                onSelect={(fac) =>
                   setExportForm({
                     ...exportForm,
-                    facility_name: e.target.value,
-                    facility_code: sel ? sel.code : '',
-                  });
-                }}
-                options={facilities.map((fac) => ({ value: fac.name, label: `${fac.name} (${fac.code})` }))}
+                    facility_name: fac.name,
+                    facility_code: fac.code || '',
+                  })
+                }
               />
 
               <div>
@@ -642,18 +643,18 @@ const Openmrs3Page = () => {
             />
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Select
+              <SearchableFacilitySelect
+                id="o3-sync-facility"
                 label="Target Facility"
                 value={syncForm.facility_name}
-                onChange={(e) => {
-                  const sel = facilities.find((f) => f.name === e.target.value);
+                facilities={facilities}
+                onSelect={(fac) =>
                   setSyncForm({
                     ...syncForm,
-                    facility_name: e.target.value,
-                    facility_code: sel ? sel.code : '',
-                  });
-                }}
-                options={facilities.map((fac) => ({ value: fac.name, label: `${fac.name} (${fac.code})` }))}
+                    facility_name: fac.name,
+                    facility_code: fac.code || '',
+                  })
+                }
               />
               <Select
                 label="Visit Type"

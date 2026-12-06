@@ -28,8 +28,12 @@ import {
   AttentionNeeded,
   Tooltip,
   Skeleton,
+  TrendBarAreaChart,
+  DonutMetricChart,
 } from '../ui';
 import { useConnections } from '../context/ConnectionContext';
+import { useAuth } from '../context/AuthContext';
+import { useI18n } from '../context/I18nContext';
 
 /**
  * Operations Dashboard Page
@@ -41,6 +45,8 @@ import { useConnections } from '../context/ConnectionContext';
  * 3. "What do I do next?" -> Quick launch module cards + Test All connections
  */
 const Dashboard = () => {
+  const { authHeader } = useAuth();
+  const { t } = useI18n();
   const {
     summary,
     loading: connLoading,
@@ -58,9 +64,10 @@ const Dashboard = () => {
   // Load backend stats and job executions
   const loadStatsAndJobs = useCallback(async () => {
     try {
+      const headers = authHeader();
       const [statsRes, jobsRes] = await Promise.all([
-        fetch('/api/dashboard/stats'),
-        fetch('/api/jobs'),
+        fetch('/api/dashboard/stats', { headers }),
+        fetch('/api/jobs', { headers }),
       ]);
       if (statsRes.ok) setStats(await statsRes.json());
       if (jobsRes.ok) {
@@ -72,7 +79,7 @@ const Dashboard = () => {
     } finally {
       setLoadingStats(false);
     }
-  }, []);
+  }, [authHeader]);
 
   useEffect(() => {
     loadStatsAndJobs();
@@ -102,12 +109,46 @@ const Dashboard = () => {
     return jobs.filter((j) => (j.status || '').toLowerCase() === 'failed');
   }, [jobs]);
 
+  // 14-day operational execution trend (completed vs failed/cancelled)
+  const dailyTrendData = useMemo(() => {
+    const days = [];
+    const byKey = {};
+    const now = new Date();
+    for (let i = 13; i >= 0; i -= 1) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const iso = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const bucket = { key: iso, label, primary: 0, secondary: 0 };
+      days.push(bucket);
+      byKey[iso] = bucket;
+    }
+    jobs.forEach((j) => {
+      const rawDate = String(j.created_at || j.started_at || '').slice(0, 10);
+      const bucket = byKey[rawDate];
+      if (!bucket) return;
+      const st = String(j.status || '').toLowerCase();
+      if (st === 'completed') bucket.primary += 1;
+      else if (st === 'failed' || st === 'canceled' || st === 'cancelled') bucket.secondary += 1;
+    });
+    return days;
+  }, [jobs]);
+
+  const outcomeSegments = useMemo(
+    () => [
+      { label: 'Completed', value: completedJobsCount, color: '#059669' },
+      { label: 'Failed / Cancelled', value: failedJobsCount, color: '#e11d48' },
+      { label: 'Active / Running', value: runningJobsCount, color: '#0d9488' },
+    ],
+    [completedJobsCount, failedJobsCount, runningJobsCount]
+  );
+
   return (
     <div className="space-y-6 w-full">
       {/* 1. Shared PageHeader with Breadcrumb, Title, and Primary Actions */}
       <PageHeader
-        title="Dashboard"
-        breadcrumbs={[{ label: 'Overview', to: '/' }]}
+        title={t('dashboard.title', 'Dashboard')}
+        breadcrumbs={[{ label: t('nav.overview', 'Overview'), to: '/' }]}
         actions={
           <>
             {/* Refresh Control with Relative Time indicator */}
@@ -139,7 +180,7 @@ const Dashboard = () => {
               size="md"
               className="shadow-xs"
             >
-              {testingAll ? 'Testing Endpoints...' : 'Test all connections'}
+              {testingAll ? t('dashboard.testing', 'Testing Endpoints...') : t('dashboard.testAll', 'Test all connections')}
             </Button>
           </>
         }
@@ -149,7 +190,7 @@ const Dashboard = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {/* KPI 1: Total Executions */}
         <KpiCard
-          title="Total Executions"
+          title={t('dashboard.totalExecutions', 'Total Executions')}
           value={totalJobsCount}
           icon={<Activity className="w-4 h-4" />}
           variant="slate"
@@ -158,7 +199,7 @@ const Dashboard = () => {
 
         {/* KPI 2: Successful Executions with % Rate inline */}
         <KpiCard
-          title="Successful"
+          title={t('dashboard.successful', 'Successful')}
           value={completedJobsCount}
           subtext={`${successRate}%`}
           icon={<CheckCircle2 className="w-4 h-4" />}
@@ -168,7 +209,7 @@ const Dashboard = () => {
 
         {/* KPI 3: Active Workers in Running Threadpool */}
         <KpiCard
-          title="Active Workers"
+          title={t('dashboard.activeWorkers', 'Active Workers')}
           value={runningJobsCount}
           icon={<RefreshCw className={`w-4 h-4 ${runningJobsCount > 0 ? 'animate-spin' : ''}`} />}
           variant="teal"
@@ -184,7 +225,7 @@ const Dashboard = () => {
 
         {/* KPI 4: Configured Servers (5/7 with semantic status colors per Section C) */}
         <KpiCard
-          title="Configured Servers"
+          title={t('dashboard.configuredServers', 'Configured Servers')}
           value={`${summary.connectedCount}/${summary.totalCount}`}
           icon={<Server className="w-4 h-4" />}
           variant={summary.overallHealth === 'operational' ? 'emerald' : summary.overallHealth === 'degraded' ? 'amber' : 'rose'}
@@ -198,6 +239,29 @@ const Dashboard = () => {
         failedJobs={failedJobsList}
         onTestServer={testSingle}
       />
+
+      {/* 3b. Visual Telemetry & Trends Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6">
+        <div className="lg:col-span-8">
+          <TrendBarAreaChart
+            title={t('dashboard.trendTitle', '14-Day Pipeline & Operations Trend')}
+            subtitle={t('dashboard.trendSubtitle', 'Daily completed vs. failed/cancelled jobs across all hub modules')}
+            data={dailyTrendData}
+            primaryLabel="Completed"
+            secondaryLabel="Failed / Cancelled"
+            emptyText="Run a sync, export, or HMIS job to populate 14-day operational trends."
+          />
+        </div>
+        <div className="lg:col-span-4">
+          <DonutMetricChart
+            title={t('dashboard.outcomeTitle', 'Execution Outcome Ratio')}
+            subtitle={t('dashboard.outcomeSubtitle', 'Lifetime job reliability across pipelines')}
+            segments={outcomeSegments}
+            centerValue={`${successRate}%`}
+            centerLabel="Success"
+          />
+        </div>
+      </div>
 
       {/* 4. Two-Column Operational Layout:
           - Left (7 of 12 columns): Recent Operations Table (8 single-row items)

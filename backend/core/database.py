@@ -700,6 +700,156 @@ def update_user_allowed_facilities(user_id: int, allowed_facilities: List[str]) 
     return changed
 
 
+def create_user_account(
+    *,
+    username: str,
+    password: str,
+    role: str = "operator",
+    allowed_facilities: Optional[List[str]] = None,
+    must_change_password: bool = True,
+) -> Dict[str, Any]:
+    clean_username = str(username or "").strip()
+    if len(clean_username) < 3:
+        raise ValueError("Username must be at least 3 characters.")
+    if len(password or "") < 8:
+        raise ValueError("Password must be at least 8 characters.")
+    clean_role = str(role or "operator").strip().lower()
+    if clean_role not in ("admin", "operator", "viewer"):
+        raise ValueError("Role must be 'admin', 'operator', or 'viewer'.")
+    cleaned_facs = [str(x).strip() for x in (allowed_facilities or []) if str(x).strip()] or ["*"]
+
+    conn = get_db_connection()
+    try:
+        existing = conn.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (clean_username,)).fetchone()
+        if existing:
+            raise ValueError(f"Username '{clean_username}' already exists.")
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO users (username, password_hash, role, must_change_password, allowed_facilities, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                clean_username,
+                hash_password(password),
+                clean_role,
+                1 if must_change_password else 0,
+                json.dumps(cleaned_facs),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users WHERE username = ?",
+            (clean_username,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "must_change_password": bool(row["must_change_password"]),
+        "allowed_facilities": parse_allowed_facilities(row["allowed_facilities"]),
+        "created_at": row["created_at"],
+    }
+
+
+def update_user_account(
+    user_id: int,
+    *,
+    role: Optional[str] = None,
+    allowed_facilities: Optional[List[str]] = None,
+    new_password: Optional[str] = None,
+    must_change_password: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    conn = get_db_connection()
+    try:
+        existing = conn.execute(
+            "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users WHERE id = ?",
+            (int(user_id),),
+        ).fetchone()
+        if not existing:
+            return None
+
+        next_role = existing["role"]
+        if role is not None:
+            clean_role = str(role).strip().lower()
+            if clean_role not in ("admin", "operator", "viewer"):
+                raise ValueError("Role must be 'admin', 'operator', or 'viewer'.")
+            if existing["role"] == "admin" and clean_role != "admin":
+                admin_count = conn.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").fetchone()["c"]
+                if int(admin_count) <= 1:
+                    raise ValueError("Cannot demote the last remaining administrator.")
+            next_role = clean_role
+
+        next_facs = (
+            json.dumps([str(x).strip() for x in allowed_facilities if str(x).strip()] or ["*"])
+            if allowed_facilities is not None
+            else existing["allowed_facilities"]
+        )
+        next_must_change = (
+            (1 if must_change_password else 0)
+            if must_change_password is not None
+            else int(existing["must_change_password"] or 0)
+        )
+
+        if new_password is not None and new_password != "":
+            if len(new_password) < 8:
+                raise ValueError("Password must be at least 8 characters.")
+            conn.execute(
+                """
+                UPDATE users
+                SET role = ?, allowed_facilities = ?, password_hash = ?, must_change_password = ?
+                WHERE id = ?
+                """,
+                (next_role, next_facs, hash_password(new_password), next_must_change, int(user_id)),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE users
+                SET role = ?, allowed_facilities = ?, must_change_password = ?
+                WHERE id = ?
+                """,
+                (next_role, next_facs, next_must_change, int(user_id)),
+            )
+        conn.commit()
+        row = conn.execute(
+            "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users WHERE id = ?",
+            (int(user_id),),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "must_change_password": bool(row["must_change_password"]),
+        "allowed_facilities": parse_allowed_facilities(row["allowed_facilities"]),
+        "created_at": row["created_at"],
+    }
+
+
+def delete_user_account(user_id: int) -> bool:
+    conn = get_db_connection()
+    try:
+        existing = conn.execute("SELECT id, role FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if not existing:
+            return False
+        if existing["role"] == "admin":
+            admin_count = conn.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").fetchone()["c"]
+            if int(admin_count) <= 1:
+                raise ValueError("Cannot delete the last remaining administrator.")
+        cur = conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
 def make_watermark_key(system: str, facility_key: str, visit_type: str) -> str:
     return f"{system.strip().lower()}:{facility_key.strip().lower()}:{visit_type.strip().lower()}"
 

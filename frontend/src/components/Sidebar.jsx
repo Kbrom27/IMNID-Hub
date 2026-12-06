@@ -16,7 +16,23 @@ import {
 } from 'lucide-react';
 import { Tooltip } from '../ui';
 import { useConnections } from '../context/ConnectionContext';
+import { useI18n } from '../context/I18nContext';
 import pkg from '../../package.json';
+
+const NAV_LABEL_KEYS = {
+  'Overview': 'nav.overview',
+  'Migration': 'nav.migration',
+  'Data Management': 'nav.dataManagement',
+  'Interoperability': 'nav.interoperability',
+  'Concepts & Forms': 'nav.conceptsForms',
+  'Reporting': 'nav.reporting',
+  'Dashboard': 'nav.dashboard',
+  'Job Monitor': 'nav.jobMonitor',
+  'EMR-DHIS2 Pipelines': 'nav.emrDhis2Pipelines',
+  'OpenMRS 3 Pipeline': 'nav.o3Pipeline',
+  'Bahmni Pipeline': 'nav.bahmniPipeline',
+  'Mediator Control': 'nav.mediatorControl',
+};
 
 const NAV_GROUPS = [
   {
@@ -120,6 +136,8 @@ const NAV_GROUPS = [
 export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
   const location = useLocation();
   const { summary } = useConnections();
+  const { t } = useI18n();
+  const tr = (label) => (NAV_LABEL_KEYS[label] ? t(NAV_LABEL_KEYS[label], label) : label);
 
   // Active open accordion group key (single open group at a time)
   const [openGroup, setOpenGroup] = useState(null);
@@ -183,9 +201,9 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
                   className={`px-3 py-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 select-none ${
                     group.items.length === 1 && group.items[0].subItems ? 'cursor-pointer hover:text-teal-300 transition-colors' : ''
                   }`}
-                  title={group.items.length === 1 && group.items[0].subItems ? `Toggle ${group.title} submenu` : undefined}
+                  title={group.items.length === 1 && group.items[0].subItems ? `Toggle ${tr(group.title)} submenu` : undefined}
                 >
-                  {group.title}
+                  {tr(group.title)}
                 </div>
               )}
               <div className="space-y-0.5">
@@ -222,7 +240,7 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
                             <Icon className="w-4.5 h-4.5 flex-shrink-0 text-slate-400 group-hover:text-slate-200" />
                             {!isCollapsed && (
                               <span className="flex-1 whitespace-nowrap text-left text-sm leading-tight">
-                                {item.label}
+                                {tr(item.label)}
                               </span>
                             )}
 
@@ -289,7 +307,7 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
                                     : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
                                 }`}
                               >
-                                {sub.label}
+                                {tr(sub.label)}
                               </NavLink>
                             );
                           })}
@@ -326,7 +344,7 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
               <Settings className="w-4.5 h-4.5 flex-shrink-0 text-slate-400 group-hover:text-slate-200" />
               {!isCollapsed && (
                 <span className="flex-1 whitespace-nowrap text-left text-sm leading-tight">
-                  Settings & Connections
+                  {t('nav.settings', 'Settings & Connections')}
                 </span>
               )}
             </>

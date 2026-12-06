@@ -4,9 +4,12 @@ from pydantic import BaseModel
 from typing import Callable, List, Optional, Dict, Any
 from backend.core.config import settings
 from backend.core.database import (
+    create_user_account,
+    delete_user_account,
     get_db_connection,
     list_users_summary,
     parse_allowed_facilities,
+    update_user_account,
     update_user_allowed_facilities,
 )
 from backend.core.security import verify_password, create_access_token, decode_access_token
@@ -30,6 +33,21 @@ class ChangePasswordRequest(BaseModel):
 
 class UpdateUserFacilitiesRequest(BaseModel):
     allowed_facilities: List[str]
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    role: str = "operator"
+    allowed_facilities: List[str] = ["*"]
+    must_change_password: bool = True
+
+
+class UpdateUserRequest(BaseModel):
+    role: Optional[str] = None
+    allowed_facilities: Optional[List[str]] = None
+    new_password: Optional[str] = None
+    must_change_password: Optional[bool] = None
 
 
 def get_current_user(
@@ -210,3 +228,57 @@ def set_user_facilities(
     if not updated:
         raise HTTPException(status_code=404, detail=f"User {user_id} not found")
     return {"ok": True, "user_id": user_id, "allowed_facilities": req.allowed_facilities}
+
+
+@router.post("/users")
+def create_user(
+    req: CreateUserRequest,
+    current_user: Dict[str, Any] = Depends(require_admin),
+):
+    try:
+        user = create_user_account(
+            username=req.username,
+            password=req.password,
+            role=req.role,
+            allowed_facilities=req.allowed_facilities,
+            must_change_password=req.must_change_password,
+        )
+        return {"ok": True, "user": user}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/users/{user_id}")
+def update_user(
+    user_id: int,
+    req: UpdateUserRequest,
+    current_user: Dict[str, Any] = Depends(require_admin),
+):
+    try:
+        user = update_user_account(
+            user_id,
+            role=req.role,
+            allowed_facilities=req.allowed_facilities,
+            new_password=req.new_password,
+            must_change_password=req.must_change_password,
+        )
+        if not user:
+            raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+        return {"ok": True, "user": user}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/users/{user_id}")
+def delete_user(
+    user_id: int,
+    current_user: Dict[str, Any] = Depends(require_admin),
+):
+    if int(current_user.get("id") or -1) == int(user_id):
+        raise HTTPException(status_code=400, detail="You cannot delete your own active account.")
+    try:
+        if not delete_user_account(user_id):
+            raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+        return {"ok": True, "deleted_id": user_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

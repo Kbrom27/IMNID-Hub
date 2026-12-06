@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useI18n } from '../context/I18nContext';
 import {
   Server,
   Key,
@@ -13,12 +14,17 @@ import {
   ShieldAlert,
   Edit2,
   X,
-  Terminal
+  Terminal,
+  Users
 } from 'lucide-react';
 import { PageHeader, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button } from '../ui';
+import UserManagementPanel from './UserManagementPanel';
 
 const Settings = () => {
-  const { authHeader, isOperator } = useAuth();
+  const { authHeader, isOperator, user } = useAuth();
+  const { t } = useI18n();
+  const isAdmin = user?.role === 'admin';
+  const [activeTab, setActiveTab] = useState('connections');
   const [connections, setConnections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [testResults, setTestResults] = useState({});
@@ -183,13 +189,54 @@ const Settings = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
-        title="Server Connections & Credentials Vault"
+        title={t('settings.title', 'Settings, Connections & Access Control')}
         breadcrumbs={[
-          { label: 'Overview', to: '/' },
+          { label: t('nav.overview', 'Overview'), to: '/' },
           { label: 'Administration', to: '/settings' },
         ]}
       />
 
+      {isAdmin && (
+        <div
+          role="tablist"
+          aria-label="Administration sections"
+          className="flex flex-wrap gap-2 p-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'connections'}
+            onClick={() => setActiveTab('connections')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'connections'
+                ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Server className="w-4 h-4" />
+            <span>{t('settings.tabConnections', 'Server Connections & Credentials Vault')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'users'}
+            onClick={() => setActiveTab('users')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'users'
+                ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>{t('settings.tabUsers', 'Users, Roles & Facility Access')}</span>
+          </button>
+        </div>
+      )}
+
+      {isAdmin && activeTab === 'users' ? (
+        <UserManagementPanel />
+      ) : (
+        <>
       {!isOperator && (
         <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-sm flex items-center gap-2.5">
           <ShieldAlert className="w-5 h-5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
@@ -586,6 +633,8 @@ const Settings = () => {
           );
         })}
       </div>
+        </>
+      )}
     </div>
   );
 };

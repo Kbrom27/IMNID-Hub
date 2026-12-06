@@ -1505,3 +1505,73 @@ def test_fhir_r4_api_endpoints_metadata_validate_push_audit_and_shr_connection(t
     assert r_audit.json()["resourceType"] == "Bundle"
     assert r_audit.json()["type"] == "collection"
 
+
+def test_admin_user_management_crud_and_safety_guards():
+    from backend.app import app
+
+    init_db()
+    client = TestClient(app)
+    admin_tok = create_access_token({"id": 1, "username": "admin", "role": "admin", "allowed_facilities": ["*"]})
+    op_tok = create_access_token({"id": 2, "username": "op1", "role": "operator", "allowed_facilities": ["ADMT"]})
+    admin_headers = {"Authorization": f"Bearer {admin_tok}"}
+    op_headers = {"Authorization": f"Bearer {op_tok}"}
+
+    # Non-admin must be blocked
+    r_forbid = client.post(
+        "/api/auth/users",
+        json={"username": "blocked_u", "password": "Password123!", "role": "viewer"},
+        headers=op_headers,
+    )
+    assert r_forbid.status_code == 403
+
+    # Create operator with facility scope
+    r_create = client.post(
+        "/api/auth/users",
+        json={
+            "username": "adama_clerk",
+            "password": "Password123!",
+            "role": "operator",
+            "allowed_facilities": ["ADMT", "MKP"],
+            "must_change_password": True,
+        },
+        headers=admin_headers,
+    )
+    assert r_create.status_code == 200
+    created = r_create.json()["user"]
+    uid = created["id"]
+    assert created["username"] == "adama_clerk"
+    assert created["role"] == "operator"
+    assert created["allowed_facilities"] == ["ADMT", "MKP"]
+
+    # Update role, facility scope, and password reset
+    r_upd = client.put(
+        f"/api/auth/users/{uid}",
+        json={
+            "role": "viewer",
+            "allowed_facilities": ["ADMT"],
+            "new_password": "NewPassword456!",
+            "must_change_password": False,
+        },
+        headers=admin_headers,
+    )
+    assert r_upd.status_code == 200
+    updated = r_upd.json()["user"]
+    assert updated["role"] == "viewer"
+    assert updated["allowed_facilities"] == ["ADMT"]
+    assert updated["must_change_password"] is False
+
+    # Verify new password works via login
+    r_login = client.post("/api/auth/login", json={"username": "adama_clerk", "password": "NewPassword456!"})
+    assert r_login.status_code == 200
+    assert r_login.json()["user"]["role"] == "viewer"
+
+    # Admin cannot delete their own account
+    r_self = client.delete("/api/auth/users/1", headers=admin_headers)
+    assert r_self.status_code == 400
+
+    # Delete created account cleanly
+    r_del = client.delete(f"/api/auth/users/{uid}", headers=admin_headers)
+    assert r_del.status_code == 200
+    assert r_del.json()["deleted_id"] == uid
+
+

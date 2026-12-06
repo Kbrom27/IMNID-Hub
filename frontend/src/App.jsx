@@ -2,6 +2,7 @@ import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { I18nProvider } from './context/I18nContext';
 import { ConnectionProvider } from './context/ConnectionContext';
 import { ToastProvider } from './ui/ToastProvider';
 import Layout from './components/Layout';
@@ -48,6 +49,7 @@ import { ErrorBoundary } from './ui';
 function App() {
   return (
     <ThemeProvider>
+      <I18nProvider>
       <ToastProvider>
         <AuthProvider>
           <ConnectionProvider>
@@ -94,6 +96,7 @@ function App() {
       </ConnectionProvider>
     </AuthProvider>
     </ToastProvider>
+    </I18nProvider>
   </ThemeProvider>
 );
 }
