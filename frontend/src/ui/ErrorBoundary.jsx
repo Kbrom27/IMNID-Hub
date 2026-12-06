@@ -37,9 +37,18 @@ class ErrorBoundary extends React.Component {
           </div>
           <div className="flex justify-center gap-3 pt-2">
             <Button
-              variant="secondary"
+              variant="primary"
               size="sm"
               icon={<RotateCcw className="w-3.5 h-3.5" />}
+              onClick={() => {
+                this.setState({ hasError: false, error: null });
+              }}
+            >
+              Retry View
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 this.setState({ hasError: false, error: null });
                 window.location.reload();

@@ -9,6 +9,7 @@ from backend.core.database import (
     get_db_connection,
     list_users_summary,
     parse_allowed_facilities,
+    record_audit_event,
     update_user_account,
     update_user_allowed_facilities,
 )
@@ -151,6 +152,14 @@ def login(req: LoginRequest):
     conn.close()
 
     if not row or not verify_password(req.password, row["password_hash"]):
+        record_audit_event(
+            actor=req.username.strip() or "unknown",
+            category="auth",
+            action="login_failed",
+            target="session",
+            status="failed",
+            details="Invalid username or password",
+        )
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     must_change = bool(row["must_change_password"]) if "must_change_password" in row.keys() else False
@@ -166,6 +175,15 @@ def login(req: LoginRequest):
         "allowed_facilities": allowed_facs,
     }
     token = create_access_token(user_data)
+    record_audit_event(
+        actor=row["username"],
+        role=row["role"],
+        category="auth",
+        action="login_success",
+        target="session",
+        status="success",
+        details="User authenticated",
+    )
     return LoginResponse(access_token=token, must_change_password=must_change, user=user_data)
 
 @router.post("/change-password")
@@ -186,6 +204,15 @@ def change_password(req: ChangePasswordRequest, current_user: Dict[str, Any] = D
 
     from backend.core.database import update_user_password
     update_user_password(user_id, req.new_password)
+    record_audit_event(
+        actor=str(current_user.get("username") or user_id),
+        role=str(current_user.get("role") or ""),
+        category="auth",
+        action="password_changed",
+        target=str(current_user.get("username") or user_id),
+        status="success",
+        details="User updated their password",
+    )
     return {"ok": True, "message": "Password changed successfully"}
 
 @router.get("/me")
@@ -243,6 +270,15 @@ def create_user(
             allowed_facilities=req.allowed_facilities,
             must_change_password=req.must_change_password,
         )
+        record_audit_event(
+            actor=str(current_user.get("username") or "admin"),
+            role=str(current_user.get("role") or "admin"),
+            category="users",
+            action="user_created",
+            target=user["username"],
+            status="success",
+            details=f"role={user['role']}, facilities={','.join(user.get('allowed_facilities') or ['*'])}",
+        )
         return {"ok": True, "user": user}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -264,6 +300,24 @@ def update_user(
         )
         if not user:
             raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+        changes = []
+        if req.role is not None:
+            changes.append(f"role={user['role']}")
+        if req.allowed_facilities is not None:
+            changes.append(f"facilities={','.join(user.get('allowed_facilities') or ['*'])}")
+        if req.new_password:
+            changes.append("password_reset=yes")
+        if req.must_change_password is not None:
+            changes.append(f"must_change_password={bool(req.must_change_password)}")
+        record_audit_event(
+            actor=str(current_user.get("username") or "admin"),
+            role=str(current_user.get("role") or "admin"),
+            category="users",
+            action="user_updated",
+            target=user["username"],
+            status="success",
+            details=", ".join(changes) or "Account updated",
+        )
         return {"ok": True, "user": user}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -279,6 +333,15 @@ def delete_user(
     try:
         if not delete_user_account(user_id):
             raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+        record_audit_event(
+            actor=str(current_user.get("username") or "admin"),
+            role=str(current_user.get("role") or "admin"),
+            category="users",
+            action="user_deleted",
+            target=f"user_id:{user_id}",
+            status="success",
+            details="User account permanently removed",
+        )
         return {"ok": True, "deleted_id": user_id}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

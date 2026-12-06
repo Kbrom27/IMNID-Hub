@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeftRight, Database, Activity, ArrowRight } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
+import { useI18n } from '../../context/I18nContext';
 
 const INTEROP_MODULES = [
   {
@@ -25,6 +26,7 @@ const INTEROP_MODULES = [
 ];
 
 const InteropIndex = () => {
+  const { t } = useI18n();
   const [recentJobs, setRecentJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
 
@@ -43,10 +45,10 @@ const InteropIndex = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
-        title="EMR-DHIS2 Tracker Interoperability"
+        title={t('interop.title', 'EMR-DHIS2 Tracker Interoperability')}
         breadcrumbs={[
-          { label: 'Overview', to: '/' },
-          { label: 'Pipelines', to: '/interop' },
+          { label: t('nav.overview', 'Overview'), to: '/' },
+          { label: t('nav.interoperability', 'Pipelines'), to: '/interop' },
         ]}
       />
 
@@ -81,7 +83,7 @@ const InteropIndex = () => {
       {/* Recent Module Jobs Table (Standardized OperationsTable) */}
       <OperationsTable
         jobs={recentJobs}
-        title="Recent Interoperability Operations"
+        title={t('interop.recentOps', 'Recent Interoperability Operations')}
         limit={5}
         showFilters={false}
       />

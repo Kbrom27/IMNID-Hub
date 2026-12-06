@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Activity, Lock, User, AlertCircle, KeyRound, CheckCircle2 } from 'lucide-react';
+import { useI18n } from '../context/I18nContext';
+import { Lock, User, AlertCircle, KeyRound, CheckCircle2, Languages } from 'lucide-react';
 
 const Login = () => {
   const [username, setUsername] = useState('');
@@ -16,6 +17,7 @@ const Login = () => {
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState('');
 
   const { login, changePassword } = useAuth();
+  const { locale, toggleLocale, t } = useI18n();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -74,7 +76,18 @@ const Login = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950">
+    <div className="relative min-h-screen bg-slate-900 flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950">
+      <div className="absolute top-4 right-4">
+        <button
+          type="button"
+          onClick={toggleLocale}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+          aria-label={t('topbar.switchLanguage', 'Switch language')}
+        >
+          <Languages className="w-3.5 h-3.5 text-teal-400" />
+          <span>{locale === 'am' ? 'አማርኛ / EN' : 'EN / አማርኛ'}</span>
+        </button>
+      </div>
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
         <div className="flex justify-center mb-5">
           <div className="h-28 px-6 py-2.5 rounded-2xl bg-white border border-slate-700/60 shadow-xl shadow-teal-500/10 flex items-center justify-center">
@@ -108,7 +121,7 @@ const Login = () => {
             <form className="space-y-5" onSubmit={handleLoginSubmit}>
               <div>
                 <label htmlFor="login-username" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Username
+                  {t('login.username', 'Username')}
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
@@ -122,14 +135,14 @@ const Login = () => {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     className="block w-full pl-10 pr-3 py-2.5 bg-slate-900/80 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
-                    placeholder="Enter your username"
+                    placeholder={t('login.usernamePlaceholder', 'Enter your username')}
                   />
                 </div>
               </div>
 
               <div>
                 <label htmlFor="login-password" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Password
+                  {t('login.password', 'Password')}
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
@@ -153,11 +166,11 @@ const Login = () => {
                 disabled={loading}
                 className="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-teal-500 disabled:opacity-50 transition cursor-pointer"
               >
-                {loading ? 'Authenticating...' : 'Sign In'}
+                {loading ? t('login.authenticating', 'Authenticating...') : t('login.signIn', 'Sign In')}
               </button>
 
               <p className="mt-4 text-center text-xs text-slate-500">
-                Contact your administrator for access
+                {t('login.contactAdmin', 'Contact your administrator for access')}
               </p>
             </form>
           ) : (

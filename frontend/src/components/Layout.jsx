@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Outlet, useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import PageFooter from './PageFooter';
+import ActiveJobsTray from './ActiveJobsTray';
+import KeyboardShortcutsModal from './KeyboardShortcutsModal';
+import { ErrorBoundary } from '../ui';
 import { useI18n } from '../context/I18nContext';
 
 /**
@@ -12,16 +15,55 @@ import { useI18n } from '../context/I18nContext';
  * - Inner frame below Topbar: Collapsible Sidebar + Scrollable Content Main
  * - Fluid 1440px content container with equal 24-32px padding and unified PageFooter
  */
+const DEFAULT_SIDEBAR_WIDTH = 280;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 460;
+
+const clampSidebarWidth = (w) => {
+  const num = Number(w);
+  if (!Number.isFinite(num)) return DEFAULT_SIDEBAR_WIDTH;
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(num)));
+};
+
 const Layout = () => {
   const { t } = useI18n();
+  const location = useLocation();
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(() => {
     return localStorage.getItem('imnid_sidebar_collapsed') === 'true';
   });
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = localStorage.getItem('imnid_sidebar_width');
+    return saved ? clampSidebarWidth(saved) : DEFAULT_SIDEBAR_WIDTH;
+  });
 
-  const handleToggleCollapse = (val) => {
-    setIsCollapsed(val);
-    localStorage.setItem('imnid_sidebar_collapsed', String(val));
+  const handleToggleCollapse = useCallback((val) => {
+    setIsCollapsed((prev) => {
+      const next = typeof val === 'boolean' ? val : !prev;
+      localStorage.setItem('imnid_sidebar_collapsed', String(next));
+      return next;
+    });
+  }, []);
+
+  // Global `[` keyboard shortcut to collapse/expand sidebar when not typing
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target?.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      if (e.key === '[') {
+        e.preventDefault();
+        handleToggleCollapse();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleCollapse]);
+
+  const handleSidebarWidthChange = (nextWidth) => {
+    const clamped = clampSidebarWidth(nextWidth);
+    setSidebarWidth(clamped);
+    localStorage.setItem('imnid_sidebar_width', String(clamped));
   };
 
   return (
@@ -46,17 +88,25 @@ const Layout = () => {
           setIsMobileOpen={setIsMobileOpen}
           isCollapsed={isCollapsed}
           setIsCollapsed={handleToggleCollapse}
+          sidebarWidth={sidebarWidth}
+          onSidebarWidthChange={handleSidebarWidthChange}
         />
 
         <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
           <main id="main-content" tabIndex={-1} className="flex-1 px-4 sm:px-6 lg:px-8 py-6 w-full focus:outline-none">
             <div className="w-full max-w-[1440px] mx-auto space-y-6">
-              <Outlet />
+              <ErrorBoundary key={location.pathname}>
+                <Outlet />
+              </ErrorBoundary>
             </div>
           </main>
           <PageFooter />
         </div>
       </div>
+
+      {/* Global Floating Background Operations Tray & Keyboard Shortcuts Guide */}
+      <ActiveJobsTray />
+      <KeyboardShortcutsModal />
     </div>
   );
 };

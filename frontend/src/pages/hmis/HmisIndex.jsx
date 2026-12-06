@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { FileSpreadsheet, Baby, ArrowRight, Layers, BarChart2, BookOpen } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
+import { useI18n } from '../../context/I18nContext';
 
 const HMIS_GROUPS = [
   {
@@ -51,6 +52,7 @@ const HMIS_GROUPS = [
 ];
 
 const HmisIndex = () => {
+  const { t } = useI18n();
   const [recentJobs, setRecentJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
 
@@ -69,10 +71,10 @@ const HmisIndex = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
-        title="HMIS Reporting & Analytics"
+        title={t('hmis.title', 'HMIS Reporting & Analytics')}
         breadcrumbs={[
-          { label: 'Overview', to: '/' },
-          { label: 'HMIS Reporting', to: '/hmis' },
+          { label: t('nav.overview', 'Overview'), to: '/' },
+          { label: t('nav.hmisReporting', 'HMIS Reporting'), to: '/hmis' },
         ]}
       />
 
@@ -125,7 +127,7 @@ const HmisIndex = () => {
       {/* Recent Operations */}
       <OperationsTable
         jobs={recentJobs}
-        title="Recent HMIS Reporting Operations"
+        title={t('hmis.recentOps', 'Recent HMIS Reporting Operations')}
         limit={5}
         showFilters={false}
       />

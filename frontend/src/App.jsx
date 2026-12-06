@@ -4,9 +4,11 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { I18nProvider } from './context/I18nContext';
 import { ConnectionProvider } from './context/ConnectionContext';
+import { ActiveJobsProvider } from './context/ActiveJobsContext';
 import { ToastProvider } from './ui/ToastProvider';
 import Layout from './components/Layout';
-import { Spinner } from './ui';
+import SessionGuardController from './components/SessionGuardModals';
+import { Spinner, ErrorBoundary } from './ui';
 
 // Lazy-loaded route chunks
 const Login = lazy(() => import('./pages/Login'));
@@ -41,10 +43,13 @@ const ProtectedRoute = ({ children }) => {
   if (!token) {
     return <Navigate to="/login" replace />;
   }
-  return children;
+  return (
+    <>
+      {children}
+      <SessionGuardController />
+    </>
+  );
 };
-
-import { ErrorBoundary } from './ui';
 
 function App() {
   return (
@@ -52,6 +57,7 @@ function App() {
       <I18nProvider>
       <ToastProvider>
         <AuthProvider>
+          <ActiveJobsProvider>
           <ConnectionProvider>
             <BrowserRouter>
             <ErrorBoundary>
@@ -94,6 +100,7 @@ function App() {
           </ErrorBoundary>
         </BrowserRouter>
       </ConnectionProvider>
+      </ActiveJobsProvider>
     </AuthProvider>
     </ToastProvider>
     </I18nProvider>

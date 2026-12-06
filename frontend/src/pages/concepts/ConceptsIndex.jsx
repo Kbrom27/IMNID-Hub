@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Layers, Server, ArrowRight } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
+import { useI18n } from '../../context/I18nContext';
 
 const CONCEPTS_MODULES = [
   {
@@ -19,6 +20,7 @@ const CONCEPTS_MODULES = [
 ];
 
 const ConceptsIndex = () => {
+  const { t } = useI18n();
   const [recentJobs, setRecentJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
 
@@ -37,10 +39,10 @@ const ConceptsIndex = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
-        title="Concepts & Forms"
+        title={t('concepts.title', 'Concepts & Forms')}
         breadcrumbs={[
-          { label: 'Overview', to: '/' },
-          { label: 'Concepts & Forms', to: '/concepts' },
+          { label: t('nav.overview', 'Overview'), to: '/' },
+          { label: t('concepts.title', 'Concepts & Forms'), to: '/concepts' },
         ]}
       />
 
@@ -75,7 +77,7 @@ const ConceptsIndex = () => {
       {/* Recent Module Jobs Table */}
       <OperationsTable
         jobs={recentJobs}
-        title="Recent Concepts & Forms Operations"
+        title={t('concepts.recentOps', 'Recent Concepts & Forms Operations')}
         limit={8}
         showFilters={false}
       />

@@ -17,6 +17,7 @@ const FOCUSABLE_SELECTOR = [
  */
 const Modal = ({
   isOpen,
+  open,
   onClose,
   title,
   description,
@@ -25,12 +26,15 @@ const Modal = ({
   size = 'md',
   className = '',
 }) => {
+  const visible = isOpen ?? open ?? false;
   const dialogRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const titleId = useId();
   const descId = useId();
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!visible) return;
 
     const previouslyFocused = document.activeElement;
     document.body.style.overflow = 'hidden';
@@ -45,7 +49,7 @@ const Modal = ({
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current?.();
         return;
       }
       if (e.key === 'Tab') {
@@ -72,6 +76,18 @@ const Modal = ({
     document.addEventListener('keydown', handleKeyDown);
 
     const focusTimer = setTimeout(() => {
+      if (!dialogRef.current) return;
+      // Don't hijack focus if the user already focused a field inside the dialog
+      if (dialogRef.current.contains(document.activeElement) && document.activeElement !== dialogRef.current) {
+        return;
+      }
+      const firstInput = dialogRef.current.querySelector(
+        'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])'
+      );
+      if (firstInput) {
+        firstInput.focus();
+        return;
+      }
       const focusable = getFocusable();
       if (focusable.length > 0) {
         focusable[0].focus();
@@ -88,9 +104,9 @@ const Modal = ({
         previouslyFocused.focus();
       }
     };
-  }, [isOpen, onClose]);
+  }, [visible]);
 
-  if (!isOpen) return null;
+  if (!visible) return null;
 
   const sizes = {
     sm: 'max-w-md',

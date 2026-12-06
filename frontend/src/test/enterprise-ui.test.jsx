@@ -1,12 +1,41 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import Modal from '../ui/Modal';
 import JobPanel from '../ui/JobPanel';
+import LogViewer from '../ui/LogViewer';
 import { ToastProvider } from '../ui/ToastProvider';
 import { TrendBarAreaChart, DonutMetricChart, HorizontalBreakdownChart } from '../ui/Charts';
 import SearchableFacilitySelect from '../pages/interop/SearchableFacilitySelect';
 import { I18nProvider, useI18n } from '../context/I18nContext';
+import Sidebar from '../components/Sidebar';
+import { SessionExpiryModal } from '../components/SessionGuardModals';
+import KeyboardShortcutsModal from '../components/KeyboardShortcutsModal';
+import ActiveJobsTray from '../components/ActiveJobsTray';
+import UserManagementPanel from '../pages/UserManagementPanel';
+import ActiveJobsContext from '../context/ActiveJobsContext';
+
+vi.mock('../context/ConnectionContext', () => ({
+  useConnections: () => ({ summary: { connectedCount: 0, totalCount: 0, list: [] } }),
+}));
+
+const { STABLE_AUTH_CONTEXT } = vi.hoisted(() => {
+  const stableAuthHeader = () => ({ Authorization: 'Bearer test-token' });
+  return {
+    STABLE_AUTH_CONTEXT: {
+      user: { id: 1, username: 'admin', role: 'admin' },
+      token: 'test-token',
+      isViewer: false,
+      isOperator: true,
+      authHeader: stableAuthHeader,
+    },
+  };
+});
+
+vi.mock('../context/AuthContext', () => ({
+  useAuth: () => STABLE_AUTH_CONTEXT,
+}));
 
 afterEach(() => {
   cleanup();
@@ -128,6 +157,39 @@ describe('Modal WAI-ARIA Accessibility & Focus Trap', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves input focus across re-renders when typing multiple characters with an inline onClose handler', async () => {
+    const FormInModal = () => {
+      const [val, setVal] = React.useState('');
+      const [open, setOpen] = React.useState(true);
+      return (
+        <Modal isOpen={open} onClose={() => setOpen(false)} title="Create New User">
+          <input
+            aria-label="Username"
+            value={val}
+            onChange={(e) => setVal(e.target.value)}
+          />
+          <input aria-label="Password" type="password" />
+        </Modal>
+      );
+    };
+
+    render(<FormInModal />);
+    const pwInput = screen.getByLabelText('Password');
+    pwInput.focus();
+    expect(document.activeElement).toBe(pwInput);
+
+    const userInput = screen.getByLabelText('Username');
+    userInput.focus();
+    fireEvent.change(userInput, { target: { value: 'a' } });
+    await new Promise((r) => setTimeout(r, 35));
+    expect(document.activeElement).toBe(userInput);
+
+    fireEvent.change(userInput, { target: { value: 'adama_clerk' } });
+    await new Promise((r) => setTimeout(r, 35));
+    expect(document.activeElement).toBe(userInput);
+    expect(userInput).toHaveValue('adama_clerk');
+  });
 });
 
 describe('I18nContext (English / Amharic)', () => {
@@ -218,6 +280,252 @@ describe('JobPanel Universal Resume from Checkpoint', () => {
       ]);
     } finally {
       window.removeEventListener('imnid:job-resumed', onEvent);
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('Draggable Resizable Sidebar', () => {
+  it('expands, snaps to collapsed when dragged narrow, and resets on double-click', () => {
+    const setIsCollapsed = vi.fn();
+    const onSidebarWidthChange = vi.fn();
+
+    render(
+      <MemoryRouter>
+        <I18nProvider>
+          <Sidebar
+            isMobileOpen={false}
+            setIsMobileOpen={vi.fn()}
+            isCollapsed={false}
+            setIsCollapsed={setIsCollapsed}
+            sidebarWidth={280}
+            onSidebarWidthChange={onSidebarWidthChange}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    );
+
+    const handle = screen.getByRole('separator', { name: /Resize navigation sidebar/i });
+    expect(handle).toHaveAttribute('aria-valuenow', '280');
+
+    // Drag right to expand to 360px
+    fireEvent.mouseDown(handle, { button: 0, clientX: 280 });
+    fireEvent.mouseMove(window, { clientX: 360 });
+    expect(setIsCollapsed).toHaveBeenCalledWith(false);
+    expect(onSidebarWidthChange).toHaveBeenCalledWith(360);
+
+    // Drag far left below 140px threshold -> snaps collapsed
+    fireEvent.mouseMove(window, { clientX: 110 });
+    expect(setIsCollapsed).toHaveBeenCalledWith(true);
+
+    // Drag back right past 140px -> expands again
+    fireEvent.mouseMove(window, { clientX: 240 });
+    expect(setIsCollapsed).toHaveBeenLastCalledWith(false);
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(240);
+
+    fireEvent.mouseUp(window);
+
+    // Double-click resets cleanly to default 280px
+    fireEvent.doubleClick(handle);
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(280);
+  });
+});
+
+describe('Enterprise LogViewer (Search, Level Filters & Windowed Rendering)', () => {
+  it('filters by severity, highlights search hits, and windows 1,200+ lines for performance', () => {
+    const bulkLogs = Array.from({ length: 1200 }, (_, i) => {
+      if (i === 1190) return '[ERROR] Network timeout syncing patient ADMT-999';
+      if (i === 1191) return '[WARN] Retrying batch 42 after backoff';
+      return `[INFO] Synced record #${i + 1} with 0 errors`;
+    });
+
+    render(<LogViewer logs={bulkLogs} title="Bulk Sync Stream" />);
+
+    // Windowed tail banner renders when > 500 lines
+    expect(screen.getByText(/Showing latest 500 of 1,200 lines/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Load 500 earlier/i })).toBeInTheDocument();
+
+    // Zero-error INFO lines must NOT be misclassified as ERROR
+    expect(screen.getByRole('button', { name: 'Errors (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Warnings (1)' })).toBeInTheDocument();
+
+    // Filter to Errors only
+    fireEvent.click(screen.getByRole('button', { name: 'Errors (1)' }));
+    expect(screen.getByText(/Network timeout syncing patient ADMT-999/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Retrying batch 42/i)).not.toBeInTheDocument();
+
+    // Reset to All and search
+    fireEvent.click(screen.getByRole('button', { name: /All \(1200\)/i }));
+    const searchBox = screen.getByLabelText('Search log lines');
+    fireEvent.change(searchBox, { target: { value: 'batch 42' } });
+    expect(screen.getByText('batch 42')).toBeInTheDocument();
+    expect(screen.getByText('1 / 1200 lines')).toBeInTheDocument();
+  });
+});
+
+describe('SessionExpiryModal & KeyboardShortcutsModal', () => {
+  it('shows 60s countdown warning and triggers Stay Signed In / Sign Out callbacks', () => {
+    const onExtend = vi.fn();
+    const onLogout = vi.fn();
+    render(
+      <I18nProvider>
+        <SessionExpiryModal secondsRemaining={45} onExtend={onExtend} onLogout={onLogout} />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText('45s')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Stay Signed In/i }));
+    expect(onExtend).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign Out/i }));
+    expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens KeyboardShortcutsModal on ? keypress outside inputs and closes on Escape', () => {
+    render(
+      <I18nProvider>
+        <input aria-label="Regular field" />
+        <KeyboardShortcutsModal />
+      </I18nProvider>
+    );
+
+    // Pressing ? while focused inside an input must NOT open shortcuts
+    const input = screen.getByLabelText('Regular field');
+    input.focus();
+    fireEvent.keyDown(input, { key: '?' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Pressing ? on window opens shortcuts modal
+    input.blur();
+    fireEvent.keyDown(window, { key: '?' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText(/Open Command Palette/i)).toBeInTheDocument();
+
+    // Escape closes modal
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('ActiveJobsTray (Global Floating Operations Dock)', () => {
+  it('renders running jobs and resumable checkpoints and invokes resumeJob', async () => {
+    const resumeJob = vi.fn(async () => 'job-new-99');
+    const cancelJob = vi.fn();
+    render(
+      <MemoryRouter>
+        <I18nProvider>
+          <ActiveJobsContext.Provider
+            value={{
+              jobs: [],
+              runningJobs: [
+                { id: 'run-11112222', action: 'o3_full_sync', module: 'interop', status: 'running', progress: 64, message: 'Syncing newborns' },
+              ],
+              recentResumableJobs: [
+                {
+                  id: 'fail-33334444',
+                  action: 'export_all_concepts',
+                  module: 'concepts',
+                  status: 'failed',
+                  can_resume: true,
+                  checkpoint_summary: { items_done: 20000 },
+                },
+              ],
+              isTrayOpen: true,
+              setIsTrayOpen: vi.fn(),
+              toggleTray: vi.fn(),
+              refreshJobs: vi.fn(),
+              cancelJob,
+              resumeJob,
+            }}
+          >
+            <ActiveJobsTray />
+          </ActiveJobsContext.Provider>
+        </I18nProvider>
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('o3_full_sync')).toBeInTheDocument();
+    expect(screen.getByText('64%')).toBeInTheDocument();
+    expect(screen.getByText(/20,000 items saved/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
+    await vi.waitFor(() => {
+      expect(resumeJob).toHaveBeenCalledWith(expect.objectContaining({ id: 'fail-33334444' }));
+    });
+  });
+});
+
+describe('UserManagementPanel (Inline Validation & Searchable Facility Multi-Select)', () => {
+  it('validates duplicate usernames/short passwords and lets admins pick facilities', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/api/auth/users')) {
+        return {
+          ok: true,
+          json: async () => ({
+            users: [
+              { id: 1, username: 'admin', role: 'admin', allowed_facilities: ['*'], must_change_password: false, created_at: '2026-01-01' },
+            ],
+          }),
+        };
+      }
+      if (String(url).includes('/api/v1/interop/facilities')) {
+        return {
+          ok: true,
+          json: async () => ({
+            facilities: [
+              { code: 'ADMT', name: 'Adama Teaching Hospital', region: 'Oromia' },
+              { code: 'MKP', name: 'Meki Primary Hospital', region: 'Oromia' },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    try {
+      render(
+        <I18nProvider>
+          <ToastProvider>
+            <UserManagementPanel />
+          </ToastProvider>
+        </I18nProvider>
+      );
+
+      await vi.waitFor(() => {
+        expect(screen.getAllByText('admin').length).toBeGreaterThanOrEqual(1);
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /New User/i }));
+
+      const usernameInput = screen.getByLabelText(/Username/i);
+      const passwordInput = screen.getByLabelText(/Initial Password/i);
+      const submitBtn = screen.getByRole('button', { name: /Create Account/i });
+
+      // Duplicate username shows inline validation & keeps submit disabled
+      fireEvent.change(usernameInput, { target: { value: 'admin' } });
+      expect(screen.getByText(/Username "admin" already exists/i)).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+
+      // Valid username + short password still invalid
+      fireEvent.change(usernameInput, { target: { value: 'meki_operator' } });
+      fireEvent.change(passwordInput, { target: { value: 'short' } });
+      expect(screen.getByText(/Password must be at least 8 characters/i)).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+
+      // Strong password enables Create Account
+      fireEvent.change(passwordInput, { target: { value: 'StrongPass#2026' } });
+      expect(screen.getByText('Strong')).toBeInTheDocument();
+      expect(submitBtn).not.toBeDisabled();
+
+      // Uncheck All Facilities (*) to reveal searchable facility multi-select
+      const allFacCheckbox = screen.getByRole('checkbox', { name: /All Facilities/i });
+      fireEvent.click(allFacCheckbox);
+      const facSearch = screen.getByLabelText('Search facilities');
+      fireEvent.change(facSearch, { target: { value: 'Meki' } });
+      expect(screen.getByText('Meki Primary Hospital')).toBeInTheDocument();
+      expect(screen.queryByText('Adama Teaching Hospital')).not.toBeInTheDocument();
+    } finally {
       globalThis.fetch = origFetch;
     }
   });

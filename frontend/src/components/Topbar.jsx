@@ -15,11 +15,13 @@ import {
   X,
   ExternalLink,
   Languages,
+  Keyboard,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
 import { useConnections } from '../context/ConnectionContext';
+import { useActiveJobs } from '../context/ActiveJobsContext';
 import { Tooltip } from '../ui';
 import CommandPalette from './CommandPalette';
 
@@ -38,17 +40,18 @@ import CommandPalette from './CommandPalette';
  * - Restyled for dark surface with WCAG AA contrast, light text, visible focus rings
  */
 export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
-  const { user, logout, changePassword, authHeader } = useAuth();
+  const { user, logout, changePassword } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { locale, toggleLocale, t } = useI18n();
-  const { summary, loading: connLoading, secondsAgo, testSingle, testAll, testingAll } = useConnections();
+  const { summary, secondsAgo, testSingle, testAll, testingAll } = useConnections();
+  const { jobs, runningJobs, recentResumableJobs, isTrayOpen, toggleTray } = useActiveJobs();
   const navigate = useNavigate();
 
   const [showConnPopover, setShowConnPopover] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showBellPopover, setShowBellPopover] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
-  const [recentJobs, setRecentJobs] = useState([]);
+  const recentJobs = jobs.slice(0, 6);
 
   // Change password modal state
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -74,29 +77,6 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
-
-  // Fetch recent jobs for notifications dropdown
-  useEffect(() => {
-    let mounted = true;
-    const fetchJobs = async () => {
-      try {
-        const res = await fetch('/api/jobs', { headers: authHeader() });
-        if (res.ok && mounted) {
-          const data = await res.json();
-          const list = Array.isArray(data) ? data : data.jobs || [];
-          setRecentJobs(list.slice(0, 5));
-        }
-      } catch {
-        // graceful ignore
-      }
-    };
-    fetchJobs();
-    const timer = setInterval(fetchJobs, 25000);
-    return () => {
-      mounted = false;
-      clearInterval(timer);
-    };
-  }, [authHeader]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -144,8 +124,9 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
     }
   };
 
-  const hasRunningJobs = recentJobs.some((j) => j.status === 'running');
+  const hasRunningJobs = runningJobs.length > 0;
   const hasFailedJobs = recentJobs.some((j) => j.status === 'failed');
+  const attentionCount = runningJobs.length + recentResumableJobs.length;
 
   const handleToggleClick = () => {
     if (window.innerWidth < 1024) {
@@ -248,6 +229,29 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
             >
               <Search className="w-4 h-4 text-slate-300" />
             </button>
+
+            {/* 1.5 Active Background Jobs Tray Pill */}
+            {attentionCount > 0 && (
+              <button
+                type="button"
+                onClick={toggleTray}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 cursor-pointer ${
+                  isTrayOpen
+                    ? 'bg-teal-500/25 text-teal-200 border-teal-400/60'
+                    : hasRunningJobs
+                    ? 'bg-teal-500/15 text-teal-300 border-teal-500/40 hover:bg-teal-500/25'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25'
+                }`}
+                title={t('tray.title', 'Background Operations')}
+                aria-label={t('tray.openActiveJobs', 'Toggle active background jobs tray')}
+                aria-expanded={isTrayOpen}
+              >
+                <Activity className={`w-3.5 h-3.5 ${hasRunningJobs ? 'animate-pulse text-teal-300' : 'text-amber-300'}`} />
+                <span className="tabular-nums">
+                  {hasRunningJobs ? `${runningJobs.length} ${t('tray.running', 'running')}` : `${recentResumableJobs.length} ${t('tray.resumableShort', 'resumable')}`}
+                </span>
+              </button>
+            )}
 
             {/* 2. Connection Status Pill & Popover (Single Source of Truth) */}
             <div className="relative" ref={popoverRef}>
@@ -434,7 +438,15 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                       </p>
                     ) : (
                       recentJobs.map((j) => (
-                        <div key={j.id} className="py-2.5 flex items-start gap-2.5">
+                        <button
+                          type="button"
+                          key={j.id}
+                          onClick={() => {
+                            setShowBellPopover(false);
+                            navigate(`/jobs?job=${encodeURIComponent(j.id)}`);
+                          }}
+                          className="w-full text-left py-2.5 px-1.5 -mx-1.5 rounded-lg hover:bg-slate-800/70 transition-colors flex items-start gap-2.5 cursor-pointer"
+                        >
                           <span
                             className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${
                               j.status === 'completed'
@@ -454,7 +466,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                               {j.module} · {j.status}
                             </div>
                           </div>
-                        </div>
+                        </button>
                       ))
                     )}
                   </div>
@@ -531,12 +543,29 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                       type="button"
                       onClick={() => {
                         setShowUserMenu(false);
+                        window.dispatchEvent(new CustomEvent('imnid:open-shortcuts'));
+                      }}
+                      className="w-full text-left px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Keyboard className="w-4 h-4 text-slate-400" />
+                        <span>{t('shortcuts.title', 'Keyboard Shortcuts')}</span>
+                      </span>
+                      <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-800 border border-slate-700 rounded text-slate-400">
+                        ?
+                      </kbd>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUserMenu(false);
                         setShowPasswordModal(true);
                       }}
-                      className="w-full text-left px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white flex items-center gap-2"
+                      className="w-full text-left px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white flex items-center gap-2 cursor-pointer"
                     >
                       <KeyRound className="w-4 h-4 text-slate-400" />
-                      <span>Change Password</span>
+                      <span>{t('topbar.changePassword', 'Change Password')}</span>
                     </button>
 
                     <button
@@ -546,10 +575,10 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                         logout();
                         navigate('/login');
                       }}
-                      className="w-full text-left px-4 py-2 text-xs font-medium text-rose-400 hover:bg-slate-800 flex items-center gap-2"
+                      className="w-full text-left px-4 py-2 text-xs font-medium text-rose-400 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
                     >
                       <LogOut className="w-4 h-4 text-rose-400" />
-                      <span>Sign Out</span>
+                      <span>{t('topbar.signOut', 'Sign Out')}</span>
                     </button>
                   </div>
                 </div>

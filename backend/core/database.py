@@ -273,6 +273,20 @@ def init_db():
             pass
 
     cursor.execute("""
+    CREATE TABLE IF NOT EXISTS security_audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor TEXT NOT NULL,
+        role TEXT DEFAULT '',
+        category TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT DEFAULT '',
+        status TEXT DEFAULT 'success',
+        details TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
     CREATE TABLE IF NOT EXISTS interop_facilities (
         code TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -922,4 +936,77 @@ def delete_watermark(watermark_key: str) -> bool:
     ok = cur.rowcount > 0
     conn.close()
     return ok
+
+
+def record_audit_event(
+    *,
+    actor: str,
+    role: str = "",
+    category: str = "system",
+    action: str,
+    target: str = "",
+    status: str = "success",
+    details: str = "",
+) -> None:
+    """Append an immutable administrative/security audit trail record."""
+    try:
+        conn = get_db_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO security_audit_logs (actor, role, category, action, target, status, details, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(actor or "system")[:120],
+                    str(role or "")[:40],
+                    str(category or "system")[:60],
+                    str(action or "")[:120],
+                    str(target or "")[:200],
+                    str(status or "success")[:32],
+                    str(details or "")[:1000],
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        # Never break primary request flow if audit logging hits a transient lock
+        pass
+
+
+def list_audit_events(
+    *,
+    category: Optional[str] = None,
+    actor: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 200,
+) -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    try:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if category and category.strip() and category.strip().lower() != "all":
+            clauses.append("LOWER(category) = ?")
+            params.append(category.strip().lower())
+        if actor and actor.strip():
+            clauses.append("LOWER(actor) LIKE ?")
+            params.append(f"%{actor.strip().lower()}%")
+        if search and search.strip():
+            q = f"%{search.strip().lower()}%"
+            clauses.append(
+                "(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(target) LIKE ? OR LOWER(details) LIKE ?)"
+            )
+            params.extend([q, q, q, q])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        lim = max(1, min(int(limit or 200), 1000))
+        params.append(lim)
+        rows = conn.execute(
+            f"SELECT * FROM security_audit_logs {where_sql} ORDER BY id DESC LIMIT ?",
+            tuple(params),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
 

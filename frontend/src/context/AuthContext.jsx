@@ -2,22 +2,31 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 
 const AuthContext = createContext(null);
 
-// 10 minutes of user inactivity timeout
+// 10 minutes of user inactivity timeout; warn 60 seconds prior
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+const WARNING_THRESHOLD_MS = 60 * 1000;
 
 export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(() => localStorage.getItem('imnid_token'));
   const [user, setUser] = useState(() => {
     const saved = localStorage.getItem('imnid_user');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
   const [loading, setLoading] = useState(true);
+  const [sessionWarningSeconds, setSessionWarningSeconds] = useState(null);
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const warningActiveRef = useRef(false);
 
   const logout = useCallback((reason) => {
     setToken(null);
     setUser(null);
+    setSessionWarningSeconds(null);
+    warningActiveRef.current = false;
     localStorage.removeItem('imnid_token');
     localStorage.removeItem('imnid_user');
     localStorage.removeItem('imnid_last_activity');
@@ -25,6 +34,55 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('imnid_session_reason', reason);
     } else {
       localStorage.removeItem('imnid_session_reason');
+    }
+  }, []);
+
+  // Global 401 response interceptor for authenticated /api/* requests
+  useEffect(() => {
+    if (!token || typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+    const originalFetch = window.fetch.bind(window);
+    const interceptedFetch = async (...args) => {
+      const response = await originalFetch(...args);
+      if (response && response.status === 401 && tokenRef.current) {
+        const reqUrl = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+        const isAuthEndpoint =
+          reqUrl.includes('/api/auth/login') || reqUrl.includes('/api/auth/change-password');
+        if (reqUrl.includes('/api/') && !isAuthEndpoint) {
+          logout('Your session has expired or been revoked. Please sign in again.');
+        }
+      }
+      return response;
+    };
+    window.fetch = interceptedFetch;
+    return () => {
+      if (window.fetch === interceptedFetch) {
+        window.fetch = originalFetch;
+      }
+    };
+  }, [token, logout]);
+
+  const extendSession = useCallback(async () => {
+    localStorage.setItem('imnid_last_activity', Date.now().toString());
+    warningActiveRef.current = false;
+    setSessionWarningSeconds(null);
+    if (!tokenRef.current) return;
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tokenRef.current}`,
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.access_token) {
+          setToken(data.access_token);
+          localStorage.setItem('imnid_token', data.access_token);
+        }
+      }
+    } catch {
+      // non-fatal; local activity timestamp already extended
     }
   }, []);
 
@@ -50,25 +108,36 @@ export const AuthProvider = ({ children }) => {
     }
   }, [token, logout]);
 
-  // 10-Minute Inactivity Auto-Logout Monitor
+  // 10-Minute Inactivity Auto-Logout Monitor with 60-Second Warning Countdown
   useEffect(() => {
     if (!token) return;
 
     const recordActivity = () => {
+      // Once the warning modal is visible, require clicking "Stay Signed In" so accidental mouse wobble doesn't silently hide it
+      if (warningActiveRef.current) return;
       localStorage.setItem('imnid_last_activity', Date.now().toString());
     };
 
     // Initialize activity timestamp
-    recordActivity();
+    localStorage.setItem('imnid_last_activity', Date.now().toString());
 
-    // Check every 10 seconds if user has been inactive for 10 minutes
+    // Check every second when close to expiry so countdown ticks smoothly
     const checkInterval = setInterval(() => {
       const now = Date.now();
       const lastActivity = parseInt(localStorage.getItem('imnid_last_activity') || `${now}`, 10);
-      if (now - lastActivity >= INACTIVITY_TIMEOUT_MS) {
+      const remainingMs = INACTIVITY_TIMEOUT_MS - (now - lastActivity);
+      if (remainingMs <= 0) {
+        warningActiveRef.current = false;
+        setSessionWarningSeconds(null);
         logout('Your session has expired due to 10 minutes of inactivity. Please sign in again.');
+      } else if (remainingMs <= WARNING_THRESHOLD_MS) {
+        warningActiveRef.current = true;
+        setSessionWarningSeconds(Math.max(1, Math.ceil(remainingMs / 1000)));
+      } else if (warningActiveRef.current) {
+        warningActiveRef.current = false;
+        setSessionWarningSeconds(null);
       }
-    }, 10000);
+    }, 1000);
 
     // Activity events to track
     const events = ['mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
@@ -149,7 +218,7 @@ export const AuthProvider = ({ children }) => {
     return true;
   };
 
-  const authHeader = () => token ? { 'Authorization': `Bearer ${token}` } : {};
+  const authHeader = useCallback(() => (token ? { Authorization: `Bearer ${token}` } : {}), [token]);
 
   return (
     <AuthContext.Provider value={{
@@ -160,6 +229,8 @@ export const AuthProvider = ({ children }) => {
       changePassword,
       logout,
       authHeader,
+      sessionWarningSeconds,
+      extendSession,
       isAdmin: user?.role === 'admin',
       isOperator: user?.role === 'operator' || user?.role === 'admin',
       isViewer: user?.role === 'viewer'

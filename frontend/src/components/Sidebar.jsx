@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -28,10 +28,29 @@ const NAV_LABEL_KEYS = {
   'Reporting': 'nav.reporting',
   'Dashboard': 'nav.dashboard',
   'Job Monitor': 'nav.jobMonitor',
+  'SmartCare to OpenMRS 3': 'nav.smartcare',
   'EMR-DHIS2 Pipelines': 'nav.emrDhis2Pipelines',
   'OpenMRS 3 Pipeline': 'nav.o3Pipeline',
   'Bahmni Pipeline': 'nav.bahmniPipeline',
   'Mediator Control': 'nav.mediatorControl',
+  'DHIS2 Direct Sync': 'nav.dhis2Sync',
+  'DHIS2 Tracker Data Import': 'nav.csvImport',
+  'Metadata Importer': 'nav.metadataImport',
+  'Data Transformation': 'nav.cleaning',
+  'Analytical Data Export': 'nav.analysisExport',
+  'Data Export for Syncing': 'nav.dataExport',
+  'Data Dictionary Generator': 'nav.dataDictionary',
+  'DHIS to REDCap Sync': 'nav.redcapImport',
+  'NCF to NID Sync': 'nav.ncfNidSync',
+  'Mother-Neonate Linker': 'nav.motherNeonateLinker',
+  'OpenMRS 3.x Tools': 'nav.o3Tools',
+  'Legacy 2.1 Tools': 'nav.legacy21Tools',
+  'HMIS Reporting': 'nav.hmisReporting',
+  'HMIS RMH Report (01.2)': 'nav.rmhReport',
+  'HMIS NCH Report (04.2)': 'nav.nchReport',
+  'NICU Register': 'nav.nicuRegister',
+  'Delivery Register': 'nav.deliveryRegister',
+  'MOH Aggregate Exporter': 'nav.mohAggregate',
 };
 
 const NAV_GROUPS = [
@@ -133,14 +152,142 @@ const NAV_GROUPS = [
  * - Pinned Settings & Connections above footer, always reachable
  * - Retains active left accent bar, count badges, untruncated labels, and tooltips
  */
-export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
+export const SIDEBAR_COLLAPSED_WIDTH = 80;
+export const SIDEBAR_MIN_WIDTH = 200;
+export const SIDEBAR_DEFAULT_WIDTH = 280;
+export const SIDEBAR_MAX_WIDTH = 460;
+const SIDEBAR_SNAP_COLLAPSE_THRESHOLD = 140;
+
+export const Sidebar = ({
+  isMobileOpen,
+  setIsMobileOpen,
+  isCollapsed,
+  setIsCollapsed,
+  sidebarWidth = SIDEBAR_DEFAULT_WIDTH,
+  onSidebarWidthChange,
+}) => {
   const location = useLocation();
-  const { summary } = useConnections();
+  useConnections();
   const { t } = useI18n();
   const tr = (label) => (NAV_LABEL_KEYS[label] ? t(NAV_LABEL_KEYS[label], label) : label);
 
   // Active open accordion group key (single open group at a time)
   const [openGroup, setOpenGroup] = useState(null);
+  const [isResizing, setIsResizing] = useState(false);
+  const asideRef = useRef(null);
+  const cleanupDragRef = useRef(null);
+
+  const clampWidth = useCallback((w) => {
+    return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(w)));
+  }, []);
+
+  const applyDraggedWidth = useCallback(
+    (clientX) => {
+      const leftEdge = asideRef.current ? asideRef.current.getBoundingClientRect().left : 0;
+      const rawWidth = clientX - leftEdge;
+
+      if (rawWidth < SIDEBAR_SNAP_COLLAPSE_THRESHOLD) {
+        if (setIsCollapsed) setIsCollapsed(true);
+      } else {
+        if (setIsCollapsed) setIsCollapsed(false);
+        if (onSidebarWidthChange) onSidebarWidthChange(clampWidth(rawWidth));
+      }
+    },
+    [clampWidth, onSidebarWidthChange, setIsCollapsed]
+  );
+
+  const startResize = useCallback(
+    (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (cleanupDragRef.current) return;
+      e.preventDefault();
+
+      setIsResizing(true);
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const handleMove = (ev) => {
+        const clientX =
+          typeof ev.clientX === 'number'
+            ? ev.clientX
+            : ev.touches && ev.touches[0]
+            ? ev.touches[0].clientX
+            : null;
+        if (clientX !== null) {
+          applyDraggedWidth(clientX);
+        }
+      };
+
+      const stopResize = () => {
+        setIsResizing(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        window.removeEventListener('mousemove', handleMove);
+        window.removeEventListener('mouseup', stopResize);
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', stopResize);
+        window.removeEventListener('pointercancel', stopResize);
+        window.removeEventListener('touchmove', handleMove);
+        window.removeEventListener('touchend', stopResize);
+        cleanupDragRef.current = null;
+      };
+
+      cleanupDragRef.current = stopResize;
+      window.addEventListener('mousemove', handleMove);
+      window.addEventListener('mouseup', stopResize);
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', stopResize);
+      window.addEventListener('pointercancel', stopResize);
+      window.addEventListener('touchmove', handleMove, { passive: true });
+      window.addEventListener('touchend', stopResize);
+    },
+    [applyDraggedWidth]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (cleanupDragRef.current) {
+        cleanupDragRef.current();
+      }
+    };
+  }, []);
+
+  const handleResetWidth = useCallback(() => {
+    if (setIsCollapsed) setIsCollapsed(false);
+    if (onSidebarWidthChange) onSidebarWidthChange(SIDEBAR_DEFAULT_WIDTH);
+  }, [onSidebarWidthChange, setIsCollapsed]);
+
+  const handleResizeKeyDown = useCallback(
+    (e) => {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (isCollapsed) {
+          if (setIsCollapsed) setIsCollapsed(false);
+          if (onSidebarWidthChange) onSidebarWidthChange(SIDEBAR_MIN_WIDTH);
+        } else if (onSidebarWidthChange) {
+          onSidebarWidthChange(clampWidth(sidebarWidth + 16));
+        }
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (!isCollapsed) {
+          if (sidebarWidth - 16 < SIDEBAR_MIN_WIDTH) {
+            if (setIsCollapsed) setIsCollapsed(true);
+          } else if (onSidebarWidthChange) {
+            onSidebarWidthChange(clampWidth(sidebarWidth - 16));
+          }
+        }
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        if (setIsCollapsed) setIsCollapsed(true);
+      } else if (e.key === 'End' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        handleResetWidth();
+      }
+    },
+    [clampWidth, handleResetWidth, isCollapsed, onSidebarWidthChange, setIsCollapsed, sidebarWidth]
+  );
 
   // Auto-expand group containing the active route (and collapse others)
   useEffect(() => {
@@ -174,10 +321,18 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
     }
   };
 
-  const sidebarContent = (
+  const effectiveWidth = isCollapsed ? SIDEBAR_COLLAPSED_WIDTH : clampWidth(sidebarWidth);
+
+  const renderSidebarAside = (isDesktop) => (
     <aside
-      className={`bg-slate-900 text-slate-300 flex flex-col h-full border-r border-slate-800 select-none transition-all duration-200 ${
-        isCollapsed ? 'w-20' : 'w-[280px]'
+      ref={isDesktop ? asideRef : undefined}
+      style={isDesktop ? { width: `${effectiveWidth}px` } : undefined}
+      className={`relative bg-slate-900 text-slate-300 flex flex-col h-full border-r border-slate-800 select-none ${
+        isDesktop
+          ? isResizing
+            ? 'transition-none'
+            : 'transition-[width] duration-200 ease-out'
+          : 'w-[280px]'
       }`}
     >
       {/* Scrollable Navigation Area with edge fades */}
@@ -239,7 +394,7 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
 
                             <Icon className="w-4.5 h-4.5 flex-shrink-0 text-slate-400 group-hover:text-slate-200" />
                             {!isCollapsed && (
-                              <span className="flex-1 whitespace-nowrap text-left text-sm leading-tight">
+                              <span className="flex-1 min-w-0 truncate text-left text-sm leading-tight">
                                 {tr(item.label)}
                               </span>
                             )}
@@ -343,7 +498,7 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
               )}
               <Settings className="w-4.5 h-4.5 flex-shrink-0 text-slate-400 group-hover:text-slate-200" />
               {!isCollapsed && (
-                <span className="flex-1 whitespace-nowrap text-left text-sm leading-tight">
+                <span className="flex-1 min-w-0 truncate text-left text-sm leading-tight">
                   {t('nav.settings', 'Settings & Connections')}
                 </span>
               )}
@@ -375,13 +530,48 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
           );
         })()}
       </div>
+      {/* Desktop Draggable Resize Handle */}
+      {isDesktop && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize navigation sidebar"
+          aria-valuemin={SIDEBAR_COLLAPSED_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={effectiveWidth}
+          tabIndex={0}
+          onMouseDown={startResize}
+          onPointerDown={startResize}
+          onDoubleClick={handleResetWidth}
+          onKeyDown={handleResizeKeyDown}
+          title="Drag to resize sidebar · Drag left to collapse · Double-click to reset"
+          className="group absolute top-0 right-0 -mr-1.5 w-3 h-full z-20 cursor-col-resize flex items-center justify-center focus:outline-none touch-none"
+        >
+          {/* Full-height subtle accent line on hover / active drag */}
+          <span
+            className={`h-full transition-all duration-150 ${
+              isResizing
+                ? 'w-[3px] bg-teal-400 shadow-[0_0_8px_rgba(45,212,191,0.55)]'
+                : 'w-[1px] bg-transparent group-hover:w-[2px] group-hover:bg-teal-400/80 group-focus-visible:w-[2px] group-focus-visible:bg-teal-400'
+            }`}
+          />
+          {/* Subtle centered grip pill */}
+          <span
+            className={`absolute top-1/2 -translate-y-1/2 w-1.5 h-9 rounded-full transition-all duration-150 ${
+              isResizing
+                ? 'bg-teal-400 opacity-100 scale-110'
+                : 'bg-slate-600/80 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+            }`}
+          />
+        </div>
+      )}
     </aside>
   );
 
   return (
     <>
-      {/* Desktop static sidebar */}
-      <div className="hidden lg:flex flex-shrink-0 h-full">{sidebarContent}</div>
+      {/* Desktop static resizable sidebar */}
+      <div className="hidden lg:flex flex-shrink-0 h-full">{renderSidebarAside(true)}</div>
 
       {/* Mobile Drawer */}
       {isMobileOpen && (
@@ -391,7 +581,7 @@ export const Sidebar = ({ isMobileOpen, setIsMobileOpen, isCollapsed }) => {
             onClick={() => setIsMobileOpen(false)}
           />
           <div className="relative z-10 flex-1 flex max-w-xs w-full shadow-2xl">
-            {sidebarContent}
+            {renderSidebarAside(false)}
           </div>
         </div>
       )}

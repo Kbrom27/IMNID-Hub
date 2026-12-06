@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 from pathlib import Path
+from backend.core.database import record_audit_event
 from backend.core.jobs.engine import job_engine
 from backend.core.jobs.models import JobListResponse, JobResponse
 from backend.routers.auth import get_current_user
@@ -39,6 +40,15 @@ def cancel_job(job_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     if user.get("role") == "viewer":
         raise HTTPException(status_code=403, detail="Viewers cannot cancel jobs")
     ok = job_engine.cancel_job(job_id)
+    record_audit_event(
+        actor=str(user.get("username") or "operator"),
+        role=str(user.get("role") or ""),
+        category="jobs",
+        action="job_canceled",
+        target=job_id,
+        status="success" if ok else "ignored",
+        details=f"Cancellation signal sent to job {job_id}",
+    )
     return {"ok": True, "message": f"Cancellation signal sent to job {job_id}"}
 
 
@@ -48,6 +58,15 @@ def resume_job(job_id: str, user: Dict[str, Any] = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Viewers cannot resume jobs")
     try:
         res = job_engine.resume_job(job_id)
+        record_audit_event(
+            actor=str(user.get("username") or "operator"),
+            role=str(user.get("role") or ""),
+            category="jobs",
+            action="job_resumed",
+            target=f"{job_id} -> {res.get('job_id', '')}",
+            status="success",
+            details=f"module={res.get('module', '')}, action={res.get('action', '')}",
+        )
         return {"ok": True, **res}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

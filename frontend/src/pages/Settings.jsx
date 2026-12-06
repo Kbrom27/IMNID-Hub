@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import {
@@ -12,20 +13,27 @@ import {
   EyeOff,
   AlertCircle,
   ShieldAlert,
+  ShieldCheck,
   Edit2,
   X,
   Terminal,
   Users
 } from 'lucide-react';
-import { PageHeader, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button } from '../ui';
+import { PageHeader, Skeleton } from '../ui';
 import UserManagementPanel from './UserManagementPanel';
+import AuditLogPanel from './AuditLogPanel';
+import useUnsavedChangesGuard from '../hooks/useUnsavedChangesGuard';
 
 const Settings = () => {
   const { authHeader, isOperator, user } = useAuth();
   const { t } = useI18n();
+  const [searchParams, setSearchParams] = useSearchParams();
   const isAdmin = user?.role === 'admin';
-  const [activeTab, setActiveTab] = useState('connections');
+  const rawTab = searchParams.get('tab');
+  const initialTab = isAdmin && (rawTab === 'users' || rawTab === 'audit') ? rawTab : 'connections';
+  const [activeTab, setActiveTabState] = useState(initialTab);
   const [connections, setConnections] = useState([]);
+  const [dirtySystems, setDirtySystems] = useState(() => new Set());
   const [loading, setLoading] = useState(true);
   const [testResults, setTestResults] = useState({});
   const [testing, setTesting] = useState({});
@@ -34,6 +42,16 @@ const Settings = () => {
   const [changingSecret, setChangingSecret] = useState({});
   const [showTlsAdvanced, setShowTlsAdvanced] = useState({});
   const [feedback, setFeedback] = useState({});
+
+  useUnsavedChangesGuard(dirtySystems.size > 0);
+
+  const setActiveTab = (tab) => {
+    setActiveTabState(tab);
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'connections') next.delete('tab');
+    else next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  };
 
   const loadConnections = async () => {
     try {
@@ -57,6 +75,11 @@ const Settings = () => {
     setConnections(prev =>
       prev.map(c => (c.system === system ? { ...c, [field]: value, ...(field === 'base_url' ? { configured_url: value } : {}) } : c))
     );
+    setDirtySystems(prev => {
+      const next = new Set(prev);
+      next.add(system);
+      return next;
+    });
   };
 
   const getSshPlatformMode = (urlStr) => {
@@ -174,6 +197,11 @@ const Settings = () => {
         setFeedback(prev => ({ ...prev, [conn.system]: { success: true, message: 'Saved & Encrypted' } }));
         setTestResults(prev => ({ ...prev, [conn.system]: null }));
         setChangingSecret(prev => ({ ...prev, [conn.system]: false }));
+        setDirtySystems(prev => {
+          const next = new Set(prev);
+          next.delete(conn.system);
+          return next;
+        });
         await loadConnections();
       } else {
         const err = await res.json().catch(() => ({}));
@@ -230,13 +258,39 @@ const Settings = () => {
             <Users className="w-4 h-4" />
             <span>{t('settings.tabUsers', 'Users, Roles & Facility Access')}</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'audit'}
+            onClick={() => setActiveTab('audit')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'audit'
+                ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>{t('settings.tabAudit', 'Security Audit Trail')}</span>
+          </button>
         </div>
       )}
 
       {isAdmin && activeTab === 'users' ? (
         <UserManagementPanel />
+      ) : isAdmin && activeTab === 'audit' ? (
+        <AuditLogPanel />
       ) : (
         <>
+      {dirtySystems.size > 0 && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-medium flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>
+            {t('settings.unsavedWarning', 'You have unsaved credential changes on')} <strong>{dirtySystems.size}</strong>{' '}
+            {dirtySystems.size === 1 ? 'server card.' : 'server cards.'} Click <strong>Save Vault</strong> on each modified card to persist.
+          </span>
+        </div>
+      )}
+
       {!isOperator && (
         <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-sm flex items-center gap-2.5">
           <ShieldAlert className="w-5 h-5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
@@ -246,9 +300,29 @@ const Settings = () => {
 
       {/* Two-column responsive card grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6">
-        {connections.map((c) => {
+        {loading && connections.length === 0 ? (
+          Array.from({ length: 4 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 space-y-4"
+            >
+              <div className="flex items-center gap-3">
+                <Skeleton variant="circle" width={36} height={36} />
+                <div className="flex-1 space-y-2">
+                  <Skeleton variant="text" width="45%" height={16} />
+                  <Skeleton variant="text" width="30%" height={12} />
+                </div>
+              </div>
+              <Skeleton variant="rect" height={42} />
+              <Skeleton variant="rect" height={42} />
+              <Skeleton variant="rect" height={42} />
+            </div>
+          ))
+        ) : (
+        connections.map((c) => {
           const isTesting = testing[c.system];
           const isSaving = saving[c.system];
+          const isDirty = dirtySystems.has(c.system);
           const result = testResults[c.system];
           const feed = feedback[c.system];
           const isPasswordVisible = showPassword[c.system];
@@ -258,7 +332,11 @@ const Settings = () => {
           return (
             <div
               key={c.system}
-              className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-6 flex flex-col justify-between space-y-4"
+              className={`bg-white dark:bg-slate-900 rounded-xl border shadow-sm p-5 sm:p-6 flex flex-col justify-between space-y-4 transition-colors ${
+                isDirty
+                  ? 'border-amber-400 dark:border-amber-600/80 ring-1 ring-amber-400/20'
+                  : 'border-slate-200 dark:border-slate-800'
+              }`}
             >
               <div className="space-y-4">
                 {/* Card Header */}
@@ -268,7 +346,14 @@ const Settings = () => {
                       {c.system === 'bahmni_ssh' ? <Terminal className="w-4 h-4" /> : <Server className="w-4 h-4" />}
                     </div>
                     <div>
-                      <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">{c.name}</h2>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">{c.name}</h2>
+                        {isDirty && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                            Unsaved
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-[11px] text-slate-400 font-mono">system: {c.system}</span>
                         <span className="text-[10px] font-semibold px-2 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
@@ -631,7 +716,8 @@ const Settings = () => {
               </div>
             </div>
           );
-        })}
+        })
+        )}
       </div>
         </>
       )}

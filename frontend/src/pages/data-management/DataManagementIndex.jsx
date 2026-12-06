@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { PageHeader } from '../../ui';
+import { useI18n } from '../../context/I18nContext';
 
 const TOOL_GROUPS = [
   {
@@ -111,6 +112,7 @@ const TOOL_GROUPS = [
 ];
 
 const DataManagementIndex = () => {
+  const { t } = useI18n();
   const [searchTerm, setSearchTerm] = useState('');
 
   const filteredGroups = useMemo(() => {
@@ -131,17 +133,17 @@ const DataManagementIndex = () => {
     <div className="space-y-6 w-full">
       {/* Standard PageHeader with Breadcrumb, Title, and Search Filter */}
       <PageHeader
-        title="Data Management"
+        title={t('nav.dataManagement', 'Data Management')}
         breadcrumbs={[
-          { label: 'Overview', to: '/' },
-          { label: 'Data Management', to: '/data-management' },
+          { label: t('nav.overview', 'Overview'), to: '/' },
+          { label: t('nav.dataManagement', 'Data Management'), to: '/data-management' },
         ]}
         actions={
           <div className="relative w-full sm:w-72">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search data management tools..."
+              placeholder={t('dm.searchPlaceholder', 'Search data management tools...')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-9 pr-8 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 shadow-xs"

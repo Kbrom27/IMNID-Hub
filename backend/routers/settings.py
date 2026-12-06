@@ -1,11 +1,17 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
-from backend.core.database import list_server_connections, get_server_connection, update_server_connection
+from backend.core.database import (
+    list_server_connections,
+    get_server_connection,
+    update_server_connection,
+    list_audit_events,
+    record_audit_event,
+)
 from backend.core.connections import normalize_container_url
 from backend.core.security import mask_secret
 from backend.core.config import settings
-from backend.routers.auth import get_current_user
+from backend.routers.auth import get_current_user, require_admin
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
@@ -123,4 +129,26 @@ def save_connection_settings(system: str, update: ConnectionUpdate, user: Dict[s
         tls_verify=update.tls_verify,
         ca_cert_pem=update.ca_cert_pem,
     )
+    record_audit_event(
+        actor=str(user.get("username") or "operator"),
+        role=str(user.get("role") or ""),
+        category="connections",
+        action="connection_updated",
+        target=system,
+        status="success",
+        details=f"url={update.base_url}, username={update.username or ''}, tls_verify={update.tls_verify}",
+    )
     return {"ok": True, "message": f"Saved connection settings for {system}"}
+
+
+@router.get("/audit-logs")
+def get_security_audit_logs(
+    category: Optional[str] = Query(default=None),
+    actor: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    current_user: Dict[str, Any] = Depends(require_admin),
+):
+    """Return security and administrative audit trail events (administrators only)."""
+    events = list_audit_events(category=category, actor=actor, search=search, limit=limit)
+    return {"events": events, "total": len(events)}

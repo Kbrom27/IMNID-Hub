@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Server,
   Activity,
@@ -12,6 +12,9 @@ import {
   Filter,
   ChevronDown,
   ChevronUp,
+  ArrowUpDown,
+  AlignJustify,
+  Rows3,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -24,6 +27,7 @@ import {
   HorizontalBreakdownChart,
   DonutMetricChart,
   TrendBarAreaChart,
+  Skeleton,
 } from '../ui';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -90,19 +94,75 @@ const Dashboard = () => {
     testingAll,
   } = useConnections();
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [stats, setStats] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [loadingStats, setLoadingStats] = useState(true);
 
-  // Unified Analytics Filters
-  const [datePreset, setDatePreset] = useState('14');
-  const initialRange = useMemo(() => presetDates('14'), []);
-  const [startDate, setStartDate] = useState(initialRange.start);
-  const [endDate, setEndDate] = useState(initialRange.end);
-  const [sourceFilter, setSourceFilter] = useState('all'); // all | o3 | bahmni | smartcare | data_management
-  const [cohortMode, setCohortMode] = useState('newborns'); // newborns | mothers | all
+  // Unified Analytics Filters (URL-synced for bookmarking & sharing)
+  const validPresets = new Set(['1', '7', '14', '30', '90', 'all', 'custom']);
+  const validSources = new Set(['all', 'o3', 'bahmni', 'smartcare', 'data_management']);
+  const validCohorts = new Set(['newborns', 'mothers', 'all']);
+
+  const urlPreset = searchParams.get('preset');
+  const urlStart = searchParams.get('start_date') || '';
+  const urlEnd = searchParams.get('end_date') || '';
+  const urlSource = searchParams.get('source');
+  const urlCohort = searchParams.get('cohort');
+
+  const initialPreset = validPresets.has(urlPreset)
+    ? urlPreset
+    : urlStart || urlEnd
+    ? 'custom'
+    : '14';
+  const initialRange = useMemo(
+    () => (initialPreset === 'custom' ? { start: urlStart, end: urlEnd } : presetDates(initialPreset)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [datePreset, setDatePreset] = useState(initialPreset);
+  const [startDate, setStartDate] = useState(urlStart || initialRange.start);
+  const [endDate, setEndDate] = useState(urlEnd || initialRange.end);
+  const [sourceFilter, setSourceFilter] = useState(validSources.has(urlSource) ? urlSource : 'all');
+  const [cohortMode, setCohortMode] = useState(validCohorts.has(urlCohort) ? urlCohort : 'newborns');
   const [showLedger, setShowLedger] = useState(true);
   const [showZeroDays, setShowZeroDays] = useState(false);
+  const [ledgerSortBy, setLedgerSortBy] = useState('date');
+  const [ledgerSortDir, setLedgerSortDir] = useState('desc');
+  const [denseLedger, setDenseLedger] = useState(() => localStorage.getItem('imnid_table_density') === 'compact');
+
+  // Sync analytics filters into URL query string without cluttering browser history
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (datePreset && datePreset !== '14') next.set('preset', datePreset);
+    if (datePreset === 'custom') {
+      if (startDate) next.set('start_date', startDate);
+      if (endDate) next.set('end_date', endDate);
+    }
+    if (sourceFilter && sourceFilter !== 'all') next.set('source', sourceFilter);
+    if (cohortMode && cohortMode !== 'newborns') next.set('cohort', cohortMode);
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [datePreset, startDate, endDate, sourceFilter, cohortMode, searchParams, setSearchParams]);
+
+  const toggleLedgerDensity = () => {
+    setDenseLedger((prev) => {
+      const next = !prev;
+      localStorage.setItem('imnid_table_density', next ? 'compact' : 'comfortable');
+      return next;
+    });
+  };
+
+  const toggleLedgerSort = (col) => {
+    if (ledgerSortBy === col) {
+      setLedgerSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setLedgerSortBy(col);
+      setLedgerSortDir('desc');
+    }
+  };
 
   const handleSelectPreset = (presetId) => {
     setDatePreset(presetId);
@@ -204,18 +264,42 @@ const Dashboard = () => {
     });
   }, [dailySeries, cohortMode]);
 
-  // Daily ledger rows (reverse chronological so newest date is on top)
+  // Daily ledger rows (filtered & sortable)
   const dailyLedgerRows = useMemo(() => {
-    const rev = [...dailySeries].reverse();
-    if (showZeroDays) return rev;
-    return rev.filter(
-      (d) =>
-        Number(d.newborns_synced || 0) > 0 ||
-        Number(d.successful || 0) > 0 ||
-        Number(d.rejected || 0) > 0 ||
-        Number(d.runs || 0) > 0
-    );
-  }, [dailySeries, showZeroDays]);
+    const filtered = showZeroDays
+      ? [...dailySeries]
+      : dailySeries.filter(
+          (d) =>
+            Number(d.newborns_synced || 0) > 0 ||
+            Number(d.mothers_synced ?? d.maternal_or_other_synced ?? 0) > 0 ||
+            Number(d.successful || 0) > 0 ||
+            Number(d.rejected || 0) > 0 ||
+            Number(d.runs || 0) > 0
+        );
+
+    const getVal = (d) => {
+      if (ledgerSortBy === 'date') return String(d.date || '');
+      if (ledgerSortBy === 'newborns_synced') return Number(d.newborns_synced || 0);
+      if (ledgerSortBy === 'mothers_synced') return Number(d.mothers_synced ?? d.maternal_or_other_synced ?? 0);
+      if (ledgerSortBy === 'successful') return Number(d.successful || 0);
+      if (ledgerSortBy === 'rejected') return Number(d.rejected || 0);
+      if (ledgerSortBy === 'rate') {
+        const s = Number(d.successful || 0);
+        const r = Number(d.rejected || 0);
+        return s + r > 0 ? s / (s + r) : 1;
+      }
+      return String(d.date || '');
+    };
+
+    filtered.sort((a, b) => {
+      const av = getVal(a);
+      const bv = getVal(b);
+      if (av === bv) return 0;
+      const cmp = av < bv ? -1 : 1;
+      return ledgerSortDir === 'asc' ? cmp : -cmp;
+    });
+    return filtered;
+  }, [dailySeries, showZeroDays, ledgerSortBy, ledgerSortDir]);
 
   // Chart 2: Pathway Breakdown (filtered by date & source)
   const pathwayChartItems = useMemo(() => {
@@ -603,7 +687,23 @@ const Dashboard = () => {
 
         {/* 4b. 4 Clickable Source-Domain Scorecards (OpenMRS 3, Bahmni, SmartCare -> O3, Data Management) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-          {sourceCards.map((sc) => {
+          {loadingStats && !stats ? (
+            Array.from({ length: 4 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3"
+              >
+                <Skeleton variant="text" width="60%" height={16} />
+                <div className="grid grid-cols-4 gap-1.5">
+                  <Skeleton variant="rect" height={44} />
+                  <Skeleton variant="rect" height={44} />
+                  <Skeleton variant="rect" height={44} />
+                  <Skeleton variant="rect" height={44} />
+                </div>
+              </div>
+            ))
+          ) : (
+          sourceCards.map((sc) => {
             const isSelected = sourceFilter === sc.id;
             return (
               <button
@@ -664,7 +764,8 @@ const Dashboard = () => {
                 </div>
               </button>
             );
-          })}
+          })
+          )}
         </div>
 
         {/* 4c. Interactive Daily Sync Timeline (Newborns, Mothers, Successful & Rejected by Date) */}
@@ -719,15 +820,26 @@ const Dashboard = () => {
               <span>Daily Sync Breakdown Ledger ({dailyLedgerRows.length} day{dailyLedgerRows.length === 1 ? '' : 's'})</span>
             </button>
             {showLedger && (
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={showZeroDays}
-                  onChange={(e) => setShowZeroDays(e.target.checked)}
-                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-                />
-                Show inactive dates
-              </label>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={toggleLedgerDensity}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Toggle row density"
+                >
+                  {denseLedger ? <Rows3 className="w-3 h-3" /> : <AlignJustify className="w-3 h-3" />}
+                  <span>{denseLedger ? 'Compact' : 'Comfortable'}</span>
+                </button>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showZeroDays}
+                    onChange={(e) => setShowZeroDays(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  Show inactive dates
+                </label>
+              </div>
             )}
           </div>
 
@@ -736,12 +848,36 @@ const Dashboard = () => {
               <table className="w-full text-left text-xs font-mono tabular-nums">
                 <thead className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-sans uppercase text-[10px] sticky top-0">
                   <tr>
-                    <th className="px-4 py-2.5">Date</th>
-                    <th className="px-3 py-2.5 text-right">Newborns</th>
-                    <th className="px-3 py-2.5 text-right">Mothers</th>
-                    <th className="px-3 py-2.5 text-right">Successful</th>
-                    <th className="px-3 py-2.5 text-right">Rejected</th>
-                    <th className="px-3 py-2.5 text-right">Rate</th>
+                    <th className="px-4 py-2.5">
+                      <button type="button" onClick={() => toggleLedgerSort('date')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                        <span>Date</span><ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 text-right">
+                      <button type="button" onClick={() => toggleLedgerSort('newborns_synced')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer ml-auto">
+                        <span>Newborns</span><ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 text-right">
+                      <button type="button" onClick={() => toggleLedgerSort('mothers_synced')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer ml-auto">
+                        <span>Mothers</span><ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 text-right">
+                      <button type="button" onClick={() => toggleLedgerSort('successful')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer ml-auto">
+                        <span>Successful</span><ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 text-right">
+                      <button type="button" onClick={() => toggleLedgerSort('rejected')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer ml-auto">
+                        <span>Rejected</span><ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 text-right">
+                      <button type="button" onClick={() => toggleLedgerSort('rate')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer ml-auto">
+                        <span>Rate</span><ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
                     <th className="px-3 py-2.5 text-right">OpenMRS 3</th>
                     <th className="px-3 py-2.5 text-right">Bahmni</th>
                     <th className="px-3 py-2.5 text-right">SmartCare → O3</th>
@@ -749,7 +885,15 @@ const Dashboard = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {dailyLedgerRows.length === 0 ? (
+                  {loadingStats && !stats ? (
+                    Array.from({ length: 4 }).map((_, idx) => (
+                      <tr key={idx}>
+                        <td colSpan={10} className="px-4 py-2.5">
+                          <Skeleton variant="text" height={16} />
+                        </td>
+                      </tr>
+                    ))
+                  ) : dailyLedgerRows.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="px-4 py-6 text-center font-sans text-slate-400">
                         No completed sync activity in this date window. Toggle &ldquo;Show inactive dates&rdquo; or widen the date range.
@@ -761,6 +905,7 @@ const Dashboard = () => {
                       const rej = Number(d.rejected || 0);
                       const rate = succ + rej > 0 ? ((succ / (succ + rej)) * 100).toFixed(1) : '100.0';
                       const s = d.by_source || {};
+                      const rowPad = denseLedger ? 'py-1.5' : 'py-2.5';
                       const fmtCell = (obj) => {
                         const nb = Number(obj?.newborns || 0);
                         const mom = Number(obj?.mothers ?? obj?.maternal_or_other ?? 0);
@@ -772,16 +917,16 @@ const Dashboard = () => {
                       };
                       return (
                         <tr key={d.date} className="hover:bg-slate-50/70 dark:hover:bg-slate-850/60">
-                          <td className="px-4 py-2 font-semibold text-slate-800 dark:text-slate-100">{d.date}</td>
-                          <td className="px-3 py-2 text-right font-bold text-teal-700 dark:text-teal-400">{d.newborns_synced || 0}</td>
-                          <td className="px-3 py-2 text-right font-bold text-sky-700 dark:text-sky-400">{d.mothers_synced ?? d.maternal_or_other_synced ?? 0}</td>
-                          <td className="px-3 py-2 text-right font-bold text-emerald-700 dark:text-emerald-400">{succ}</td>
-                          <td className={`px-3 py-2 text-right font-bold ${rej > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>{rej}</td>
-                          <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{rate}%</td>
-                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.o3)}</td>
-                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.bahmni)}</td>
-                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.smartcare)}</td>
-                          <td className="px-4 py-2 text-right text-slate-700 dark:text-slate-300">{fmtCell(s.data_management)}</td>
+                          <td className={`px-4 ${rowPad} font-semibold text-slate-800 dark:text-slate-100`}>{d.date}</td>
+                          <td className={`px-3 ${rowPad} text-right font-bold text-teal-700 dark:text-teal-400`}>{d.newborns_synced || 0}</td>
+                          <td className={`px-3 ${rowPad} text-right font-bold text-sky-700 dark:text-sky-400`}>{d.mothers_synced ?? d.maternal_or_other_synced ?? 0}</td>
+                          <td className={`px-3 ${rowPad} text-right font-bold text-emerald-700 dark:text-emerald-400`}>{succ}</td>
+                          <td className={`px-3 ${rowPad} text-right font-bold ${rej > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>{rej}</td>
+                          <td className={`px-3 ${rowPad} text-right text-slate-600 dark:text-slate-300`}>{rate}%</td>
+                          <td className={`px-3 ${rowPad} text-right text-slate-700 dark:text-slate-300`}>{fmtCell(s.o3)}</td>
+                          <td className={`px-3 ${rowPad} text-right text-slate-700 dark:text-slate-300`}>{fmtCell(s.bahmni)}</td>
+                          <td className={`px-3 ${rowPad} text-right text-slate-700 dark:text-slate-300`}>{fmtCell(s.smartcare)}</td>
+                          <td className={`px-4 ${rowPad} text-right text-slate-700 dark:text-slate-300`}>{fmtCell(s.data_management)}</td>
                         </tr>
                       );
                     })

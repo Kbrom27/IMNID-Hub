@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useI18n } from '../context/I18nContext';
 import {
   RotateCcw,
   Terminal,
@@ -11,10 +13,12 @@ import {
   ChevronUp,
   AlertCircle,
   RotateCw,
-  FileText,
   Clock,
+  ArrowUpDown,
+  AlignJustify,
+  Rows3,
 } from 'lucide-react';
-import { PageHeader, StatusBadge, Tooltip } from '../ui';
+import { PageHeader, StatusBadge, Tooltip, LogViewer, Skeleton } from '../ui';
 
 function formatRelativeTime(isoString) {
   if (!isoString) return 'Just now';
@@ -64,13 +68,30 @@ function formatDuration(startIso, endIso) {
   }
 }
 
+function getDurationSeconds(startIso, endIso) {
+  if (!startIso) return -1;
+  try {
+    const start = new Date(startIso).getTime();
+    const end = endIso ? new Date(endIso).getTime() : Date.now();
+    return Math.max(0, Math.floor((end - start) / 1000));
+  } catch {
+    return -1;
+  }
+}
+
 export const JobHistory = () => {
   const { authHeader, isViewer } = useAuth();
+  const { t } = useI18n();
+  const [searchParams, setSearchParams] = useSearchParams();
+
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [filterStatus, setFilterStatus] = useState('all');
-  const [filterModule, setFilterModule] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [filterStatus, setFilterStatus] = useState(() => searchParams.get('status') || 'all');
+  const [filterModule, setFilterModule] = useState(() => searchParams.get('module') || '');
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
+  const [sortBy, setSortBy] = useState('created_at');
+  const [sortDir, setSortDir] = useState('desc');
+  const [dense, setDense] = useState(() => localStorage.getItem('imnid_table_density') === 'compact');
   const [pageSize, setPageSize] = useState(15);
   const [expandedErrorRow, setExpandedErrorRow] = useState(null);
   const [resumingJobId, setResumingJobId] = useState(null);
@@ -85,10 +106,40 @@ export const JobHistory = () => {
   const [liveLogs, setLiveLogs] = useState([]);
   const [liveState, setLiveState] = useState(null);
   const [isStreaming, setIsStreaming] = useState(false);
-  const terminalEndRef = useRef(null);
   const eventSourceRef = useRef(null);
+  const autoOpenedJobRef = useRef(null);
 
-  const fetchJobs = async () => {
+  const toggleDensity = () => {
+    setDense((prev) => {
+      const next = !prev;
+      localStorage.setItem('imnid_table_density', next ? 'compact' : 'comfortable');
+      return next;
+    });
+  };
+
+  const toggleSort = (col) => {
+    if (sortBy === col) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'created_at' || col === 'progress' || col === 'duration' ? 'desc' : 'asc');
+    }
+  };
+
+  // Sync filters into URL search params (preserving ?job=<id> if present)
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (filterStatus && filterStatus !== 'all') next.set('status', filterStatus);
+    if (filterModule) next.set('module', filterModule);
+    if (searchQuery.trim()) next.set('q', searchQuery.trim());
+    const currentJobParam = searchParams.get('job');
+    if (currentJobParam) next.set('job', currentJobParam);
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [filterStatus, filterModule, searchQuery, searchParams, setSearchParams]);
+
+  const fetchJobs = useCallback(async () => {
     setLoading(true);
     try {
       const url = filterModule ? `/api/jobs?module=${filterModule}&limit=100` : '/api/jobs?limit=100';
@@ -104,13 +155,13 @@ export const JobHistory = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [filterModule, authHeader]);
 
   useEffect(() => {
     fetchJobs();
     const timer = setInterval(fetchJobs, 12000);
     return () => clearInterval(timer);
-  }, [filterModule]);
+  }, [fetchJobs]);
 
   // Seconds ago tracker
   useEffect(() => {
@@ -120,15 +171,9 @@ export const JobHistory = () => {
     return () => clearInterval(timer);
   }, [lastRefreshedAt]);
 
-  useEffect(() => {
-    if (terminalEndRef.current) {
-      terminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [liveLogs]);
-
-  // Filtered and searched jobs
+  // Filtered, searched, and sorted jobs
   const filteredJobs = useMemo(() => {
-    return jobs.filter((j) => {
+    const list = jobs.filter((j) => {
       const status = (j.status || '').toLowerCase();
       if (filterStatus === 'completed' && status !== 'completed') return false;
       if (filterStatus === 'failed' && status !== 'failed') return false;
@@ -145,7 +190,26 @@ export const JobHistory = () => {
       }
       return true;
     });
-  }, [jobs, filterStatus, searchQuery]);
+
+    const getVal = (j) => {
+      if (sortBy === 'created_at') return String(j.created_at || j.started_at || '');
+      if (sortBy === 'action') return String(j.action || j.pipeline || '').toLowerCase();
+      if (sortBy === 'module') return String(j.module || '').toLowerCase();
+      if (sortBy === 'status') return String(j.status || '').toLowerCase();
+      if (sortBy === 'progress') return Number(j.progress || 0);
+      if (sortBy === 'duration') return getDurationSeconds(j.created_at || j.started_at, j.completed_at);
+      return String(j.created_at || '');
+    };
+
+    list.sort((a, b) => {
+      const av = getVal(a);
+      const bv = getVal(b);
+      if (av === bv) return 0;
+      const cmp = av < bv ? -1 : 1;
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+    return list;
+  }, [jobs, filterStatus, searchQuery, sortBy, sortDir]);
 
   const visibleJobs = useMemo(() => {
     return filteredJobs.slice(0, pageSize);
@@ -165,24 +229,7 @@ export const JobHistory = () => {
     };
   }, [jobs]);
 
-  const openLogViewer = (job) => {
-    setActiveJob(job);
-    setLiveLogs([]);
-    setLiveState(job);
-    startStream(job.id);
-  };
-
-  const closeLogViewer = () => {
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
-    }
-    setActiveJob(null);
-    setIsStreaming(false);
-    fetchJobs();
-  };
-
-  const startStream = (jobId) => {
+  const startStream = useCallback((jobId) => {
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
     }
@@ -249,7 +296,74 @@ export const JobHistory = () => {
       setIsStreaming(false);
       es.close();
     };
-  };
+  }, [fetchJobs]);
+
+  const openLogViewer = useCallback((job) => {
+    setActiveJob(job);
+    setLiveLogs([]);
+    setLiveState(job);
+    startStream(job.id);
+    const next = new URLSearchParams(searchParams);
+    next.set('job', job.id);
+    setSearchParams(next, { replace: true });
+  }, [startStream, searchParams, setSearchParams]);
+
+  const closeLogViewer = useCallback(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+    setActiveJob(null);
+    setIsStreaming(false);
+    autoOpenedJobRef.current = null;
+    const next = new URLSearchParams(searchParams);
+    if (next.has('job')) {
+      next.delete('job');
+      setSearchParams(next, { replace: true });
+    }
+    fetchJobs();
+  }, [fetchJobs, searchParams, setSearchParams]);
+
+  // Deep-link support: /jobs?job=<id> auto-opens the streaming log viewer
+  const deepLinkedJobId = searchParams.get('job');
+  useEffect(() => {
+    if (!deepLinkedJobId || autoOpenedJobRef.current === deepLinkedJobId) return;
+    const existing = jobs.find((j) => String(j.id) === String(deepLinkedJobId));
+    if (existing) {
+      autoOpenedJobRef.current = deepLinkedJobId;
+      openLogViewer(existing);
+      return;
+    }
+    if (!loading) {
+      autoOpenedJobRef.current = deepLinkedJobId;
+      fetch(`/api/jobs/${encodeURIComponent(deepLinkedJobId)}`, { headers: authHeader() })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.id) openLogViewer(data);
+        })
+        .catch(() => {});
+    }
+  }, [deepLinkedJobId, jobs, loading, authHeader, openLogViewer]);
+
+  // Escape key closes the streaming log modal
+  useEffect(() => {
+    if (!activeJob) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') closeLogViewer();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeJob, closeLogViewer]);
+
+  // Clean up SSE stream on unmount
+  useEffect(() => {
+    return () => {
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+    };
+  }, []);
 
   const cancelJob = async (jobId) => {
     try {
@@ -305,13 +419,22 @@ export const JobHistory = () => {
     <div className="space-y-6 w-full">
       {/* 1. Shared PageHeader without subtitle */}
       <PageHeader
-        title="Job Monitor"
-        breadcrumbs={[{ label: 'Overview', to: '/' }, { label: 'Job Monitor' }]}
+        title={t('jobs.title', 'Job Monitor')}
+        breadcrumbs={[{ label: t('nav.overview', 'Overview'), to: '/' }, { label: t('jobs.title', 'Job Monitor') }]}
         actions={
           <div className="flex items-center gap-2">
             <span className="text-xs text-slate-500 dark:text-slate-400 font-sans tabular-nums hidden sm:inline">
               {secondsAgo}s ago
             </span>
+            <button
+              type="button"
+              onClick={toggleDensity}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              title="Toggle table row density"
+            >
+              {dense ? <Rows3 className="w-3.5 h-3.5" /> : <AlignJustify className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{dense ? t('common.compact', 'Compact') : t('common.comfortable', 'Comfortable')}</span>
+            </button>
             <button
               type="button"
               onClick={fetchJobs}
@@ -320,7 +443,7 @@ export const JobHistory = () => {
               title="Refresh job executions list"
             >
               <RotateCcw className={`w-4 h-4 ${loading ? 'animate-spin text-teal-600' : ''}`} />
-              <span>Refresh</span>
+              <span>{t('common.refresh', 'Refresh')}</span>
             </button>
           </div>
         }
@@ -422,17 +545,49 @@ export const JobHistory = () => {
             <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold uppercase tracking-wider text-[11px]">
               <tr>
                 <th className="py-3 px-4">Job ID</th>
-                <th className="py-3 px-4">Action / Pipeline</th>
-                <th className="py-3 px-4">Module</th>
-                <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4">Progress</th>
-                <th className="py-3 px-4">Started</th>
-                <th className="py-3 px-4">Duration</th>
+                <th className="py-3 px-4">
+                  <button type="button" onClick={() => toggleSort('action')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <span>Action / Pipeline</span><ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button type="button" onClick={() => toggleSort('module')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <span>Module</span><ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-3 px-4 text-center">
+                  <button type="button" onClick={() => toggleSort('status')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <span>Status</span><ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button type="button" onClick={() => toggleSort('progress')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <span>Progress</span><ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button type="button" onClick={() => toggleSort('created_at')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <span>Started</span><ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button type="button" onClick={() => toggleSort('duration')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <span>Duration</span><ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {visibleJobs.length === 0 ? (
+              {loading && jobs.length === 0 ? (
+                Array.from({ length: 6 }).map((_, idx) => (
+                  <tr key={idx}>
+                    <td colSpan="8" className="px-4 py-3">
+                      <Skeleton variant="text" height={20} />
+                    </td>
+                  </tr>
+                ))
+              ) : visibleJobs.length === 0 ? (
                 <tr>
                   <td colSpan="8" className="py-12 text-center text-slate-400">
                     No job executions match the current filters.
@@ -440,6 +595,7 @@ export const JobHistory = () => {
                 </tr>
               ) : (
                 visibleJobs.map((j) => {
+                  const rowPad = dense ? 'py-2' : 'py-3';
                   const concreteAction =
                     j.action && j.action !== 'general' ? j.action : j.pipeline || `${j.module}_pipeline`;
                   const isFailed = (j.status || '').toLowerCase() === 'failed';
@@ -468,12 +624,12 @@ export const JobHistory = () => {
                     <React.Fragment key={j.id}>
                       <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                         {/* Job ID: Monospace strictly */}
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-700 dark:text-slate-300 select-all">
+                        <td className={`${rowPad} px-4 font-mono font-semibold text-slate-700 dark:text-slate-300 select-all`}>
                           {String(j.id).slice(0, 8)}
                         </td>
 
                         {/* Action / Pipeline Name */}
-                        <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                        <td className={`${rowPad} px-4 font-semibold text-slate-900 dark:text-slate-100`}>
                           <div>{concreteAction}</div>
                           {(isFailed || isCancelled) && Number(j.checkpoint_summary?.items_done || 0) > 0 && (
                             <div className="mt-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-400">
@@ -493,19 +649,19 @@ export const JobHistory = () => {
                         </td>
 
                         {/* Module Chip (Normal font) */}
-                        <td className="py-3 px-4">
+                        <td className={`${rowPad} px-4`}>
                           <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold border border-slate-200 dark:border-slate-700 capitalize text-xs">
                             {j.module || 'System'}
                           </span>
                         </td>
 
                         {/* Status Badge */}
-                        <td className="py-3 px-4 text-center">
+                        <td className={`${rowPad} px-4 text-center`}>
                           <StatusBadge status={j.status} />
                         </td>
 
                         {/* Progress Bar (Normal font with tabular-nums) */}
-                        <td className="py-3 px-4">
+                        <td className={`${rowPad} px-4`}>
                           <div className="w-28">
                             {isRunning && (
                               <div className="text-right text-[11px] font-sans tabular-nums font-semibold text-teal-600 dark:text-teal-400 mb-0.5">
@@ -532,7 +688,7 @@ export const JobHistory = () => {
                         </td>
 
                         {/* Started Time (Normal font with full timestamp tooltip) */}
-                        <td className="py-3 px-4 text-slate-600 dark:text-slate-300 font-sans tabular-nums">
+                        <td className={`${rowPad} px-4 text-slate-600 dark:text-slate-300 font-sans tabular-nums`}>
                           <Tooltip content={`Started at ${fullTime}`}>
                             <span className="cursor-help flex items-center gap-1">
                               <Clock className="w-3.5 h-3.5 text-slate-400" />
@@ -542,12 +698,12 @@ export const JobHistory = () => {
                         </td>
 
                         {/* Duration */}
-                        <td className="py-3 px-4 text-slate-600 dark:text-slate-400 font-sans tabular-nums">
+                        <td className={`${rowPad} px-4 text-slate-600 dark:text-slate-400 font-sans tabular-nums`}>
                           {duration}
                         </td>
 
                         {/* Row Actions */}
-                        <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                        <td className={`${rowPad} px-4 text-right space-x-1.5 whitespace-nowrap`}>
                           {(isFailed || isCancelled) && j.can_resume && !isViewer && (
                             <Tooltip
                               content={
@@ -708,39 +864,15 @@ export const JobHistory = () => {
               </div>
             </div>
 
-            {/* Terminal Window */}
-            <div className="flex-1 overflow-y-auto p-6 font-mono text-xs bg-slate-950 space-y-1 select-text">
-              {liveLogs.length === 0 ? (
-                <div className="text-slate-500 italic">Waiting for log stream events...</div>
-              ) : (
-                liveLogs.map((item, idx) => {
-                  if (typeof item === 'string') {
-                    return (
-                      <div key={idx} className="leading-relaxed text-slate-300 break-all">
-                        {item}
-                      </div>
-                    );
-                  }
-                  return (
-                    <div key={idx} className="flex items-start gap-2 leading-relaxed">
-                      <span className="text-slate-600 select-none">[{item.timestamp}]</span>
-                      <span
-                        className={
-                          item.level === 'ERROR'
-                            ? 'text-rose-400 font-bold'
-                            : item.level === 'WARN'
-                            ? 'text-amber-400'
-                            : 'text-teal-400'
-                        }
-                      >
-                        [{item.level}]
-                      </span>
-                      <span className="text-slate-300 break-all">{item.text}</span>
-                    </div>
-                  );
-                })
-              )}
-              <div ref={terminalEndRef} />
+            {/* Enterprise LogViewer (Search, Level Filters, Windowed Rendering, Copy, Download) */}
+            <div className="flex-1 min-h-0 flex flex-col">
+              <LogViewer
+                logs={liveLogs}
+                title={`Live Stream — #${String(activeJob.id).slice(0, 8)}`}
+                maxHeight="54vh"
+                logFileName={`imnid_job_${String(activeJob.id).slice(0, 8)}.log`}
+                className="border-0 rounded-none flex-1"
+              />
             </div>
 
             {/* Footer */}

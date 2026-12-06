@@ -63,6 +63,7 @@ const ValueMappingsPage = () => {
   const [backupsList, setBackupsList] = useState([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
+  const [pendingRestoreBackup, setPendingRestoreBackup] = useState(null);
 
   // Alternative files for placeholder
   const [availableFiles, setAvailableFiles] = useState([]);
@@ -180,9 +181,6 @@ const ValueMappingsPage = () => {
   };
 
   const handleRestore = async (backupFilename) => {
-    if (!window.confirm(`Restore mapping from backup "${backupFilename}"? Current file will be archived.`)) {
-      return;
-    }
     setRestoringBackup(true);
     try {
       const res = await fetch('/api/v1/interop/mappings/values/restore', {
@@ -196,6 +194,7 @@ const ValueMappingsPage = () => {
       });
       if (res.ok) {
         showToast('Backup restored successfully!', 'success');
+        setPendingRestoreBackup(null);
         setShowBackupsModal(false);
         fetchMappings();
       } else {
@@ -530,7 +529,7 @@ const ValueMappingsPage = () => {
 
       {/* Confirm Save Dialog */}
       <Modal
-        open={showConfirmSave}
+        isOpen={showConfirmSave}
         onClose={() => setShowConfirmSave(false)}
         title="Confirm Value Mappings Save"
       >
@@ -577,7 +576,7 @@ const ValueMappingsPage = () => {
 
       {/* Restore Previous Version Modal */}
       <Modal
-        open={showBackupsModal}
+        isOpen={showBackupsModal}
         onClose={() => setShowBackupsModal(false)}
         title="Restore Previous Version"
       >
@@ -611,8 +610,8 @@ const ValueMappingsPage = () => {
                     variant="secondary"
                     size="sm"
                     icon={<RotateCcw className="w-3 h-3" />}
-                    loading={restoringBackup}
-                    onClick={() => handleRestore(b.filename)}
+                    disabled={restoringBackup}
+                    onClick={() => setPendingRestoreBackup(b.filename)}
                   >
                     Restore
                   </Button>
@@ -627,6 +626,45 @@ const ValueMappingsPage = () => {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Confirm Restore Backup Modal */}
+      <Modal
+        isOpen={Boolean(pendingRestoreBackup)}
+        onClose={() => !restoringBackup && setPendingRestoreBackup(null)}
+        title="Confirm Backup Restore"
+        description="The currently active mapping CSV will be archived before restoring the selected snapshot."
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={restoringBackup}
+              onClick={() => setPendingRestoreBackup(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={restoringBackup}
+              icon={<RotateCcw className="w-3.5 h-3.5" />}
+              onClick={() => handleRestore(pendingRestoreBackup)}
+            >
+              Restore Snapshot
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Restore value mappings for <strong className="uppercase">{valSystem}</strong> /{' '}
+          <strong className="capitalize">{valProgram}</strong> from backup{' '}
+          <code className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-teal-700 dark:text-teal-300">
+            {pendingRestoreBackup}
+          </code>
+          ?
+        </p>
       </Modal>
     </div>
   );

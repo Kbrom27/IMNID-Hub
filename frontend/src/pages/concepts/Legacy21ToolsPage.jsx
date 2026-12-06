@@ -1020,30 +1020,43 @@ const Legacy21ToolsPage = () => {
                     </div>
 
                     {isDockerMode(inputs.cm13_deployment_type) && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70">
-                        <TextInput
-                          label={`Optional ${platformLabel(inputs.cm13_deployment_type)} URL Override`}
-                          value={inputs.cm13_base_url}
-                          onChange={(e) => handleInputChange('cm13_base_url', e.target.value)}
-                          placeholder="Blank = saved Bahmni URL"
-                        />
-                        <TextInput
-                          label="Docker Container Override (Optional)"
-                          value={inputs.cm13_docker_container}
-                          onChange={(e) => handleInputChange('cm13_docker_container', e.target.value)}
-                          placeholder="Blank = Auto-Discover container"
-                        />
-                        <TextInput
-                          label="Config Path Override (Optional)"
-                          value={inputs.cm13_ssh_remote_dir}
-                          onChange={(e) => handleInputChange('cm13_ssh_remote_dir', e.target.value)}
-                          placeholder={
-                            inputs.cm13_deployment_type === 'windows_docker'
-                              ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
-                              : 'Blank = Auto-Discover mount/volume'
-                          }
-                        />
-                      </div>
+                      <details
+                        open={Boolean(inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir)}
+                        className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70 group"
+                      >
+                        <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
+                          <span>Advanced Docker / SSH Path Overrides (Optional)</span>
+                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                            {inputs.cm13_base_url || inputs.cm13_docker_container || inputs.cm13_ssh_remote_dir
+                              ? 'Custom override active'
+                              : 'Using auto-discovery defaults'}
+                          </span>
+                        </summary>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5">
+                          <TextInput
+                            label={`Optional ${platformLabel(inputs.cm13_deployment_type)} URL Override`}
+                            value={inputs.cm13_base_url}
+                            onChange={(e) => handleInputChange('cm13_base_url', e.target.value)}
+                            placeholder="Blank = saved Bahmni URL"
+                          />
+                          <TextInput
+                            label="Docker Container Override (Optional)"
+                            value={inputs.cm13_docker_container}
+                            onChange={(e) => handleInputChange('cm13_docker_container', e.target.value)}
+                            placeholder="Blank = Auto-Discover container"
+                          />
+                          <TextInput
+                            label="Config Path Override (Optional)"
+                            value={inputs.cm13_ssh_remote_dir}
+                            onChange={(e) => handleInputChange('cm13_ssh_remote_dir', e.target.value)}
+                            placeholder={
+                              inputs.cm13_deployment_type === 'windows_docker'
+                                ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                                : 'Blank = Auto-Discover mount/volume'
+                            }
+                          />
+                        </div>
+                      </details>
                     )}
                   </div>
                 )}
@@ -1182,15 +1195,42 @@ const Legacy21ToolsPage = () => {
                         </span>
                       </span>
                     </label>
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={inputs.cm13_strict_set_check}
-                        onChange={(e) => handleInputChange('cm13_strict_set_check', e.target.checked)}
-                        className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
-                      />
-                      <span>Strict Set Check (treat existing N/A concepts as non-sets)</span>
-                    </label>
+                    <details
+                      open={Boolean(inputs.cm13_strict_set_check || Number(inputs.cm13_delay_ms) !== 200 || Number(inputs.cm13_batch_size) !== 100)}
+                      className="mt-1 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2"
+                    >
+                      <summary className="cursor-pointer select-none text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                        <span>Advanced Validation &amp; API Throttling</span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          delay={inputs.cm13_delay_ms}ms · batch={inputs.cm13_batch_size}
+                        </span>
+                      </summary>
+                      <div className="pt-2.5 space-y-2.5">
+                        <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={inputs.cm13_strict_set_check}
+                            onChange={(e) => handleInputChange('cm13_strict_set_check', e.target.checked)}
+                            className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                          />
+                          <span>Strict Set Check (treat existing N/A concepts as non-sets)</span>
+                        </label>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <TextInput
+                            label="API Delay (ms)"
+                            type="number"
+                            value={inputs.cm13_delay_ms}
+                            onChange={(e) => handleInputChange('cm13_delay_ms', e.target.value)}
+                          />
+                          <TextInput
+                            label="Batch Size"
+                            type="number"
+                            value={inputs.cm13_batch_size}
+                            onChange={(e) => handleInputChange('cm13_batch_size', e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </details>
                   </div>
                 </div>
               </div>
@@ -1852,30 +1892,43 @@ const Legacy21ToolsPage = () => {
                   </div>
 
                   {isDockerMode(inputs.cm17_deployment_type) && (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70">
-                      <TextInput
-                        label={`Optional ${platformLabel(inputs.cm17_deployment_type)} URL Override`}
-                        value={inputs.cm17_base_url}
-                        onChange={(e) => handleInputChange('cm17_base_url', e.target.value)}
-                        placeholder="Blank = saved Bahmni URL"
-                      />
-                      <TextInput
-                        label="Docker Container Override (Optional)"
-                        value={inputs.cm17_docker_container}
-                        onChange={(e) => handleInputChange('cm17_docker_container', e.target.value)}
-                        placeholder="Blank = Auto-Discover container"
-                      />
-                      <TextInput
-                        label="Config Path Override (Optional)"
-                        value={inputs.cm17_ssh_remote_dir}
-                        onChange={(e) => handleInputChange('cm17_ssh_remote_dir', e.target.value)}
-                        placeholder={
-                          inputs.cm17_deployment_type === 'windows_docker'
-                            ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
-                            : 'Blank = Auto-Discover mount/volume'
-                        }
-                      />
-                    </div>
+                    <details
+                      open={Boolean(inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir)}
+                      className="pt-2.5 border-t border-teal-200/70 dark:border-teal-800/70"
+                    >
+                      <summary className="cursor-pointer select-none text-xs font-semibold text-teal-800 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
+                        <span>Advanced Docker / SSH Path Overrides (Optional)</span>
+                        <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {inputs.cm17_base_url || inputs.cm17_docker_container || inputs.cm17_ssh_remote_dir
+                            ? 'Custom override active'
+                            : 'Using auto-discovery defaults'}
+                        </span>
+                      </summary>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2.5">
+                        <TextInput
+                          label={`Optional ${platformLabel(inputs.cm17_deployment_type)} URL Override`}
+                          value={inputs.cm17_base_url}
+                          onChange={(e) => handleInputChange('cm17_base_url', e.target.value)}
+                          placeholder="Blank = saved Bahmni URL"
+                        />
+                        <TextInput
+                          label="Docker Container Override (Optional)"
+                          value={inputs.cm17_docker_container}
+                          onChange={(e) => handleInputChange('cm17_docker_container', e.target.value)}
+                          placeholder="Blank = Auto-Discover container"
+                        />
+                        <TextInput
+                          label="Config Path Override (Optional)"
+                          value={inputs.cm17_ssh_remote_dir}
+                          onChange={(e) => handleInputChange('cm17_ssh_remote_dir', e.target.value)}
+                          placeholder={
+                            inputs.cm17_deployment_type === 'windows_docker'
+                              ? 'Blank = Auto-Discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                              : 'Blank = Auto-Discover mount/volume'
+                          }
+                        />
+                      </div>
+                    </details>
                   )}
                 </div>
 
@@ -1959,11 +2012,18 @@ const Legacy21ToolsPage = () => {
                   </div>
                 </div>
 
-                {/* Table View & Dashboard Layout Configuration */}
-                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                    Exact Table View Configuration (clinical/dashboard.json)
-                  </label>
+                {/* Table View & Dashboard Layout Configuration (Progressive Disclosure) */}
+                <details
+                  open={inputs.cm17_table_widget_mode !== 'primary' || inputs.cm17_dashboard_tab_placement !== 'general' || Boolean(inputs.cm17_dedicated_tab_title)}
+                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40"
+                >
+                  <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    <span>Advanced Table View &amp; Dashboard Placement (clinical/dashboard.json)</span>
+                    <span className="font-mono text-[11px] font-normal normal-case text-slate-500 dark:text-slate-400">
+                      widget={inputs.cm17_table_widget_mode} · tab={inputs.cm17_dashboard_tab_placement}
+                    </span>
+                  </summary>
+                  <div className="space-y-3 pt-3 mt-3 border-t border-slate-200/80 dark:border-slate-800">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2002,7 +2062,8 @@ const Legacy21ToolsPage = () => {
                       placeholder="Blank = auto-use widget title (e.g. WHO Labour Care Guide)"
                     />
                   )}
-                </div>
+                  </div>
+                </details>
 
                 {/* Output Dir and Checkboxes */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -1666,22 +1666,34 @@ const Openmrs3xToolsPage = () => {
                   )}
                 </div>
 
-                {/* 4. Output Directory */}
-                <DirectoryPicker
-                  label="Output Directory:"
-                  value={inputs.cm06_output_dir}
-                  onChange={(val) => handleInputChange('cm06_output_dir', val)}
-                  helperText="Select or browse directory where generated .form.json and mapping CSV reports will be saved"
-                />
-
-                {/* 5. Encounter Type UUID (optional) */}
-                <TextInput
-                  label="Encounter Type UUID (optional):"
-                  value={inputs.cm06_encounter_type}
-                  onChange={(e) => handleInputChange('cm06_encounter_type', e.target.value)}
-                  placeholder="e.g. e22e39fd-7db2-45e7-80f1-60fa0d7a4378"
-                  helperText="Optional OpenMRS encounter type UUID to include in form schemas"
-                />
+                {/* 4 & 5. Advanced Output & Encounter Type Overrides */}
+                <details
+                  open={Boolean(inputs.cm06_encounter_type || inputs.cm06_output_dir !== '/data/schemas')}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 px-4 py-3"
+                >
+                  <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <span>Advanced Output &amp; Encounter Type Options</span>
+                    <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                      {inputs.cm06_output_dir}
+                      {inputs.cm06_encounter_type ? ' · custom encounter UUID' : ''}
+                    </span>
+                  </summary>
+                  <div className="space-y-4 pt-3 mt-3 border-t border-slate-200/80 dark:border-slate-800">
+                    <DirectoryPicker
+                      label="Output Directory:"
+                      value={inputs.cm06_output_dir}
+                      onChange={(val) => handleInputChange('cm06_output_dir', val)}
+                      helperText="Select or browse directory where generated .form.json and mapping CSV reports will be saved"
+                    />
+                    <TextInput
+                      label="Encounter Type UUID (optional):"
+                      value={inputs.cm06_encounter_type}
+                      onChange={(e) => handleInputChange('cm06_encounter_type', e.target.value)}
+                      placeholder="e.g. e22e39fd-7db2-45e7-80f1-60fa0d7a4378"
+                      helperText="Optional OpenMRS encounter type UUID to include in form schemas"
+                    />
+                  </div>
+                </details>
 
                 <div className="border-t border-slate-200 dark:border-slate-700/60 my-2" />
 
@@ -2087,22 +2099,34 @@ const Openmrs3xToolsPage = () => {
                   )}
                 </div>
 
-                {/* 4. Output Directory */}
-                <DirectoryPicker
-                  label="Output Directory:"
-                  value={inputs.cm08_output_dir}
-                  onChange={(val) => handleInputChange('cm08_output_dir', val)}
-                  helperText="Select or browse the target directory where enhanced form schemas with rules will be saved"
-                />
-
-                {/* 5. Encounter Type UUID (optional) */}
-                <TextInput
-                  label="Encounter Type UUID (optional):"
-                  value={inputs.cm08_encounter_type}
-                  onChange={(e) => handleInputChange('cm08_encounter_type', e.target.value)}
-                  placeholder="e.g. e22e39fd-7db2-45e7-80f1-60fa0d7a4378"
-                  helperText="Optional OpenMRS encounter type UUID to include in form schemas"
-                />
+                {/* 4 & 5. Advanced Output & Encounter Type Overrides */}
+                <details
+                  open={Boolean(inputs.cm08_encounter_type || inputs.cm08_output_dir !== '/data/schemas/enhanced')}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 px-4 py-3"
+                >
+                  <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <span>Advanced Output &amp; Encounter Type Options</span>
+                    <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                      {inputs.cm08_output_dir}
+                      {inputs.cm08_encounter_type ? ' · custom encounter UUID' : ''}
+                    </span>
+                  </summary>
+                  <div className="space-y-4 pt-3 mt-3 border-t border-slate-200/80 dark:border-slate-800">
+                    <DirectoryPicker
+                      label="Output Directory:"
+                      value={inputs.cm08_output_dir}
+                      onChange={(val) => handleInputChange('cm08_output_dir', val)}
+                      helperText="Select or browse the target directory where enhanced form schemas with rules will be saved"
+                    />
+                    <TextInput
+                      label="Encounter Type UUID (optional):"
+                      value={inputs.cm08_encounter_type}
+                      onChange={(e) => handleInputChange('cm08_encounter_type', e.target.value)}
+                      placeholder="e.g. e22e39fd-7db2-45e7-80f1-60fa0d7a4378"
+                      helperText="Optional OpenMRS encounter type UUID to include in form schemas"
+                    />
+                  </div>
+                </details>
 
                 <div className="border-t border-slate-200 dark:border-slate-700/60 my-2" />
 

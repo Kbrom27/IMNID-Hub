@@ -45,10 +45,12 @@ import {
 } from '../ui';
 import StatusBadge from '../ui/StatusBadge';
 import { useToast } from '../ui/ToastProvider';
+import { useI18n } from '../context/I18nContext';
 
 const SmartcarePage = () => {
   const { authHeader, isViewer } = useAuth();
   const { showToast } = useToast();
+  const { t } = useI18n();
 
   // Shared connections context for single source of truth (Requirement B3)
   const { summary, testSingle, testingMap } = useConnections();
@@ -506,11 +508,11 @@ const SmartcarePage = () => {
     <div className="space-y-6 w-full pb-16">
       {/* Top Header with Shared Single-Source-of-Truth Connection Badge (Requirement B3) */}
       <PageHeader
-        title="SmartCare to OpenMRS 3.x Migration"
+        title={t('smartcare.title', 'SmartCare to OpenMRS 3.x Migration')}
         breadcrumbs={[
-          { label: 'Overview', to: '/' },
-          { label: 'Migration', to: '/smartcare' },
-          { label: 'SmartCare to OpenMRS 3.x' },
+          { label: t('nav.overview', 'Overview'), to: '/' },
+          { label: t('nav.migration', 'Migration'), to: '/smartcare' },
+          { label: t('nav.smartcare', 'SmartCare to OpenMRS 3.x') },
         ]}
         actions={
           <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs shadow-xs">
@@ -1099,14 +1101,19 @@ const SmartcarePage = () => {
                   )}
                 </div>
 
-                {/* Part 3: OpenMRS 3 Contact Details (Phone & Address Hierarchy) */}
-                <div>
-                  <div className="text-xs font-bold text-teal-800 dark:text-teal-300 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5" />
-                    <span>2. Contact Details (Phone & Address)</span>
-                  </div>
+                {/* Part 3: OpenMRS 3 Contact Details (Progressive Disclosure Accordion) */}
+                <details className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/50 p-3.5">
+                  <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-teal-800 dark:text-teal-300 uppercase tracking-wider">
+                    <span className="flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>2. Optional Contact Details (Phone &amp; Address Hierarchy)</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold normal-case text-slate-500 dark:text-slate-400">
+                      {[fieldMappings.phone, fieldMappings.woreda, fieldMappings.zone, fieldMappings.region, fieldMappings.kebele, fieldMappings.house_number].filter(Boolean).length}/6 mapped
+                    </span>
+                  </summary>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 mt-3 pt-3 border-t border-slate-200/70 dark:border-slate-800">
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
                         <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -1226,7 +1233,7 @@ const SmartcarePage = () => {
                       </select>
                     </div>
                   </div>
-                </div>
+                </details>
               </div>
             </div>
 
