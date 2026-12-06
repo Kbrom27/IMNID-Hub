@@ -28,7 +28,7 @@ import {
   AttentionNeeded,
   Tooltip,
   Skeleton,
-  TrendBarAreaChart,
+  HorizontalBreakdownChart,
   DonutMetricChart,
 } from '../ui';
 import { useConnections } from '../context/ConnectionContext';
@@ -60,6 +60,7 @@ const Dashboard = () => {
   const [stats, setStats] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [loadingStats, setLoadingStats] = useState(true);
+  const [cohortMode, setCohortMode] = useState('newborns'); // 'newborns' | 'all'
 
   // Load backend stats and job executions
   const loadStatsAndJobs = useCallback(async () => {
@@ -109,39 +110,75 @@ const Dashboard = () => {
     return jobs.filter((j) => (j.status || '').toLowerCase() === 'failed');
   }, [jobs]);
 
-  // 14-day operational execution trend (completed vs failed/cancelled)
-  const dailyTrendData = useMemo(() => {
-    const days = [];
-    const byKey = {};
-    const now = new Date();
-    for (let i = 13; i >= 0; i -= 1) {
-      const d = new Date(now);
-      d.setDate(now.getDate() - i);
-      const iso = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const bucket = { key: iso, label, primary: 0, secondary: 0 };
-      days.push(bucket);
-      byKey[iso] = bucket;
-    }
-    jobs.forEach((j) => {
-      const rawDate = String(j.created_at || j.started_at || '').slice(0, 10);
-      const bucket = byKey[rawDate];
-      if (!bucket) return;
-      const st = String(j.status || '').toLowerCase();
-      if (st === 'completed') bucket.primary += 1;
-      else if (st === 'failed' || st === 'canceled' || st === 'cancelled') bucket.secondary += 1;
-    });
-    return days;
-  }, [jobs]);
+  const syncAnalytics = stats?.sync_analytics || null;
 
-  const outcomeSegments = useMemo(
-    () => [
-      { label: 'Completed', value: completedJobsCount, color: '#059669' },
-      { label: 'Failed / Cancelled', value: failedJobsCount, color: '#e11d48' },
-      { label: 'Active / Running', value: runningJobsCount, color: '#0d9488' },
-    ],
-    [completedJobsCount, failedJobsCount, runningJobsCount]
-  );
+  // Chart 1: Synced Newborns & Patients across all 8 pipelines (O3, Bahmni, SmartCare, DHIS2, NCF/REDCap)
+  const pathwayChartItems = useMemo(() => {
+    const pathways = syncAnalytics?.pathways || [
+      { id: 'o3_full_sync', label: 'OpenMRS 3 → DHIS2 (Full Sync)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'o3_export_import', label: 'OpenMRS 3 → DHIS2 (Export / Import)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'bahmni_full_sync', label: 'Bahmni → DHIS2 (Full Sync)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'bahmni_export_import', label: 'Bahmni → DHIS2 (Export / Import)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'smartcare_to_o3', label: 'SmartCare → OpenMRS 3 Migration', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'dhis2_offline_to_online', label: 'Offline → Online DHIS2 (Direct Sync)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'dhis2_export_import', label: 'DHIS2 Tracker (Export / Import)', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+      { id: 'ncf_nid_redcap', label: 'NCF → NID & REDCap Sync', newborns: 0, maternal_or_other: 0, total: 0, errors: 0, runs: 0 },
+    ];
+
+    return pathways.map((p) => {
+      const nb = Number(p.newborns || 0);
+      const other = Number(p.maternal_or_other || 0);
+      const runTag = `${p.runs || 0} run${p.runs === 1 ? '' : 's'}`;
+      const exportNote = p.export_only
+        ? `${runTag} · LAN export`
+        : p.exported_records > 0 && p.imported_records > 0
+        ? `${runTag} · ${p.exported_records} exp`
+        : runTag;
+
+      if (cohortMode === 'newborns') {
+        return {
+          label: p.label,
+          value: nb,
+          secondaryValue: 0,
+          displayTotal: nb,
+          errors: Number(p.errors || 0),
+          sublabel: exportNote,
+        };
+      }
+      return {
+        label: p.label,
+        value: nb,
+        secondaryValue: other,
+        displayTotal: nb + other,
+        detailText: nb > 0 && other > 0 ? `${nb} nb · ${other} mat` : undefined,
+        errors: Number(p.errors || 0),
+        sublabel: exportNote,
+      };
+    });
+  }, [syncAnalytics, cohortMode]);
+
+  // Chart 2: Synced Volume Share by Source & Method (Full Sync vs Export/Import vs SmartCare vs Offline->Online DHIS2)
+  const methodDonutSegments = useMemo(() => {
+    const methods = syncAnalytics?.by_method || [
+      { id: 'emr_full_sync', label: 'O3 & Bahmni Full Sync', color: '#0d9488', newborns: 0, total: 0 },
+      { id: 'emr_export_import', label: 'O3 & Bahmni Export / Import', color: '#059669', newborns: 0, total: 0 },
+      { id: 'smartcare_o3', label: 'SmartCare → OpenMRS 3', color: '#f59e0b', newborns: 0, total: 0 },
+      { id: 'dhis2_direct', label: 'Offline → Online DHIS2 Sync', color: '#6366f1', newborns: 0, total: 0 },
+      { id: 'dhis2_export_import', label: 'DHIS2 Export / Import & NCF', color: '#0284c7', newborns: 0, total: 0 },
+    ];
+    return methods.map((m) => ({
+      label: m.label,
+      value: cohortMode === 'newborns' ? Number(m.newborns || 0) : Number(m.total || 0),
+      color: m.color,
+    }));
+  }, [syncAnalytics, cohortMode]);
+
+  const totalSyncedCenter = useMemo(() => {
+    if (cohortMode === 'newborns') {
+      return Number(syncAnalytics?.totals?.newborns_synced || 0);
+    }
+    return Number(syncAnalytics?.totals?.total_records_synced || 0);
+  }, [syncAnalytics, cohortMode]);
 
   return (
     <div className="space-y-6 w-full">
@@ -240,25 +277,69 @@ const Dashboard = () => {
         onTestServer={testSingle}
       />
 
-      {/* 3b. Visual Telemetry & Trends Strip */}
+      {/* 3b. Synced Newborns & Patients by Source Pathway & Method */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6">
-        <div className="lg:col-span-8">
-          <TrendBarAreaChart
-            title={t('dashboard.trendTitle', '14-Day Pipeline & Operations Trend')}
-            subtitle={t('dashboard.trendSubtitle', 'Daily completed vs. failed/cancelled jobs across all hub modules')}
-            data={dailyTrendData}
-            primaryLabel="Completed"
-            secondaryLabel="Failed / Cancelled"
-            emptyText="Run a sync, export, or HMIS job to populate 14-day operational trends."
+        <div className="lg:col-span-7">
+          <HorizontalBreakdownChart
+            title={
+              cohortMode === 'newborns'
+                ? t('dashboard.pathwayTitleNewborns', 'Newborns Synced by Pipeline & Method')
+                : t('dashboard.pathwayTitleAll', 'Newborns & Patients Synced by Pipeline & Method')
+            }
+            subtitle={t(
+              'dashboard.pathwaySubtitle',
+              'OpenMRS 3, Bahmni (Full Sync & Export/Import), SmartCare → O3, Offline → Online DHIS2 & NCF'
+            )}
+            items={pathwayChartItems}
+            valueSuffix={cohortMode === 'newborns' ? ' nb' : ' rec'}
+            primaryLegend="Newborns (NICU / NCF / NID)"
+            secondaryLegend={cohortMode === 'all' ? 'Maternal / Other Patients' : undefined}
+            headerAction={
+              <div
+                role="group"
+                aria-label="Filter synced cohort"
+                className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCohortMode('newborns')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    cohortMode === 'newborns'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Newborns
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCohortMode('all')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    cohortMode === 'all'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  All Patients
+                </button>
+              </div>
+            }
           />
         </div>
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-5">
           <DonutMetricChart
-            title={t('dashboard.outcomeTitle', 'Execution Outcome Ratio')}
-            subtitle={t('dashboard.outcomeSubtitle', 'Lifetime job reliability across pipelines')}
-            segments={outcomeSegments}
-            centerValue={`${successRate}%`}
-            centerLabel="Success"
+            title={
+              cohortMode === 'newborns'
+                ? t('dashboard.methodTitleNewborns', 'Newborns Synced by Transfer Method')
+                : t('dashboard.methodTitleAll', 'Synced Records by Transfer Method')
+            }
+            subtitle={t(
+              'dashboard.methodSubtitle',
+              'Share across Full Sync, Export/Import, SmartCare Migration & Offline → Online DHIS2'
+            )}
+            segments={methodDonutSegments}
+            centerValue={totalSyncedCenter.toLocaleString()}
+            centerLabel={cohortMode === 'newborns' ? 'Newborns' : 'Patients'}
           />
         </div>
       </div>

@@ -317,79 +317,131 @@ export const DonutMetricChart = ({
 
 /**
  * HorizontalBreakdownChart
- * Clean proportional bar list comparing facilities or modules with optional error indicators.
+ * Clean proportional bar list comparing pathways, facilities, or modules
+ * with optional stacked secondary segment (e.g. Newborns + Maternal/Other),
+ * error indicators, legend, and header right-side action slot.
  */
 export const HorizontalBreakdownChart = ({
   items = [],
   title,
   subtitle,
   valueSuffix = '',
+  primaryLegend,
+  secondaryLegend,
+  headerAction,
   emptyText = 'No breakdown data available yet.',
 }) => {
   const safeItems = Array.isArray(items) ? items : [];
-  const maxVal = Math.max(1, ...safeItems.map((i) => Number(i.value || 0) + Number(i.errors || 0)));
+  const maxVal = Math.max(
+    1,
+    ...safeItems.map(
+      (i) => Number(i.value || 0) + Number(i.secondaryValue || 0) + Number(i.errors || 0)
+    )
+  );
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3">
-      <div>
-        {title && (
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
-            {title}
-          </h3>
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3 h-full flex flex-col justify-between">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            {title && (
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+                {title}
+              </h3>
+            )}
+            {subtitle && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+            )}
+          </div>
+          {headerAction && <div className="shrink-0">{headerAction}</div>}
+        </div>
+
+        {(primaryLegend || secondaryLegend) && (
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            {primaryLegend && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-teal-600 dark:bg-teal-500 inline-block" />
+                {primaryLegend}
+              </span>
+            )}
+            {secondaryLegend && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 dark:bg-sky-400 inline-block" />
+                {secondaryLegend}
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />
+              Errors
+            </span>
+          </div>
         )}
-        {subtitle && (
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+
+        {safeItems.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+            {emptyText}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {safeItems.map((item, idx) => {
+              const val = Number(item.value || 0);
+              const secVal = Number(item.secondaryValue || 0);
+              const errs = Number(item.errors || 0);
+              const displayTotal = item.displayTotal !== undefined ? item.displayTotal : val + secVal;
+              const okPct = Math.min(100, (val / maxVal) * 100);
+              const secPct = Math.min(100 - okPct, (secVal / maxVal) * 100);
+              const errPct = Math.min(100 - okPct - secPct, (errs / maxVal) * 100);
+              return (
+                <div key={`${item.label}-${idx}`} className="space-y-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="font-medium text-slate-700 dark:text-slate-200 truncate"
+                      title={item.label}
+                    >
+                      {item.label}
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0 text-[11px]">
+                      <strong className="text-slate-900 dark:text-slate-100">{displayTotal}</strong>
+                      {valueSuffix}
+                      {item.detailText && (
+                        <span className="text-teal-700 dark:text-teal-400 ml-1.5">
+                          ({item.detailText})
+                        </span>
+                      )}
+                      {errs > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400 ml-1.5">({errs} err)</span>
+                      )}
+                      {item.sublabel && (
+                        <span className="text-slate-400 ml-1.5">• {item.sublabel}</span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                    {okPct > 0 && (
+                      <div
+                        className="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-300"
+                        style={{ width: `${okPct}%` }}
+                      />
+                    )}
+                    {secPct > 0 && (
+                      <div
+                        className="h-full bg-sky-500 dark:bg-sky-400 transition-all duration-300"
+                        style={{ width: `${secPct}%` }}
+                      />
+                    )}
+                    {errPct > 0 && (
+                      <div
+                        className="h-full bg-rose-500 transition-all duration-300"
+                        style={{ width: `${errPct}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
-
-      {safeItems.length === 0 ? (
-        <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
-          {emptyText}
-        </div>
-      ) : (
-        <div className="space-y-2.5">
-          {safeItems.map((item, idx) => {
-            const val = Number(item.value || 0);
-            const errs = Number(item.errors || 0);
-            const okPct = Math.min(100, (val / maxVal) * 100);
-            const errPct = Math.min(100 - okPct, (errs / maxVal) * 100);
-            return (
-              <div key={`${item.label}-${idx}`} className="space-y-1 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="font-medium text-slate-700 dark:text-slate-200 truncate"
-                    title={item.label}
-                  >
-                    {item.label}
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
-                    <strong>{val}</strong>
-                    {valueSuffix}
-                    {errs > 0 && (
-                      <span className="text-rose-600 dark:text-rose-400 ml-1.5">({errs} err)</span>
-                    )}
-                    {item.sublabel && (
-                      <span className="text-slate-400 ml-1.5">• {item.sublabel}</span>
-                    )}
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
-                  <div
-                    className="h-full bg-teal-600 dark:bg-teal-500 transition-all duration-300"
-                    style={{ width: `${okPct}%` }}
-                  />
-                  {errPct > 0 && (
-                    <div
-                      className="h-full bg-rose-500 transition-all duration-300"
-                      style={{ width: `${errPct}%` }}
-                    />
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 };

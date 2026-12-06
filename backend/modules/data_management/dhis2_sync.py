@@ -1402,7 +1402,7 @@ def sync_data_offline_to_online(
                 
                 log_both(f"  → Fetched {len(teis)} records from offline system", "info")
                 stats["teis_fetched"] += len(teis)
-                stats["program_stats"][prog_id] = {"raw_teis": len(teis), "processed_teis": 0}
+                stats["program_stats"][prog_id] = {"name": prog_name, "raw_teis": len(teis), "processed_teis": 0}
                 
             except Exception as e:
                 log_both(f"  ✗ Failed to fetch records for {prog_name}: {e}", "error")

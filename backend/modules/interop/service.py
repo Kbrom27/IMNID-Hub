@@ -726,7 +726,12 @@ def run_bahmni_export_worker(
         ctx.artifacts["output_file"] = out_path.name
         ctx.set_result_file(out_path.name)
     ctx.log(f"Export complete. {len(rows)} patient rows written to {pkg['filename']} (format={pkg['format']})")
-    ctx.update_progress(100, 100, f"Export complete ({len(rows)} rows, {pkg['format']}).")
+    ctx.update_progress(
+        progress=100,
+        total=len(rows),
+        success_count=len(rows),
+        message=f"Export complete ({len(rows)} rows, {visit_type_name}, {pkg['format']}).",
+    )
     return {**pkg, "rows": len(rows)}
 
 
@@ -942,12 +947,13 @@ def run_bahmni_import_worker(
         f"{import_stats.get('upserted_events', 0)} events upserted, "
         f"{errs} row errors."
     )
+    dry_prefix = "[DRY RUN] " if dry_run else ""
     ctx.update_progress(
         progress=100,
         total=proc,
         success_count=succ,
         fail_count=errs,
-        message="DHIS2 Import complete.",
+        message=f"{dry_prefix}DHIS2 Import complete ({succ} synced, {errs} errors, {prog_key}).",
     )
     return {"import_stats": import_stats}
 
@@ -1320,7 +1326,12 @@ def run_o3_export_worker(
         ctx.artifacts["output_file"] = out_path.name
         ctx.set_result_file(out_path.name)
     ctx.log(f"Export complete. {count} O3 patient rows written to {pkg['filename']} (format={pkg['format']})")
-    ctx.update_progress(100, 100, f"Export complete ({count} patients, {pkg['format']}).")
+    ctx.update_progress(
+        progress=100,
+        total=count,
+        success_count=count,
+        message=f"Export complete ({count} patients, {visit_type_name}, {pkg['format']}).",
+    )
     return {**pkg, "rows": count}
 
 
@@ -1414,7 +1425,14 @@ def run_o3_import_worker(
     ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
 
     readable_csv, tmp_cleanup = _resolve_import_input_to_csv(in_path, ctx)
+    o3_prog_label = ""
     try:
+        try:
+            with readable_csv.open("r", newline="", encoding="utf-8-sig") as fh:
+                first_row = next(csv.DictReader(fh), {}) or {}
+                o3_prog_label = str(first_row.get("program") or "")
+        except Exception:
+            pass
         import_stats = run_o3_import(
             input_path=readable_csv,
             dhis2_url=dhis2_url,
@@ -1448,12 +1466,14 @@ def run_o3_import_worker(
         f"{import_stats.get('upserted_events', 0)} events upserted, "
         f"{errs} row errors."
     )
+    dry_prefix = "[DRY RUN] " if dry_run else ""
+    prog_suffix = f", {o3_prog_label}" if o3_prog_label else ""
     ctx.update_progress(
         progress=100,
         total=proc,
         success_count=succ,
         fail_count=errs,
-        message="DHIS2 Import complete.",
+        message=f"{dry_prefix}DHIS2 Import complete ({succ} synced, {errs} errors{prog_suffix}).",
     )
     return {"import_stats": import_stats}
 

@@ -270,7 +270,40 @@ def run_dhis2_sync_worker(
                 f.write(str(report or "Sync finished with no report output."))
 
         ctx.artifacts["report_file"] = str(report_file.name)
-        ctx.update_progress(100, 100, "DHIS2 Sync complete.")
+        synced_ok = 0
+        failed_cnt = 0
+        total_teis = 0
+        newborn_cnt = 0
+        maternal_cnt = 0
+        if isinstance(report, dict):
+            total_teis = int(report.get("tei_count") or 0)
+            tei_res = report.get("tei_results") if isinstance(report.get("tei_results"), dict) else {}
+            if dry_run:
+                synced_ok = total_teis
+            else:
+                imported = int(tei_res.get("imported") or 0)
+                updated = int(tei_res.get("updated") or 0)
+                failed_cnt = len(tei_res.get("failures") or [])
+                synced_ok = imported + updated if (imported + updated) > 0 else max(0, total_teis - failed_cnt)
+            prog_stats = (report.get("stats") or {}).get("program_stats") or {}
+            for pid, pinfo in prog_stats.items():
+                pname = str((pinfo or {}).get("name") or pid).lower()
+                pcnt = int((pinfo or {}).get("processed_teis") or 0)
+                if any(tok in pname for tok in ("neonat", "newborn", "nicu", "ncf", "nid")) or pid == "QYJKpoUeg9F":
+                    newborn_cnt += pcnt
+                else:
+                    maternal_cnt += pcnt
+        mode_tag = "[DRY RUN] " if dry_run else ""
+        ctx.update_progress(
+            progress=100,
+            total=max(total_teis, synced_ok + failed_cnt),
+            success_count=synced_ok,
+            fail_count=failed_cnt,
+            message=(
+                f"{mode_tag}DHIS2 Sync complete: {synced_ok} patients synced "
+                f"({newborn_cnt} newborns, {maternal_cnt} maternal/other), {failed_cnt} failed."
+            ),
+        )
         ctx.status = "completed"
     except Exception as e:
         ctx.add_error(f"DHIS2 Sync failed: {str(e)}")
@@ -361,14 +394,24 @@ def run_data_export_worker(
             event_status_filter=event_status_filter,
             program_id=program_id,
         )
-        records = res.get("records", 0) if isinstance(res, dict) else 0
+        records = int(res.get("records", 0) or 0) if isinstance(res, dict) else 0
         if records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):
-            ctx.update_progress(100, 100, "Export completed: 0 records found matching the specified filters.")
+            ctx.update_progress(
+                progress=100,
+                total=0,
+                success_count=0,
+                message=f"Export completed ({program_name}): 0 records found matching the specified filters.",
+            )
             ctx.status = "completed"
         else:
             ctx.artifacts["output_file"] = out_filename
             ctx.set_result_file(out_filename)
-            ctx.update_progress(100, 100, f"Export complete ({records} records): {out_filename}")
+            ctx.update_progress(
+                progress=100,
+                total=records,
+                success_count=records,
+                message=f"Export complete ({records} records, {program_name}): {out_filename}",
+            )
             ctx.status = "completed"
     except Exception as e:
         ctx.add_error(f"Data export failed: {str(e)}")

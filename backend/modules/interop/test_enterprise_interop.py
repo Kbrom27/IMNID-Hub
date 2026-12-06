@@ -1575,3 +1575,81 @@ def test_admin_user_management_crud_and_safety_guards():
     assert r_del.json()["deleted_id"] == uid
 
 
+def test_dashboard_sync_analytics_all_pathways_and_newborn_counts():
+    from backend.app import app
+    from backend.core.database import get_db_connection
+    from backend.modules.interop.observability import record_sync_metric
+
+    init_db()
+    conn = get_db_connection()
+    conn.execute("DELETE FROM jobs")
+    conn.execute("DELETE FROM interop_sync_metrics")
+    now = datetime.now(timezone.utc).isoformat()
+
+    # 1. O3 Full Sync (in both interop_sync_metrics AND jobs -> must NOT double-count!)
+    record_sync_metric(
+        job_id="j-o3-full",
+        system="OpenMRS 3.x (O3)",
+        facility_name="Adama Teaching Hospital",
+        visit_type="NICU Admission",
+        status="completed",
+        imported_ok=15,
+        row_errors=1,
+        dry_run=False,
+    )
+    conn.execute(
+        """
+        INSERT INTO jobs (id, module, action, status, progress, total, success_count, fail_count, message, created_at)
+        VALUES
+          ('j-o3-full', 'interop_o3', 'OpenMRS 3 Sync (NICU)', 'completed', 100, 16, 15, 1, 'NICU sync', ?),
+          ('j-o3-dry', 'interop_o3', '[DRY RUN] OpenMRS 3 Sync (NICU)', 'completed', 100, 50, 50, 0, '[DRY RUN] test', ?),
+          ('j-o3-exp', 'interop_o3_export', 'O3 Export NICU', 'completed', 100, 20, 20, 0, 'Export complete (20 patients, NICU, both).', ?),
+          ('j-o3-imp', 'interop_o3_import', 'O3 Import NICU', 'completed', 100, 18, 18, 0, 'DHIS2 Import complete (18 synced, 0 errors, Neonatal Care Form).', ?),
+          ('j-bah-full', 'interop_bahmni', 'Bahmni Sync Delivery', 'completed', 100, 10, 10, 0, 'Maternal Delivery sync', ?),
+          ('j-bah-exp', 'interop_bahmni_export', 'Bahmni Export Neonatal', 'completed', 100, 14, 14, 0, 'Export complete (14 rows, NICU, fhir_json).', ?),
+          ('j-sc-1', 'smartcare', 'SmartCare to OpenMRS 3.x Migration (Newborn)', 'completed', 100, 25, 25, 0, 'Migrated 25 newborn records', ?),
+          ('j-dhis-sync', 'data_management', 'dhis2_sync_commit', 'completed', 100, 20, 20, 0, 'DHIS2 Sync complete: 20 patients synced (12 newborns, 8 maternal/other), 0 failed.', ?),
+          ('j-dhis-dry', 'data_management', 'dhis2_sync_dry_run', 'completed', 100, 99, 99, 0, '[DRY RUN] DHIS2 Sync complete: 99 patients', ?),
+          ('j-dhis-imp', 'data_management', 'csv_import_commit', 'completed', 100, 11, 11, 0, 'Imported 11 Neonatal Care Form records', ?),
+          ('j-ncf-nid', 'data_management', 'ncf_nid_sync_commit', 'completed', 100, 9, 9, 0, 'NCF-NID sync finished', ?)
+        """,
+        (now,) * 11,
+    )
+    conn.commit()
+    conn.close()
+
+    client = TestClient(app)
+    res = client.get("/api/dashboard/stats")
+    assert res.status_code == 200
+    sa = res.json()["sync_analytics"]
+    by_id = {p["id"]: p for p in sa["pathways"]}
+
+    # O3 Full Sync deduplicated to 15 newborns (dry run of 50 excluded!)
+    assert by_id["o3_full_sync"]["newborns"] == 15
+    assert by_id["o3_full_sync"]["runs"] == 1
+    # O3 Export (20) + Import (18) -> counts 18 imported without double-counting 38!
+    assert by_id["o3_export_import"]["newborns"] == 18
+    assert by_id["o3_export_import"]["exported_records"] == 20
+    assert by_id["o3_export_import"]["imported_records"] == 18
+    assert by_id["o3_export_import"]["export_only"] is False
+    # Bahmni Full Sync -> 10 maternal, 0 newborns
+    assert by_id["bahmni_full_sync"]["newborns"] == 0
+    assert by_id["bahmni_full_sync"]["maternal_or_other"] == 10
+    # Bahmni LAN Export-only -> 14 newborns flagged export_only=True
+    assert by_id["bahmni_export_import"]["newborns"] == 14
+    assert by_id["bahmni_export_import"]["export_only"] is True
+    # SmartCare -> O3 -> 25 newborns
+    assert by_id["smartcare_to_o3"]["newborns"] == 25
+    # Offline -> Online DHIS2 Direct Sync -> split 12 newborns + 8 maternal/other (dry-run 99 excluded!)
+    assert by_id["dhis2_offline_to_online"]["newborns"] == 12
+    assert by_id["dhis2_offline_to_online"]["maternal_or_other"] == 8
+    # DHIS2 Tracker Export/Import -> 11 newborns
+    assert by_id["dhis2_export_import"]["newborns"] == 11
+    # NCF -> NID / REDCap -> 9 newborns
+    assert by_id["ncf_nid_redcap"]["newborns"] == 9
+
+    assert sa["totals"]["newborns_synced"] == 15 + 18 + 14 + 25 + 12 + 11 + 9
+    assert sa["totals"]["maternal_or_other_synced"] == 10 + 8
+
+
+

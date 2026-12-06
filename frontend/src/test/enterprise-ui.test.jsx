@@ -43,13 +43,28 @@ describe('Enterprise SVG Charts', () => {
         />
         <HorizontalBreakdownChart
           title="Facilities"
-          items={[{ label: 'Adama Teaching Hospital', value: 120, errors: 2, sublabel: '3 runs' }]}
+          primaryLegend="Newborns"
+          secondaryLegend="Maternal"
+          headerAction={<button type="button">Toggle Cohort</button>}
+          items={[
+            {
+              label: 'Adama Teaching Hospital',
+              value: 80,
+              secondaryValue: 40,
+              displayTotal: 120,
+              detailText: '80 nb · 40 mat',
+              errors: 2,
+              sublabel: '3 runs',
+            },
+          ]}
         />
       </>
     );
     expect(screen.getByText('95%')).toBeInTheDocument();
     expect(screen.getByText('Adama Teaching Hospital')).toBeInTheDocument();
+    expect(screen.getByText('(80 nb · 40 mat)')).toBeInTheDocument();
     expect(screen.getByText('(2 err)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Toggle Cohort' })).toBeInTheDocument();
   });
 });
 
