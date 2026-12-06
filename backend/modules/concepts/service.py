@@ -724,6 +724,9 @@ def run_export_all_worker(
             progress_fn=progress_callback,
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
+        if res.get("status") == "canceled" or ctx.is_canceled():
+            ctx.artifacts["total_concepts"] = res.get("total_concepts", 0)
+            return
         ctx.set_result_file(res["output_file"])
         ctx.artifacts["total_concepts"] = res["total_concepts"]
         ctx.artifacts["output_file"] = res["output_file"]
@@ -1079,6 +1082,8 @@ def run_legacy21_export_worker(
             is_canceled_fn=lambda: ctx.is_canceled(),
             deployment_type=deploy_mode,
         )
+        if res.get("status") == "canceled" or ctx.is_canceled():
+            return
         ctx.update_progress(97, 100, "Finalizing exported CSV...", log_update=False)
         if user_out_path:
             import shutil
@@ -1342,12 +1347,20 @@ def run_legacy21_bulk_import_worker(
         if is_docker_mode:
             base_url = _resolve_docker_rest_url(base_url, username, password, log_fn=ctx.log)
 
+    # Persist CM-13 JSONL state file inside the job checkpoint directory so resuming
+    # skips every concept already created on the server without altering CM-13 logic.
+    ctx.checkpoint.dir_path.mkdir(parents=True, exist_ok=True)
+    cm13_state_path = ctx.checkpoint.dir_path / "cm13_import_state.jsonl"
+    if cm13_state_path.is_file() and cm13_state_path.stat().st_size > 0:
+        ctx.log(f"Resuming CM-13 bulk import using saved state checkpoint: {cm13_state_path.name}")
+
     # Build command arguments for importer
     argv = [
         "--export", str(export_candidate),
         "--folder", str(folder_candidate),
         "--mode", mode,
         "--out-dir", str(job_dest_dir),
+        "--state-file", str(cm13_state_path),
         "--delay-ms", str(delay_ms),
         "--batch-size", str(batch_size),
     ]
@@ -1383,6 +1396,11 @@ def run_legacy21_bulk_import_worker(
             done_c, total_c = int(m.group(1)), int(m.group(2))
             pct = 35 + int(round((done_c / max(total_c, 1)) * 43))
             bci_state["pct"] = max(bci_state["pct"], min(78, pct))
+            ctx.checkpoint.save_state(
+                stage="cm13_bulk_import",
+                items_done=done_c,
+                total=total_c,
+            )
             ctx.update_progress(
                 progress=bci_state["pct"],
                 total=total_c,
@@ -2490,6 +2508,11 @@ def run_legacy21_tabular_import_worker(
                 done_c, total_c = int(m.group(1)), int(m.group(2))
                 pct = 32 + int(round((done_c / max(total_c, 1)) * 42))
                 prog_state["pct"] = max(prog_state["pct"], min(74, pct))
+                ctx.checkpoint.save_state(
+                    stage="cm17_tabular_import",
+                    items_done=done_c,
+                    total=total_c,
+                )
                 ctx.update_progress(
                     progress=prog_state["pct"],
                     total=total_c,
@@ -2508,31 +2531,44 @@ def run_legacy21_tabular_import_worker(
                 ctx.update_progress(prog_state["pct"], 100, text, log_update=False)
 
         ctx.update_progress(18, 100, "Running tabular concept & dashboard config pipeline...")
-        t_res = run_tabular_import(
-            folder=str(folder_candidate),
-            out_dir=str(job_dest_dir),
-            export_csv=export_csv_path,
-            url=base_url,
-            user=username,
-            password=password,
-            apply=apply,
-            config_only=config_only,
-            add_to_obs_templates=add_to_obs_templates,
-            auto_allow_decimal=auto_allow_decimal,
-            strict_set_check=strict_set_check,
-            table_widget_mode=table_widget_mode or "primary",
-            dashboard_tab_placement=dashboard_tab_placement or "general",
-            dedicated_tab_title=dedicated_tab_title,
-            delay_ms=delay_ms,
-            batch_size=batch_size,
-            insecure=True,
-            existing_app_text=existing_app_text,
-            existing_dashboard_text=existing_dash_text,
-            existing_fc_text=existing_fc_text,
-            config_source_description=config_source_desc,
-            log_fn=_tab_log,
-            cancel_fn=lambda: ctx.is_canceled(),
-        )
+        ctx.checkpoint.dir_path.mkdir(parents=True, exist_ok=True)
+        cm17_state_ckpt = ctx.checkpoint.dir_path / "cm17_import_state.jsonl"
+        local_tab_state = job_dest_dir / "import_state.jsonl"
+        if cm17_state_ckpt.is_file() and cm17_state_ckpt.stat().st_size > 0:
+            shutil.copy2(cm17_state_ckpt, local_tab_state)
+            ctx.log("Resuming CM-17 tabular import using saved state checkpoint.")
+        try:
+            t_res = run_tabular_import(
+                folder=str(folder_candidate),
+                out_dir=str(job_dest_dir),
+                export_csv=export_csv_path,
+                url=base_url,
+                user=username,
+                password=password,
+                apply=apply,
+                config_only=config_only,
+                add_to_obs_templates=add_to_obs_templates,
+                auto_allow_decimal=auto_allow_decimal,
+                strict_set_check=strict_set_check,
+                table_widget_mode=table_widget_mode or "primary",
+                dashboard_tab_placement=dashboard_tab_placement or "general",
+                dedicated_tab_title=dedicated_tab_title,
+                delay_ms=delay_ms,
+                batch_size=batch_size,
+                insecure=True,
+                existing_app_text=existing_app_text,
+                existing_dashboard_text=existing_dash_text,
+                existing_fc_text=existing_fc_text,
+                config_source_description=config_source_desc,
+                log_fn=_tab_log,
+                cancel_fn=lambda: ctx.is_canceled(),
+            )
+        finally:
+            if local_tab_state.is_file():
+                try:
+                    shutil.copy2(local_tab_state, cm17_state_ckpt)
+                except Exception:
+                    pass
 
         # 6. Deploy merged app.json + dashboard.json (+ optional formConditions.js) via SSH/Docker on Live Apply
         if apply and deploy_configs_ssh and t_res.exit_code != 2 and not ctx.is_canceled():

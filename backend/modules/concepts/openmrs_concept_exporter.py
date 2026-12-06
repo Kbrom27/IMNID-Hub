@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable, Optional
 import requests
 
+from backend.core.jobs.resume import get_active_checkpoint
 from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detail
 
 
@@ -53,16 +54,46 @@ def export_all_concepts(
 
     page_limit = 100
     results: list[dict] = []
-    url = client._url("/ws/rest/v1/concept")
-    params = {"v": "full", "limit": page_limit}
+    url: Optional[str] = client._url("/ws/rest/v1/concept")
+    params: Optional[dict] = {"v": "full", "limit": page_limit}
     page = 1
 
-    log(f"Starting export of all concepts from OpenMRS 3.x in {fmt.upper()} format...")
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        saved = ckpt.get_cursor("o3_concepts")
+        if saved:
+            results = ckpt.load_records("o3_concepts")
+            if saved.get("fetch_done"):
+                url = None
+                params = None
+                page = int(saved.get("page", 1))
+                log(
+                    f"Resuming from checkpoint: all {len(results)} concepts already fetched; "
+                    f"writing {fmt.upper()} output..."
+                )
+            elif saved.get("next_url"):
+                url = saved.get("next_url")
+                params = None
+                page = int(saved.get("page", 1))
+                log(
+                    f"Resuming concept export from checkpoint: {len(results)} concepts already saved; "
+                    f"continuing from page {page}..."
+                )
+            elif len(results) > 0:
+                page = int(saved.get("page", 1))
+
+    if not (ckpt and ckpt.get_cursor("o3_concepts")):
+        log(f"Starting export of all concepts from OpenMRS 3.x in {fmt.upper()} format...")
 
     while url:
         if is_canceled():
-            log("Concept export stopped by user cancellation.")
-            break
+            log("Concept export stopped by user cancellation (checkpoint saved for resume).")
+            return {
+                "status": "canceled",
+                "total_concepts": len(results),
+                "export_format": fmt,
+                "output_file": "",
+            }
 
         log(f"Fetching page {page}...")
         r = client.session.get(url, params=params, timeout=60)
@@ -70,6 +101,13 @@ def export_all_concepts(
             err = r.text
             if "fromIndex" in err and "toIndex" in err:
                 log("Reached end of concept list.")
+                if ckpt:
+                    ckpt.save_state(
+                        stage="export_all_concepts",
+                        namespace="o3_concepts",
+                        cursor={"next_url": None, "page": page, "fetch_done": True},
+                        items_done=len(results),
+                    )
                 break
             raise RuntimeError(f"Server error: {err[:300]}")
         r.raise_for_status()
@@ -87,6 +125,19 @@ def export_all_concepts(
         url = next_url
         params = None
         page += 1
+
+        if ckpt:
+            ckpt.append_records("o3_concepts", batch)
+            ckpt.save_state(
+                stage="export_all_concepts",
+                namespace="o3_concepts",
+                cursor={
+                    "next_url": next_url,
+                    "page": page,
+                    "fetch_done": not bool(next_url),
+                },
+                items_done=len(results),
+            )
 
     out_path = Path(out_dir)
     if out_path.suffix.lower() in (".csv", ".json"):

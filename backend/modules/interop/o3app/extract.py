@@ -856,10 +856,34 @@ def write_o3_patients_csv(
     total_patients = len(patients)
     completed = 0
 
+    try:
+        from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
+        ckpt = get_active_checkpoint()
+    except Exception:
+        ckpt = None
+        make_stream_key = None  # type: ignore
+
+    ns = f"o3_exp_{make_stream_key(org_unit_code, program_value)}" if (ckpt and make_stream_key) else ""
+    done_uuids = set()
+    if ckpt:
+        done_uuids = ckpt.get_done_keys(ns)
+        for rec in ckpt.load_records(ns):
+            if isinstance(rec, dict) and rec.get("fixed_row"):
+                fixed_r = rec["fixed_row"]
+                obs_v = rec.get("obs_values") or {}
+                for column in obs_v:
+                    if column not in seen_obs_columns:
+                        seen_obs_columns.add(column)
+                        all_obs_columns.append(column)
+                buffered_rows.append((fixed_r, obs_v))
+        completed = len(done_uuids)
+
     with ThreadPoolExecutor(max_workers=max(1, fetch_concurrency)) as executor:
         futures = {}
         for item in patients:
             patient_uuid = item[0]
+            if ckpt and str(patient_uuid) in done_uuids:
+                continue
             display = item[1]
             visit_date = item[2] if len(item) > 2 else ""
             patient_identifiers = item[3] if len(item) > 3 else None
@@ -881,7 +905,7 @@ def write_o3_patients_csv(
             futures[fut] = (patient_uuid, display)
 
         if progress_callback and total_patients > 0:
-            progress_callback(0, total_patients, f"Extracting 0/{total_patients} O3 patients...")
+            progress_callback(completed, total_patients, f"Extracting {completed}/{total_patients} O3 patients...")
 
         for future in as_completed(futures):
             if cancel_event is not None and cancel_event.is_set():
@@ -891,6 +915,7 @@ def write_o3_patients_csv(
                 except ImportError:
                     from backend.modules.interop.core.context import PipelineCancelledError
                 raise PipelineCancelledError("O3 extraction cancelled by operator.")
+            p_uuid, _disp = futures[future]
             completed += 1
             fixed_row, obs_values = future.result()
             if fixed_row:
@@ -899,6 +924,16 @@ def write_o3_patients_csv(
                         seen_obs_columns.add(column)
                         all_obs_columns.append(column)
                 buffered_rows.append((fixed_row, obs_values))
+                if ckpt:
+                    ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
+            if ckpt:
+                ckpt.mark_done(ns, str(p_uuid))
+                ckpt.save_state(
+                    stage="o3_export",
+                    namespace=ns,
+                    items_done=ckpt.done_count(ns),
+                    total=total_patients,
+                )
             if progress_callback and total_patients > 0:
                 progress_callback(
                     completed,

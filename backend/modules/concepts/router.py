@@ -55,6 +55,20 @@ from backend.modules.concepts.concept_drug_importer import (
 router = APIRouter(prefix="/api/concepts", tags=["Concepts & Form Tools"])
 
 
+def _start_concept_job(action: str, worker_fn, **kwargs) -> str:
+    """Start a concept job with encrypted worker_spec so it can resume even after restart."""
+    return job_engine.start_job(
+        module="concepts",
+        action=action,
+        target=lambda ctx: worker_fn(ctx, **kwargs),
+        worker_spec={
+            "module_path": "backend.modules.concepts.service",
+            "func_name": worker_fn.__name__,
+            "kwargs": kwargs,
+        },
+    )
+
+
 # ==============================================================================
 # File Upload Endpoint
 # ==============================================================================
@@ -148,15 +162,12 @@ async def bahmni_convert(
             status_code=400,
             detail=f"Bahmni concept sets CSV file not found on server: {req.sets_csv}."
         )
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="bahmni_convert",
-        target=lambda ctx: run_bahmni_convert_worker(
-            ctx,
-            concepts_csv=req.concepts_csv,
-            sets_csv=req.sets_csv,
-            output_dir=req.output_dir,
-        ),
+    job_id = _start_concept_job(
+        "bahmni_convert",
+        run_bahmni_convert_worker,
+        concepts_csv=req.concepts_csv,
+        sets_csv=req.sets_csv,
+        output_dir=req.output_dir,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -214,19 +225,16 @@ async def import_concepts(
             status_code=400,
             detail=f"Concept sets JSON file not found on server: {req.sets_file}."
         )
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="concept_import",
-        target=lambda ctx: run_concept_import_worker(
-            ctx,
-            concepts_file=req.concepts_file,
-            sets_file=req.sets_file,
-            dry_run=req.dry_run,
-            output_dir=req.output_dir,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "concept_import",
+        run_concept_import_worker,
+        concepts_file=req.concepts_file,
+        sets_file=req.sets_file,
+        dry_run=req.dry_run,
+        output_dir=req.output_dir,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -285,18 +293,15 @@ async def export_set(
             status_code=400,
             detail="Concept Set Name or UUID is required. Please provide a concept set name or UUID to export."
         )
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="export_concept_set",
-        target=lambda ctx: run_export_set_worker(
-            ctx,
-            root_uuid=target,
-            output_dir=req.output_dir,
-            dry_run=req.dry_run,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "export_concept_set",
+        run_export_set_worker,
+        root_uuid=target,
+        output_dir=req.output_dir,
+        dry_run=req.dry_run,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -385,17 +390,14 @@ async def dhis2_to_concepts(
                     detail=f"Data dictionary file not found on server: {ep}."
                 )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="dhis2_to_concepts",
-        target=lambda ctx: run_dhis2_metadata_convert_worker(
-            ctx,
-            excel_paths=excel_list,
-            json_path=json_file,
-            selected_program_ids=req.selected_program_ids,
-            output_dir=req.output_dir,
-            dry_run=req.dry_run,
-        ),
+    job_id = _start_concept_job(
+        "dhis2_to_concepts",
+        run_dhis2_metadata_convert_worker,
+        excel_paths=excel_list,
+        json_path=json_file,
+        selected_program_ids=req.selected_program_ids,
+        output_dir=req.output_dir,
+        dry_run=req.dry_run,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -475,18 +477,15 @@ async def bulk_folder_import(
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="bulk_folder_import",
-        target=lambda ctx: run_bulk_folder_import_worker(
-            ctx,
-            program_dir=str(resolved_dir),
-            dry_run=req.dry_run,
-            output_dir=req.output_dir,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "bulk_folder_import",
+        run_bulk_folder_import_worker,
+        program_dir=str(resolved_dir),
+        dry_run=req.dry_run,
+        output_dir=req.output_dir,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {
         "status": "submitted",
@@ -535,19 +534,16 @@ async def generate_schemas(
             detail=f"Data dictionary Excel file not found: {req.data_dictionary_path}."
         )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="generate_schemas",
-        target=lambda ctx: run_generate_schemas_worker(
-            ctx,
-            program_name=prog_name,
-            metadata_path=meta_p,
-            concepts_path=conc_p,
-            output_dir=req.output_dir,
-            encounter_type=req.encounter_type,
-            data_dictionary_path=req.data_dictionary_path,
-            dry_run=req.dry_run,
-        ),
+    job_id = _start_concept_job(
+        "generate_schemas",
+        run_generate_schemas_worker,
+        program_name=prog_name,
+        metadata_path=meta_p,
+        concepts_path=conc_p,
+        output_dir=req.output_dir,
+        encounter_type=req.encounter_type,
+        data_dictionary_path=req.data_dictionary_path,
+        dry_run=req.dry_run,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -581,18 +577,15 @@ async def export_all(
 
     out_file = (req.output_file or req.output_filename or "").strip() or None
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="export_all_concepts",
-        target=lambda ctx: run_export_all_worker(
-            ctx,
-            export_format=fmt,
-            output_dir=req.output_dir,
-            output_filename=out_file,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "export_all_concepts",
+        run_export_all_worker,
+        export_format=fmt,
+        output_dir=req.output_dir,
+        output_filename=out_file,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -638,18 +631,15 @@ async def generate_enhanced_schemas(
             detail=f"Data dictionary Excel file not found: {req.data_dictionary_path}."
         )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="generate_enhanced_schemas",
-        target=lambda ctx: run_generate_enhanced_schemas_worker(
-            ctx,
-            program_name=prog_name,
-            metadata_path=meta_p,
-            concepts_path=conc_p,
-            output_dir=req.output_dir,
-            encounter_type=req.encounter_type,
-            data_dictionary_path=req.data_dictionary_path,
-        ),
+    job_id = _start_concept_job(
+        "generate_enhanced_schemas",
+        run_generate_enhanced_schemas_worker,
+        program_name=prog_name,
+        metadata_path=meta_p,
+        concepts_path=conc_p,
+        output_dir=req.output_dir,
+        encounter_type=req.encounter_type,
+        data_dictionary_path=req.data_dictionary_path,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -685,15 +675,12 @@ async def merge_schemas(
         )
 
     out_d = req.output_dir or req.out_dir or None
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="merge_schemas",
-        target=lambda ctx: run_merge_schemas_worker(
-            ctx,
-            base_dir=req.base_dir,
-            fix_dir=target_fix,
-            output_dir=out_d,
-        ),
+    job_id = _start_concept_job(
+        "merge_schemas",
+        run_merge_schemas_worker,
+        base_dir=req.base_dir,
+        fix_dir=target_fix,
+        output_dir=out_d,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -721,17 +708,14 @@ async def export_form_concepts_endpoint(
             detail=f"Forms directory not found on server: {req.forms_dir or '(none provided)'}."
         )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="export_form_concepts",
-        target=lambda ctx: run_export_form_concepts_worker(
-            ctx,
-            forms_dir=req.forms_dir,
-            output_dir=req.output_dir,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "export_form_concepts",
+        run_export_form_concepts_worker,
+        forms_dir=req.forms_dir,
+        output_dir=req.output_dir,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -770,17 +754,14 @@ async def import_form_schemas_endpoint(
                 detail=f"Forms directory or file not found on server: {req.forms_dir or '(none provided)'}."
             )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="import_form_schemas",
-        target=lambda ctx: run_import_form_schemas_worker(
-            ctx,
-            forms_dir=req.forms_dir,
-            dry_run=req.dry_run,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "import_form_schemas",
+        run_import_form_schemas_worker,
+        forms_dir=req.forms_dir,
+        dry_run=req.dry_run,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -838,19 +819,16 @@ async def import_concept_drugs_endpoint(
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="concept_drug_import",
-        target=lambda ctx: run_concept_drug_import_worker(
-            ctx,
-            path=target_path,
-            file_format=req.file_format or "auto",
-            dry_run=req.dry_run,
-            output_dir=req.output_dir,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "concept_drug_import",
+        run_concept_drug_import_worker,
+        path=target_path,
+        file_format=req.file_format or "auto",
+        dry_run=req.dry_run,
+        output_dir=req.output_dir,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -874,19 +852,16 @@ async def legacy21_export(
     req: Legacy21ExportRequest,
     current_user: dict = Depends(get_current_user),
 ):
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="legacy21_export",
-        target=lambda ctx: run_legacy21_export_worker(
-            ctx,
-            output_dir=req.output_dir,
-            filename=req.filename,
-            server_type=req.server_type,
-            deployment_type=req.deployment_type or "centos",
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-        ),
+    job_id = _start_concept_job(
+        "legacy21_export",
+        run_legacy21_export_worker,
+        output_dir=req.output_dir,
+        filename=req.filename,
+        server_type=req.server_type,
+        deployment_type=req.deployment_type or "centos",
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -906,15 +881,12 @@ async def legacy21_convert(
     req: Legacy21ConvertRequest,
     current_user: dict = Depends(get_current_user),
 ):
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="legacy21_convert",
-        target=lambda ctx: run_legacy21_convert_worker(
-            ctx,
-            input_file=req.input_file,
-            parent_folder=req.parent_folder,
-            output_dir=req.output_dir,
-        ),
+    job_id = _start_concept_job(
+        "legacy21_convert",
+        run_legacy21_convert_worker,
+        input_file=req.input_file,
+        parent_folder=req.parent_folder,
+        output_dir=req.output_dir,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -959,34 +931,31 @@ async def legacy21_bulk_import(
             detail="Concept folder path or zip archive is required.",
         )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="legacy21_bulk_import",
-        target=lambda ctx: run_legacy21_bulk_import_worker(
-            ctx,
-            export_file=req.export_file or "",
-            folder=req.folder or "",
-            mode=req.mode or "api",
-            apply=req.apply,
-            server_type=req.server_type or "bahmni",
-            deployment_type=req.deployment_type or "centos",
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-            output_dir=req.output_dir,
-            strict_set_check=req.strict_set_check,
-            check_only=req.check_only,
-            delay_ms=req.delay_ms or 200,
-            batch_size=req.batch_size or 100,
-            add_to_obs_templates=req.add_to_obs_templates,
-            deploy_configs_ssh=req.deploy_configs_ssh,
-            ssh_host=req.ssh_host,
-            ssh_port=req.ssh_port,
-            ssh_user=req.ssh_user,
-            ssh_password=req.ssh_password,
-            ssh_remote_dir=req.ssh_remote_dir,
-            docker_container=req.docker_container,
-        ),
+    job_id = _start_concept_job(
+        "legacy21_bulk_import",
+        run_legacy21_bulk_import_worker,
+        export_file=req.export_file or "",
+        folder=req.folder or "",
+        mode=req.mode or "api",
+        apply=req.apply,
+        server_type=req.server_type or "bahmni",
+        deployment_type=req.deployment_type or "centos",
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
+        output_dir=req.output_dir,
+        strict_set_check=req.strict_set_check,
+        check_only=req.check_only,
+        delay_ms=req.delay_ms or 200,
+        batch_size=req.batch_size or 100,
+        add_to_obs_templates=req.add_to_obs_templates,
+        deploy_configs_ssh=req.deploy_configs_ssh,
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
+        ssh_remote_dir=req.ssh_remote_dir,
+        docker_container=req.docker_container,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -1018,16 +987,13 @@ async def legacy21_dd_diff_convert(
             detail="Existing Server Concepts CSV file is required.",
         )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="legacy21_dd_diff_convert",
-        target=lambda ctx: run_legacy21_dd_diff_convert_worker(
-            ctx,
-            dd_file=req.dd_file,
-            existing_concepts_file=req.existing_concepts_file,
-            parent_folder=req.parent_folder or "NCF_Added",
-            output_dir=req.output_dir,
-        ),
+    job_id = _start_concept_job(
+        "legacy21_dd_diff_convert",
+        run_legacy21_dd_diff_convert_worker,
+        dd_file=req.dd_file,
+        existing_concepts_file=req.existing_concepts_file,
+        parent_folder=req.parent_folder or "NCF_Added",
+        output_dir=req.output_dir,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -1171,29 +1137,26 @@ async def legacy21_config_merge(
                 detail="No SSH password configured. Please save 'Bahmni Server (SSH)' in Settings & Connections or enter an override password.",
             )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="legacy21_config_merge",
-        target=lambda ctx: run_legacy21_config_merge_worker(
-            ctx,
-            source_mode=req.source_mode or "live",
-            server_type=req.server_type or "bahmni",
-            deployment_type=req.deployment_type,
-            base_url=req.base_url,
-            existing_app_file=req.existing_app_file,
-            existing_fc_file=req.existing_fc_file,
-            generated_zip_file=req.generated_zip_file,
-            generated_ui_file=req.generated_ui_file,
-            generated_fc_file=req.generated_fc_file,
-            output_dir=req.output_dir,
-            ssh_host=req.ssh_host,
-            ssh_port=req.ssh_port,
-            ssh_user=req.ssh_user,
-            ssh_password=req.ssh_password,
-            ssh_remote_dir=req.ssh_remote_dir,
-            docker_container=req.docker_container,
-            ssh_deploy=req.ssh_deploy,
-        ),
+    job_id = _start_concept_job(
+        "legacy21_config_merge",
+        run_legacy21_config_merge_worker,
+        source_mode=req.source_mode or "live",
+        server_type=req.server_type or "bahmni",
+        deployment_type=req.deployment_type,
+        base_url=req.base_url,
+        existing_app_file=req.existing_app_file,
+        existing_fc_file=req.existing_fc_file,
+        generated_zip_file=req.generated_zip_file,
+        generated_ui_file=req.generated_ui_file,
+        generated_fc_file=req.generated_fc_file,
+        output_dir=req.output_dir,
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
+        ssh_remote_dir=req.ssh_remote_dir,
+        docker_container=req.docker_container,
+        ssh_deploy=req.ssh_deploy,
     )
     return {"status": "submitted", "job_id": job_id}
 
@@ -1241,37 +1204,34 @@ async def legacy21_tabular_import(
             detail="Tabular form ZIP archive or folder path is required.",
         )
 
-    job_id = job_engine.start_job(
-        module="concepts",
-        action="legacy21_tabular_import",
-        target=lambda ctx: run_legacy21_tabular_import_worker(
-            ctx,
-            folder=req.folder,
-            export_file=req.export_file,
-            apply=req.apply,
-            config_only=req.config_only,
-            server_type=req.server_type or "bahmni",
-            deployment_type=req.deployment_type or "centos",
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password,
-            output_dir=req.output_dir,
-            strict_set_check=req.strict_set_check,
-            add_to_obs_templates=req.add_to_obs_templates,
-            auto_allow_decimal=req.auto_allow_decimal,
-            table_widget_mode=req.table_widget_mode or "primary",
-            dashboard_tab_placement=req.dashboard_tab_placement or "general",
-            dedicated_tab_title=req.dedicated_tab_title,
-            deploy_configs_ssh=req.deploy_configs_ssh,
-            delay_ms=req.delay_ms or 200,
-            batch_size=req.batch_size or 100,
-            ssh_host=req.ssh_host,
-            ssh_port=req.ssh_port,
-            ssh_user=req.ssh_user,
-            ssh_password=req.ssh_password,
-            ssh_remote_dir=req.ssh_remote_dir,
-            docker_container=req.docker_container,
-        ),
+    job_id = _start_concept_job(
+        "legacy21_tabular_import",
+        run_legacy21_tabular_import_worker,
+        folder=req.folder,
+        export_file=req.export_file,
+        apply=req.apply,
+        config_only=req.config_only,
+        server_type=req.server_type or "bahmni",
+        deployment_type=req.deployment_type or "centos",
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
+        output_dir=req.output_dir,
+        strict_set_check=req.strict_set_check,
+        add_to_obs_templates=req.add_to_obs_templates,
+        auto_allow_decimal=req.auto_allow_decimal,
+        table_widget_mode=req.table_widget_mode or "primary",
+        dashboard_tab_placement=req.dashboard_tab_placement or "general",
+        dedicated_tab_title=req.dedicated_tab_title,
+        deploy_configs_ssh=req.deploy_configs_ssh,
+        delay_ms=req.delay_ms or 200,
+        batch_size=req.batch_size or 100,
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
+        ssh_remote_dir=req.ssh_remote_dir,
+        docker_container=req.docker_container,
     )
     return {"status": "submitted", "job_id": job_id}
 

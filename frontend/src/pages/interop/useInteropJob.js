@@ -265,6 +265,17 @@ export const useInteropJob = (options = {}) => {
   const isJobDismissed = useCallback((jobId) => dismissedJobIdsRef.current.has(jobId), []);
 
   useEffect(() => {
+    const onJobResumed = (ev) => {
+      const { oldJobId, newJobId } = ev.detail || {};
+      if (newJobId && oldJobId === activeJobIdRef.current) {
+        subscribeToJob(newJobId, { status: 'running', progress: 0, message: 'Resuming from checkpoint...' });
+      }
+    };
+    window.addEventListener('imnid:job-resumed', onJobResumed);
+    return () => window.removeEventListener('imnid:job-resumed', onJobResumed);
+  }, [subscribeToJob]);
+
+  useEffect(() => {
     return () => {
       if (eventSourceRef.current) {
         eventSourceRef.current.close();

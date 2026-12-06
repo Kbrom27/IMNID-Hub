@@ -450,6 +450,20 @@ const SmartcarePage = () => {
     }, 2000);
   };
 
+  useEffect(() => {
+    const onJobResumed = (ev) => {
+      const { oldJobId, newJobId } = ev.detail || {};
+      if (newJobId && oldJobId === activeJobId) {
+        setActiveJobId(newJobId);
+        setLiveLogs([]);
+        setJobState({ status: 'running', progress: 0, message: 'Resuming SmartCare migration from checkpoint...' });
+        startEventStream(newJobId);
+      }
+    };
+    window.addEventListener('imnid:job-resumed', onJobResumed);
+    return () => window.removeEventListener('imnid:job-resumed', onJobResumed);
+  }, [activeJobId]);
+
   const handleCancelJob = async () => {
     if (!activeJobId) return;
     try {

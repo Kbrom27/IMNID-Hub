@@ -20,6 +20,7 @@ from backend.modules.concepts.openmrs_importer import (
     extract_concept_name,
 )
 from backend.core.config import settings
+from backend.core.jobs.resume import get_active_checkpoint
 
 
 import zipfile
@@ -274,6 +275,33 @@ def run_bulk_folder_import(
         log(f"Class discovery error: {error_detail(e)}")
 
     name_cache: dict[str, Optional[str]] = {}
+    ckpt = get_active_checkpoint() if not dry_run else None
+    results = []
+    created, reused, failed, ambiguous = 0, 0, 0, 0
+
+    if ckpt:
+        for rec in ckpt.load_records("bf_name_cache"):
+            if isinstance(rec, dict) and "k" in rec:
+                name_cache[rec["k"]] = rec.get("v")
+        prev_res = ckpt.load_records("bf_results")
+        if prev_res:
+            results = prev_res
+        prev_c = ckpt.get_state().get("counters") or {}
+        created = int(prev_c.get("created", 0))
+        reused = int(prev_c.get("reused", 0))
+        failed = int(prev_c.get("failed", 0))
+        ambiguous = int(prev_c.get("ambiguous", 0))
+        done_cnt = ckpt.done_count("bf_p1") + ckpt.done_count("bf_p3")
+        if done_cnt > 0:
+            log(
+                f"Resuming bulk folder import from checkpoint: {done_cnt} item(s) already processed "
+                f"(created={created}, reused={reused}, ambiguous={ambiguous})."
+            )
+
+    def _cache_bf_name(k: str, val: Optional[str]) -> None:
+        name_cache[k] = val
+        if ckpt:
+            ckpt.append_records("bf_name_cache", [{"k": k, "v": val}])
 
     def resolve_name(name: str) -> Optional[str]:
         k = name.strip().lower()
@@ -286,31 +314,50 @@ def run_bulk_folder_import(
                 val = None
             else:
                 raise
-        name_cache[k] = val
+        _cache_bf_name(k, val)
         return val
 
     prefix = "[DRY RUN] " if dry_run else ""
-    results = []
-    created, reused, failed, ambiguous = 0, 0, 0, 0
 
     total_items = sum(len(s["concepts"]) + len(s["concept_sets"]) for s in steps)
     processed = 0
 
+    def _save_bf_ckpt(stage: str, done_items: int, row: Optional[dict] = None) -> None:
+        if not ckpt:
+            return
+        if row is not None:
+            ckpt.append_records("bf_results", [row])
+        ckpt.save_state(
+            stage=stage,
+            items_done=done_items,
+            total=total_items,
+            counters={
+                "created": created,
+                "reused": reused,
+                "failed": failed,
+                "ambiguous": ambiguous,
+            },
+        )
+
     for step_info in steps:
         if is_canceled():
-            log("Bulk import stopped by user.")
+            log("Bulk import stopped by user (checkpoint saved for resume).")
             break
 
         rel_name = step_info["rel_path"]
         log(f"\n{prefix}=== Importing folder: {rel_name} ===")
 
         # Step 1: Base concepts
-        for c in step_info["concepts"]:
+        for c_idx, c in enumerate(step_info["concepts"]):
             if is_canceled():
                 break
             processed += 1
             name = extract_concept_name(c)
             if not name:
+                continue
+            p1_key = f"{rel_name}::{c_idx}::{name.strip().lower()}"
+            if ckpt and ckpt.is_done("bf_p1", p1_key):
+                prog(processed, total_items, f"[{rel_name}] Skipping already-imported: {name}")
                 continue
             prog(processed, total_items, f"[{rel_name}] {name}")
             raw_cls = c.get("concept_class") or c.get("conceptClass") or ""
@@ -320,28 +367,32 @@ def run_bulk_folder_import(
             if existing == "AMBIGUOUS":
                 ambiguous += 1
                 log(f"{prefix}AMBIGUOUS: '{name}' on server - skipping")
-                results.append(
-                    {
-                        "folder": rel_name,
-                        "type": "concept",
-                        "name": name,
-                        "status": "AMBIGUOUS",
-                        "detail": "multiple matches",
-                    }
-                )
+                row = {
+                    "folder": rel_name,
+                    "type": "concept",
+                    "name": name,
+                    "status": "AMBIGUOUS",
+                    "detail": "multiple matches",
+                }
+                results.append(row)
+                if ckpt:
+                    ckpt.mark_done("bf_p1", p1_key)
+                    _save_bf_ckpt("bulk_folder_concepts", processed, row)
                 continue
             if existing:
                 reused += 1
                 log(f"{prefix}EXISTS: '{name}' (uuid={existing}) - reusing")
-                results.append(
-                    {
-                        "folder": rel_name,
-                        "type": "concept",
-                        "name": name,
-                        "status": "REUSED",
-                        "detail": existing,
-                    }
-                )
+                row = {
+                    "folder": rel_name,
+                    "type": "concept",
+                    "name": name,
+                    "status": "REUSED",
+                    "detail": existing,
+                }
+                results.append(row)
+                if ckpt:
+                    ckpt.mark_done("bf_p1", p1_key)
+                    _save_bf_ckpt("bulk_folder_concepts", processed, row)
                 continue
 
             if dry_run:
@@ -362,18 +413,20 @@ def run_bulk_folder_import(
             try:
                 res = client.create_concept(c, resolved_cls)
                 new_uuid = res["uuid"]
-                name_cache[name.strip().lower()] = new_uuid
+                _cache_bf_name(name.strip().lower(), new_uuid)
                 created += 1
                 log(f"{prefix}CREATED: '{name}' -> {new_uuid}")
-                results.append(
-                    {
-                        "folder": rel_name,
-                        "type": "concept",
-                        "name": name,
-                        "status": "CREATED",
-                        "detail": new_uuid,
-                    }
-                )
+                row = {
+                    "folder": rel_name,
+                    "type": "concept",
+                    "name": name,
+                    "status": "CREATED",
+                    "detail": new_uuid,
+                }
+                results.append(row)
+                if ckpt:
+                    ckpt.mark_done("bf_p1", p1_key)
+                    _save_bf_ckpt("bulk_folder_concepts", processed, row)
             except Exception as e:
                 failed += 1
                 d = error_detail(e)
@@ -398,6 +451,9 @@ def run_bulk_folder_import(
                     c_name = extract_concept_name(c)
                     if not c_name:
                         continue
+                    p2_key = f"{rel_name}::{c_name.strip().lower()}"
+                    if ckpt and ckpt.is_done("bf_p2", p2_key):
+                        continue
                     c_uuid = name_cache.get(c_name.strip().lower())
                     if (
                         c_uuid
@@ -413,18 +469,24 @@ def run_bulk_folder_import(
                         if ans_uuids:
                             try:
                                 client.set_answers(c_uuid, ans_uuids)
+                                if ckpt:
+                                    ckpt.mark_done("bf_p2", p2_key)
                             except Exception as e:
                                 log(
                                     f"Failed setting answers on '{c_name}': {error_detail(e)}"
                                 )
 
         # Step 3: Concept sets in this folder
-        for s in step_info["concept_sets"]:
+        for s_idx, s in enumerate(step_info["concept_sets"]):
             if is_canceled():
                 break
             processed += 1
             s_name = extract_concept_name(s)
             if not s_name:
+                continue
+            p3_key = f"{rel_name}::{s_idx}::{s_name.strip().lower()}"
+            if ckpt and ckpt.is_done("bf_p3", p3_key):
+                prog(processed, total_items, f"[{rel_name} SET] Skipping already-imported: {s_name}")
                 continue
             prog(processed, total_items, f"[{rel_name} SET] {s_name}")
             raw_cls = s.get("concept_class") or s.get("conceptClass") or "ConvSet"
@@ -451,18 +513,19 @@ def run_bulk_folder_import(
                         s_entry["datatype"] = "N/A"
                         res = client.create_concept(s_entry, resolved_cls)
                         set_uuid = res["uuid"]
-                        name_cache[s_name.strip().lower()] = set_uuid
+                        _cache_bf_name(s_name.strip().lower(), set_uuid)
                         created += 1
                         log(f"{prefix}CREATED SET: '{s_name}' -> {set_uuid}")
-                        results.append(
-                            {
-                                "folder": rel_name,
-                                "type": "concept_set",
-                                "name": s_name,
-                                "status": "CREATED",
-                                "detail": set_uuid,
-                            }
-                        )
+                        row = {
+                            "folder": rel_name,
+                            "type": "concept_set",
+                            "name": s_name,
+                            "status": "CREATED",
+                            "detail": set_uuid,
+                        }
+                        results.append(row)
+                        if ckpt:
+                            _save_bf_ckpt("bulk_folder_sets", processed, row)
                     except Exception as e:
                         failed += 1
                         d = error_detail(e)
@@ -478,6 +541,7 @@ def run_bulk_folder_import(
                         )
                         continue
 
+            members_ok = True
             if s.get("members"):
                 mem_list = s["members"]
                 if dry_run:
@@ -495,9 +559,13 @@ def run_bulk_folder_import(
                             client.set_members(set_uuid, mem_uuids)
                             log(f"  Linked {len(mem_uuids)} members to set '{s_name}'")
                         except Exception as e:
+                            members_ok = False
                             log(
                                 f"  Failed linking members to set '{s_name}': {error_detail(e)}"
                             )
+            if ckpt and members_ok:
+                ckpt.mark_done("bf_p3", p3_key)
+                _save_bf_ckpt("bulk_folder_sets", processed)
 
     if out_report_path and results:
         rp = Path(out_report_path)

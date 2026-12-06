@@ -2,6 +2,8 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import Modal from '../ui/Modal';
+import JobPanel from '../ui/JobPanel';
+import { ToastProvider } from '../ui/ToastProvider';
 import { TrendBarAreaChart, DonutMetricChart, HorizontalBreakdownChart } from '../ui/Charts';
 import SearchableFacilitySelect from '../pages/interop/SearchableFacilitySelect';
 import { I18nProvider, useI18n } from '../context/I18nContext';
@@ -156,5 +158,67 @@ describe('I18nContext (English / Amharic)', () => {
     expect(screen.getByTestId('locale')).toHaveTextContent('am');
     expect(screen.getByTestId('dash-title')).toHaveTextContent('ዳሽቦርድ');
     expect(localStorage.getItem('imnid_locale')).toBe('am');
+  });
+});
+
+describe('JobPanel Universal Resume from Checkpoint', () => {
+  it('displays saved checkpoint item count and calls POST /api/jobs/:id/resume', async () => {
+    const onResume = vi.fn();
+    const resumedEvents = [];
+    const onEvent = (ev) => resumedEvents.push(ev.detail);
+    window.addEventListener('imnid:job-resumed', onEvent);
+
+    const fetchMock = vi.fn(async (url) => {
+      if (String(url).includes('/resume')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'resumed', job_id: 'job-resumed-2', resumed_from_job_id: 'job-fail-1' }),
+        };
+      }
+      return { ok: true, text: async () => '' };
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock;
+
+    try {
+      render(
+        <ToastProvider>
+          <JobPanel
+            jobId="job-fail-1"
+            jobState={{
+              status: 'failed',
+              progress: 80,
+              message: 'Network timeout at concept 20000',
+              can_resume: true,
+              checkpoint_summary: { items_done: 20000, stage: 'export_all_concepts' },
+            }}
+            isStreaming={false}
+            onResume={onResume}
+          />
+        </ToastProvider>
+      );
+
+      const resumeBtn = screen.getByRole('button', { name: /Resume from 20,000 items/i });
+      expect(resumeBtn).toBeInTheDocument();
+
+      fireEvent.click(resumeBtn);
+
+      await vi.waitFor(() => {
+        expect(onResume).toHaveBeenCalledWith(
+          'job-resumed-2',
+          expect.objectContaining({ status: 'resumed', job_id: 'job-resumed-2' })
+        );
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/jobs/job-fail-1/resume',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(resumedEvents).toEqual([
+        expect.objectContaining({ oldJobId: 'job-fail-1', newJobId: 'job-resumed-2' }),
+      ]);
+    } finally {
+      window.removeEventListener('imnid:job-resumed', onEvent);
+      globalThis.fetch = origFetch;
+    }
   });
 });

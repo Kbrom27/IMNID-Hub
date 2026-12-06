@@ -41,6 +41,21 @@ def cancel_job(job_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     ok = job_engine.cancel_job(job_id)
     return {"ok": True, "message": f"Cancellation signal sent to job {job_id}"}
 
+
+@router.post("/{job_id}/resume")
+def resume_job(job_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    if user.get("role") == "viewer":
+        raise HTTPException(status_code=403, detail="Viewers cannot resume jobs")
+    try:
+        res = job_engine.resume_job(job_id)
+        return {"ok": True, **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to resume job '{job_id}': {exc}")
+
 @router.get("/{job_id}/logs")
 def download_job_log(job_id: str):
     from backend.core.config import settings

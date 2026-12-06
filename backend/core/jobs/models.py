@@ -24,6 +24,10 @@ class JobResponse(BaseModel):
     created_at: str
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    can_resume: bool = False
+    checkpoint_id: Optional[str] = None
+    resumed_from_job_id: Optional[str] = None
+    checkpoint_summary: Optional[Dict[str, Any]] = None
 
 class JobListResponse(BaseModel):
     jobs: List[JobResponse]

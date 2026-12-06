@@ -65,12 +65,33 @@ def run_migration_worker(
     rejected_count = 0
     fail_count = 0
     errors_list = []
+    last_row = 0
 
+    ckpt = ctx.checkpoint
+    saved = ckpt.get_cursor("smartcare")
+    if saved:
+        last_row = int(saved.get("last_row", 0))
+        created_count = int(saved.get("created_count", 0))
+        updated_count = int(saved.get("updated_count", 0))
+        rejected_count = int(saved.get("rejected_count", 0))
+        fail_count = int(saved.get("fail_count", 0))
+        prev_errs = ckpt.load_records("smartcare_errors")
+        if prev_errs:
+            errors_list = prev_errs
+        if last_row > 0:
+            ctx.log(
+                f"Resuming SmartCare migration from checkpoint at row {last_row}/{total} "
+                f"(Created: {created_count}, Updated: {updated_count}, Rejected: {rejected_count}, Failed: {fail_count})..."
+            )
+
+    i = last_row
     with open(csv_filepath, "r", encoding="utf-8", errors="ignore") as f:
         reader = csv.DictReader(f)
         for i, row in enumerate(reader, start=1):
+            if i <= last_row:
+                continue
             if ctx.is_canceled():
-                ctx.log(f"Migration canceled by operator at row {i}")
+                ctx.log(f"Migration canceled by operator at row {i} (checkpoint saved for resume)")
                 break
 
             transformed = migrator.transform_row(row, config)
@@ -78,6 +99,7 @@ def run_migration_worker(
             meta = transformed["meta"]
             patient_name = meta["full_name"]
             mrn = meta["formatted_mrn"]
+            row_error_entry = None
 
             # 1. Check if patient with this MRN already exists in OpenMRS
             existing_patient = migrator.find_patient_by_mrn(mrn)
@@ -93,14 +115,15 @@ def run_migration_worker(
                         fail_count += 1
                         err_msg = f"Row {i} ({mrn}): Update failed: {res.get('error')}"
                         ctx.add_error(err_msg)
-                        errors_list.append({
+                        row_error_entry = {
                             "row": i,
                             "patient_id": meta["raw_patient_id"],
                             "mrn": mrn,
                             "name": patient_name,
                             "status": "FAILED_UPDATE",
                             "error": res.get("error")
-                        })
+                        }
+                        errors_list.append(row_error_entry)
                 else:
                     # Different patient name -> Reject record, do NOT overwrite, import other records
                     rejected_count += 1
@@ -108,14 +131,15 @@ def run_migration_worker(
                     ctx.log(reject_msg, level="WARN")
                     with ctx._lock:
                         ctx.errors.append(reject_msg)
-                    errors_list.append({
+                    row_error_entry = {
                         "row": i,
                         "patient_id": meta["raw_patient_id"],
                         "mrn": mrn,
                         "name": patient_name,
                         "status": "REJECTED_DIFFERENT_NAME",
                         "error": f"MRN already assigned to '{existing_name}' in OpenMRS"
-                    })
+                    }
+                    errors_list.append(row_error_entry)
             else:
                 # Does not exist -> Create new patient in OpenMRS
                 res = migrator.import_patient(payload)
@@ -126,16 +150,32 @@ def run_migration_worker(
                     fail_count += 1
                     err_msg = f"Row {i} ({mrn}): {res.get('error')}"
                     ctx.add_error(err_msg)
-                    errors_list.append({
+                    row_error_entry = {
                         "row": i,
                         "patient_id": meta["raw_patient_id"],
                         "mrn": mrn,
                         "name": patient_name,
                         "status": "FAILED_CREATE",
                         "error": res.get("error")
-                    })
+                    }
+                    errors_list.append(row_error_entry)
 
             effective_total = min(total, limit) if limit else total
+            if row_error_entry is not None:
+                ckpt.append_records("smartcare_errors", [row_error_entry])
+            ckpt.save_state(
+                stage="smartcare_migration",
+                namespace="smartcare",
+                cursor={
+                    "last_row": i,
+                    "created_count": created_count,
+                    "updated_count": updated_count,
+                    "rejected_count": rejected_count,
+                    "fail_count": fail_count,
+                },
+                items_done=i,
+                total=effective_total,
+            )
             pct = min(99, int((i / max(effective_total, 1)) * 100))
             ctx.update_progress(
                 progress=pct,

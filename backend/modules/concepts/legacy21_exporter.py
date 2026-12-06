@@ -16,6 +16,8 @@ import requests
 from requests.auth import HTTPBasicAuth
 import urllib3
 
+from backend.core.jobs.resume import get_active_checkpoint
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 MAX_RETRIES = 3
@@ -84,14 +86,31 @@ def fetch_all_concepts(
     is_canceled_fn: Callable[[], bool],
 ) -> Optional[list[dict]]:
     """Fetch all concepts from OpenMRS with pagination matching original script."""
-    all_concepts = []
+    all_concepts: list[dict] = []
     start_index = 0
+
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        saved = ckpt.get_cursor("legacy21_concepts")
+        if saved:
+            all_concepts = ckpt.load_records("legacy21_concepts")
+            if saved.get("done"):
+                log_fn(
+                    f"Resuming from checkpoint: all {len(all_concepts)} concepts already fetched."
+                )
+                return all_concepts
+            start_index = int(saved.get("start_index", len(all_concepts)))
+            if start_index > 0:
+                log_fn(
+                    f"Resuming concept export from checkpoint: {len(all_concepts)} concepts saved, "
+                    f"continuing from startIndex={start_index}..."
+                )
 
     log_fn(f"Fetching concepts from {base_url}/concept")
 
     while True:
         if is_canceled_fn():
-            log_fn("Concept export stopped by user.")
+            log_fn("Concept export stopped by user (checkpoint saved for resume).")
             break
 
         params = {
@@ -125,6 +144,13 @@ def fetch_all_concepts(
                 error_text = response.text
                 if "fromIndex" in error_text and "toIndex" in error_text:
                     log_fn("Reached end of concepts list (500 error indicates no more data)")
+                    if ckpt:
+                        ckpt.save_state(
+                            stage="legacy21_fetch_concepts",
+                            namespace="legacy21_concepts",
+                            cursor={"start_index": start_index, "done": True},
+                            items_done=len(all_concepts),
+                        )
                     break
                 else:
                     error_msg = f"Error fetching concepts: {response.status_code}"
@@ -151,15 +177,31 @@ def fetch_all_concepts(
 
             if not results:
                 log_fn("No more concepts to fetch (empty batch)")
+                if ckpt:
+                    ckpt.save_state(
+                        stage="legacy21_fetch_concepts",
+                        namespace="legacy21_concepts",
+                        cursor={"start_index": start_index, "done": True},
+                        items_done=len(all_concepts),
+                    )
                 break
 
             all_concepts.extend(results)
             start_index += PAGE_LIMIT
+            reached_batch_end = len(results) < PAGE_LIMIT
+            if ckpt:
+                ckpt.append_records("legacy21_concepts", results)
+                ckpt.save_state(
+                    stage="legacy21_fetch_concepts",
+                    namespace="legacy21_concepts",
+                    cursor={"start_index": start_index, "done": reached_batch_end},
+                    items_done=len(all_concepts),
+                )
 
             progress = min(40, (start_index / (start_index + 100)) * 40)
             progress_fn(progress)
 
-            if len(results) < PAGE_LIMIT:
+            if reached_batch_end:
                 log_fn(f"Got fewer than {PAGE_LIMIT} results, reached end of list")
                 break
 
@@ -210,6 +252,29 @@ def fetch_forms(
     all_forms: dict[str, dict] = {}
     start_index = 0
     active_rep_idx = 0
+
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        saved_f = ckpt.get_cursor("legacy21_forms")
+        if saved_f:
+            for item in ckpt.load_records("legacy21_forms"):
+                if isinstance(item, dict) and item.get("uuid"):
+                    all_forms[item["uuid"]] = {
+                        "name": item.get("name", ""),
+                        "concepts": item.get("concepts", []),
+                    }
+            if saved_f.get("done"):
+                log_fn(
+                    f"Resuming from checkpoint: all {len(all_forms)} forms already fetched."
+                )
+                return all_forms
+            start_index = int(saved_f.get("start_index", len(all_forms)))
+            active_rep_idx = int(saved_f.get("active_rep_idx", 0))
+            if start_index > 0:
+                log_fn(
+                    f"Resuming forms fetch from checkpoint: {len(all_forms)} forms saved, "
+                    f"continuing from startIndex={start_index}..."
+                )
 
     log_fn(f"Fetching forms from {base_url}/form")
 
@@ -279,6 +344,16 @@ def fetch_forms(
                 return all_forms if all_forms else None
 
             if reached_end:
+                if ckpt:
+                    ckpt.save_state(
+                        stage="legacy21_fetch_forms",
+                        namespace="legacy21_forms",
+                        cursor={
+                            "start_index": start_index,
+                            "active_rep_idx": active_rep_idx,
+                            "done": True,
+                        },
+                    )
                 break
 
             if response is None or response.status_code != 200:
@@ -295,8 +370,19 @@ def fetch_forms(
 
             if not results:
                 log_fn("No more forms to fetch (empty batch)")
+                if ckpt:
+                    ckpt.save_state(
+                        stage="legacy21_fetch_forms",
+                        namespace="legacy21_forms",
+                        cursor={
+                            "start_index": start_index,
+                            "active_rep_idx": active_rep_idx,
+                            "done": True,
+                        },
+                    )
                 break
 
+            batch_forms_to_save = []
             for f in results:
                 if not isinstance(f, dict):
                     continue
@@ -304,13 +390,27 @@ def fetch_forms(
                 if not form_uuid:
                     continue
                 form_name = f.get("name") or f.get("display") or ""
-                all_forms[form_uuid] = {
+                entry = {
                     "name": form_name,
                     "concepts": _extract_concept_uuids_from_form(f),
                 }
+                all_forms[form_uuid] = entry
+                batch_forms_to_save.append({"uuid": form_uuid, **entry})
 
             start_index += PAGE_LIMIT
-            if len(results) < PAGE_LIMIT:
+            forms_done = len(results) < PAGE_LIMIT
+            if ckpt:
+                ckpt.append_records("legacy21_forms", batch_forms_to_save)
+                ckpt.save_state(
+                    stage="legacy21_fetch_forms",
+                    namespace="legacy21_forms",
+                    cursor={
+                        "start_index": start_index,
+                        "active_rep_idx": active_rep_idx,
+                        "done": forms_done,
+                    },
+                )
+            if forms_done:
                 log_fn(f"Got fewer than {PAGE_LIMIT} forms, reached end of list")
                 break
 

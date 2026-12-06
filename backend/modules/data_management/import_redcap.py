@@ -8,6 +8,8 @@ import time
 import json
 from typing import Dict, Any, List, Tuple, Optional
 import calendar
+
+from backend.core.jobs.resume import get_active_checkpoint
 # Fixed DHIS2 program 
 PROGRAM_ID = "pLk3Ht2XMKl"   # Newborn inpatient data
 
@@ -1091,8 +1093,19 @@ def build_dhis2_rows_for_transform(
 ) -> pd.DataFrame:
    
     records = []
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        cached_rows = ckpt.load_records("redcap_tei_rows")
+        if cached_rows:
+            records.extend(cached_rows)
+        done_teis = ckpt.done_count("redcap_fetched_teis")
+        if done_teis > 0:
+            log(f"Resuming REDCap event extraction from checkpoint: {done_teis}/{len(teis)} TEI(s) already cached.")
+
     for idx, tei in enumerate(teis, start=1):
         tei_uid = tei.get('trackedEntityInstance')
+        if ckpt and tei_uid and ckpt.is_done("redcap_fetched_teis", str(tei_uid)):
+            continue
         log(f"Processing TEI {idx}/{len(teis)}: {tei_uid}")
         base_record = {
             'tei_id': tei_uid,
@@ -1109,6 +1122,7 @@ def build_dhis2_rows_for_transform(
 
         # Pull events for TEI
         events = fetch_tei_events(base_api, sess, tei_uid, log)
+        tei_rows = []
         if not events:
 
             event_record = base_record.copy()
@@ -1120,24 +1134,34 @@ def build_dhis2_rows_for_transform(
                 'status': ''
             })
             records.append(event_record)
-            continue
+            tei_rows.append(event_record)
+        else:
+            for ev in events:
+                event_record = base_record.copy()
+                ps_uid = ev.get('programStage', '')
+                stage_info = metadata['ps_map'].get(ps_uid, {'code': f"stage_{ps_uid}", 'name': f"Stage {ps_uid}"})
+                event_record.update({
+                    'event_id': ev.get('event', ''),
+                    'program_stage_uid': ps_uid,
+                    'program_stage': stage_info['code'],
+                    'event_date': ev.get('eventDate', ''),
+                    'status': ev.get('status', '')
+                })
+                for dv in ev.get('dataValues', []):
+                    de_id = dv.get('dataElement')
+                    de_info = metadata['de_map'].get(de_id, {'code': f"de_{de_id}", 'name': f"DE {de_id}"})
+                    event_record[de_info['code']] = dv.get('value', '')
+                records.append(event_record)
+                tei_rows.append(event_record)
 
-        for ev in events:
-            event_record = base_record.copy()
-            ps_uid = ev.get('programStage', '')
-            stage_info = metadata['ps_map'].get(ps_uid, {'code': f"stage_{ps_uid}", 'name': f"Stage {ps_uid}"})
-            event_record.update({
-                'event_id': ev.get('event', ''),
-                'program_stage_uid': ps_uid,
-                'program_stage': stage_info['code'],
-                'event_date': ev.get('eventDate', ''),
-                'status': ev.get('status', '')
-            })
-            for dv in ev.get('dataValues', []):
-                de_id = dv.get('dataElement')
-                de_info = metadata['de_map'].get(de_id, {'code': f"de_{de_id}", 'name': f"DE {de_id}"})
-                event_record[de_info['code']] = dv.get('value', '')
-            records.append(event_record)
+        if ckpt and tei_uid:
+            ckpt.append_records("redcap_tei_rows", tei_rows)
+            ckpt.mark_done("redcap_fetched_teis", str(tei_uid))
+            ckpt.save_state(
+                stage="redcap_fetch_events",
+                items_done=ckpt.done_count("redcap_fetched_teis"),
+                total=len(teis),
+            )
 
     if not records:
         return pd.DataFrame([])
@@ -1193,7 +1217,19 @@ def upload_to_redcap(redcap_api_url: str, api_token: str, df: pd.DataFrame, log,
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
     ok_count = 0
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        prev = ckpt.get_cursor("redcap_upload")
+        if prev:
+            ok_count = int(prev.get("ok_count", 0))
+        done_b = ckpt.done_count("redcap_upload_batches")
+        if done_b > 0:
+            log(f"Resuming REDCap upload from checkpoint: {done_b} batch(es) ({ok_count} records) already uploaded.")
+
     for i in range(0, total, BATCH_SIZE_REDCAP):
+        batch_num = (i // BATCH_SIZE_REDCAP) + 1
+        if ckpt and ckpt.is_done("redcap_upload_batches", str(batch_num)):
+            continue
         chunk = records[i:i+BATCH_SIZE_REDCAP]
         try:
             payload = {
@@ -1226,7 +1262,16 @@ def upload_to_redcap(redcap_api_url: str, api_token: str, df: pd.DataFrame, log,
             resp = r.json()
             cnt = resp.get("count", 0) if isinstance(resp, dict) else 0
             ok_count += cnt
-            log(f"Batch {(i//BATCH_SIZE_REDCAP)+1}: uploaded {cnt} records.")
+            log(f"Batch {batch_num}: uploaded {cnt} records.")
+            if ckpt:
+                ckpt.mark_done("redcap_upload_batches", str(batch_num))
+                ckpt.save_state(
+                    stage="redcap_upload",
+                    namespace="redcap_upload",
+                    cursor={"ok_count": ok_count},
+                    items_done=min(total, i + len(chunk)),
+                    total=total,
+                )
         except Exception as e:
             return False, f"REDCap upload error: {e}"
 

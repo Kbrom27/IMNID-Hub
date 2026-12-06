@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 from backend.core.config import settings
+from backend.core.jobs.resume import get_active_checkpoint
 from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detail
 
 UUID_RE = re.compile(
@@ -491,15 +492,39 @@ def run_concept_drug_import(
         }
 
     log(f"Processing {len(files)} file(s) with {total_rows} total rows...")
+    ckpt = get_active_checkpoint() if not dry_run else None
+    if ckpt:
+        prev_rows = ckpt.load_records("drug_import_rows")
+        if prev_rows:
+            report_rows = prev_rows
+        prev_c = ckpt.get_state().get("counters") or {}
+        if prev_c:
+            for k in counts:
+                counts[k] = int(prev_c.get(k, counts[k]))
+        done_drugs = ckpt.done_count("drug_import")
+        if done_drugs > 0:
+            log(
+                f"Resuming drug import from checkpoint: {done_drugs}/{total_rows} row(s) already processed."
+            )
+
     processed_count = 0
 
-    for fpath, raw_rec in records_to_process:
+    for row_idx, (fpath, raw_rec) in enumerate(records_to_process):
         if is_canceled_fn and is_canceled_fn():
-            log("Job canceled by user.")
+            log("Job canceled by user (checkpoint saved for resume).")
             break
 
         processed_count += 1
         name = raw_rec.get("name", "").strip()
+        drug_key = f"{fpath.name}::{row_idx}::{name.lower()}"
+        if ckpt and ckpt.is_done("drug_import", drug_key):
+            if progress_fn and total_rows > 0:
+                progress_fn(
+                    processed_count,
+                    total_rows,
+                    f"Skipping already-imported {processed_count}/{total_rows}: {name}",
+                )
+            continue
         status, detail = "", ""
 
         try:
@@ -584,7 +609,17 @@ def run_concept_drug_import(
             status, detail = "failed", str(e)
 
         counts[status] = counts.get(status, 0) + 1
-        report_rows.append([str(fpath), name, status, detail])
+        row_out = [str(fpath), name, status, detail]
+        report_rows.append(row_out)
+        if ckpt and status in ("created", "skipped"):
+            ckpt.mark_done("drug_import", drug_key)
+            ckpt.append_records("drug_import_rows", [row_out])
+            ckpt.save_state(
+                stage="concept_drug_import",
+                items_done=ckpt.done_count("drug_import"),
+                total=total_rows,
+                counters=counts,
+            )
         log(f"  {status.upper():10} {name}" + (f" -> {detail}" if detail else ""))
 
         if progress_fn and total_rows > 0:

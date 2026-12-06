@@ -15,6 +15,8 @@ import csv
 import gc
 from typing import Optional, List, Dict, Any, Set, Tuple
 
+from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
+
 class _Var:
     def __init__(self, val=""):
         self.val = str(val) if val is not None else ""
@@ -143,19 +145,52 @@ class DataExportPage:
     def _fetch_all(self, url_base, key_name, page_size=1000, silent_auth_fail=False, silent_log=False):
         """Fetch all paginated results for TEIs or events."""
         all_items, page = [], 1
+        ckpt = get_active_checkpoint()
+        ns = f"dhis2_ana_{make_stream_key(key_name, url_base)}" if ckpt else ""
+        if ckpt:
+            saved = ckpt.get_cursor(ns)
+            if saved:
+                all_items = ckpt.load_records(ns)
+                if saved.get("done"):
+                    if not silent_log:
+                        self.log(
+                            f"Resumed {key_name} from checkpoint: all {len(all_items)} records already cached."
+                        )
+                    return all_items
+                page = int(saved.get("next_page", 1))
+                if page > 1 and not silent_log:
+                    self.log(
+                        f"Resuming {key_name} analysis export from checkpoint: {len(all_items)} cached, continuing at page {page}..."
+                    )
         while True:
             url = f"{url_base}&page={page}&pageSize={page_size}"
             r = self._fetch_with_retry(url, max_retries=2 if silent_auth_fail else 3, silent_auth_fail=silent_auth_fail)
             if not r:
+                if ckpt and not silent_auth_fail and page > 1:
+                    raise RuntimeError(
+                        f"Interrupted while fetching {key_name} at page {page} "
+                        f"(checkpoint preserved with {len(all_items)} records)."
+                    )
                 break
             try:
                 payload = r.json()
             except Exception as e:
                 if not silent_auth_fail and not silent_log:
                     self.log(f"JSON parse error: {e}")
+                if ckpt and not silent_auth_fail and page > 1:
+                    raise RuntimeError(
+                        f"Invalid JSON while fetching {key_name} at page {page}: {e}"
+                    )
                 break
             items = payload.get(key_name, [])
             if not items:
+                if ckpt:
+                    ckpt.save_state(
+                        stage=f"analysis_export_{key_name}",
+                        namespace=ns,
+                        cursor={"next_page": page, "done": True},
+                        items_done=len(all_items),
+                    )
                 break
             all_items.extend(items)
             if not silent_log:
@@ -166,11 +201,19 @@ class DataExportPage:
             page_count = pager.get("pageCount")
             server_page_size = pager.get("pageSize", page_size)
             
-            # If server returned fewer items than page size, this is the final page
-            if len(items) < server_page_size:
-                break
-            # If pageCount is available and valid
-            if page_count is not None and page_count > 1 and page >= page_count:
+            is_last_page = (
+                len(items) < server_page_size
+                or (page_count is not None and page_count > 1 and page >= page_count)
+            )
+            if ckpt:
+                ckpt.append_records(ns, items)
+                ckpt.save_state(
+                    stage=f"analysis_export_{key_name}",
+                    namespace=ns,
+                    cursor={"next_page": page + 1, "done": is_last_page},
+                    items_done=len(all_items),
+                )
+            if is_last_page:
                 break
             page += 1
         return all_items

@@ -8,6 +8,7 @@ import {
   Ban,
   RefreshCw,
   FolderDown,
+  RotateCw,
 } from 'lucide-react';
 import Card, { CardHeader, CardTitle, CardContent } from './Card';
 import Badge from './Badge';
@@ -58,6 +59,7 @@ const JobPanel = ({
   liveLogs = [],
   isStreaming = false,
   onCancel,
+  onResume,
   onReset,
   onDismiss,
   title = 'Job Execution',
@@ -71,6 +73,7 @@ const JobPanel = ({
 
   const { showToast } = useToast();
   const [downloading, setDownloading] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const autoSavedJobsRef = useRef(new Set());
   const [savedLocation, setSavedLocation] = useState('');
   const [localResultFile, setLocalResultFile] = useState(null);
@@ -80,6 +83,47 @@ const JobPanel = ({
   const status = safeJobState.status || (isStreaming ? 'running' : 'idle');
   const token = getAuthToken();
   const handleReset = onReset || onDismiss;
+  const isResumableStatus = status === 'failed' || status === 'canceled' || status === 'cancelled';
+  const canResume = Boolean(jobId && !isStreaming && isResumableStatus && safeJobState.can_resume !== false);
+  const checkpointItemsDone = Number(safeJobState.checkpoint_summary?.items_done || 0);
+
+  const handleResumeJob = async () => {
+    if (!jobId || resuming) return;
+    setResuming(true);
+    try {
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {
+        method: 'POST',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || 'Could not resume job from checkpoint.', 'error');
+        return;
+      }
+      const newJobId = data.job_id;
+      showToast(
+        checkpointItemsDone > 0
+          ? `Resuming from checkpoint (${checkpointItemsDone.toLocaleString()} items saved) — Job #${newJobId}`
+          : `Resuming from checkpoint — Job #${newJobId}`,
+        'success'
+      );
+      if (typeof onResume === 'function') {
+        onResume(newJobId, data);
+      }
+      if (typeof window !== 'undefined' && newJobId) {
+        window.dispatchEvent(
+          new CustomEvent('imnid:job-resumed', {
+            detail: { oldJobId: jobId, newJobId, data },
+          })
+        );
+      }
+    } catch (err) {
+      showToast(`Failed to resume job: ${String(err)}`, 'error');
+    } finally {
+      setResuming(false);
+    }
+  };
 
   const artifacts = safeJobState.artifacts || {};
 
@@ -373,9 +417,29 @@ const JobPanel = ({
             </span>
           )}
           <StatusBadge status={status} size="sm" />
+          {safeJobState.resumed_from_job_id && (
+            <Badge variant="info" size="sm">
+              Resumed from #{String(safeJobState.resumed_from_job_id).slice(0, 8)}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
+          {canResume && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={resuming}
+              onClick={handleResumeJob}
+              icon={<RotateCw className={`w-3.5 h-3.5 ${resuming ? 'animate-spin' : ''}`} />}
+            >
+              {resuming
+                ? 'Resuming...'
+                : checkpointItemsDone > 0
+                ? `Resume from ${checkpointItemsDone.toLocaleString()} items`
+                : 'Resume from Checkpoint'}
+            </Button>
+          )}
           {isStreaming && onCancel && (
             <Button
               variant="danger"
@@ -395,17 +459,65 @@ const JobPanel = ({
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {/* Failed Error Banner */}
-        {status === 'failed' && (
-          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-1">
-            <div className="flex items-center gap-2 text-rose-900 dark:text-rose-200 text-xs font-bold">
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-              <span>Job Execution Failed</span>
+        {/* Failed / Canceled Banner with Resume from Checkpoint action */}
+        {(status === 'failed' || status === 'canceled' || status === 'cancelled') && (
+          <div
+            className={`p-3 rounded-lg border space-y-1.5 ${
+              status === 'failed'
+                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
+                : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className={`flex items-center gap-2 text-xs font-bold ${
+                  status === 'failed'
+                    ? 'text-rose-900 dark:text-rose-200'
+                    : 'text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                {status === 'failed' ? (
+                  <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                ) : (
+                  <Ban className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <span>
+                  {status === 'failed' ? 'Job Execution Failed' : 'Job Execution Stopped'}
+                  {checkpointItemsDone > 0
+                    ? ` · Checkpoint saved at ${checkpointItemsDone.toLocaleString()} items`
+                    : ''}
+                </span>
+              </div>
+              {canResume && (
+                <button
+                  type="button"
+                  disabled={resuming}
+                  onClick={handleResumeJob}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-md shadow-2xs transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <RotateCw className={`w-3.5 h-3.5 ${resuming ? 'animate-spin' : ''}`} />
+                  <span>
+                    {resuming
+                      ? 'Resuming...'
+                      : checkpointItemsDone > 0
+                      ? `Continue from ${checkpointItemsDone.toLocaleString()}`
+                      : 'Resume from Checkpoint'}
+                  </span>
+                </button>
+              )}
             </div>
-            <p className="text-xs text-rose-800 dark:text-rose-300 ml-6">
+            <p
+              className={`text-xs ml-6 ${
+                status === 'failed'
+                  ? 'text-rose-800 dark:text-rose-300'
+                  : 'text-amber-800 dark:text-amber-300'
+              }`}
+            >
               {formatPanelText(
                 safeJobState.message || (safeJobState.errors && safeJobState.errors[0]),
-                'An error occurred during execution.'
+                status === 'failed'
+                  ? 'An error occurred during execution. Click Resume to continue from where it stopped.'
+                  : 'Operation was stopped. Click Resume to continue from where it stopped.'
               )}
             </p>
           </div>

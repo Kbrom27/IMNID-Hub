@@ -13,6 +13,8 @@ from typing import Dict, Set, Optional, List, Any, Callable
 import logging
 from pathlib import Path
 
+from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
+
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -337,6 +339,27 @@ def fetch_te_is(
     
     all_teis = []
     page = 1
+
+    ckpt = get_active_checkpoint()
+    ns = (
+        f"sync_fetch_{make_stream_key(base_url, program_uid, org_mode, org_uid, program_start, program_end)}"
+        if ckpt
+        else ""
+    )
+    if ckpt:
+        saved = ckpt.get_cursor(ns)
+        if saved:
+            all_teis = ckpt.load_records(ns)
+            if saved.get("done"):
+                logger.info(
+                    f"  Resumed from checkpoint: all {len(all_teis)} TEIs already fetched for program {program_uid}"
+                )
+                return all_teis
+            page = int(saved.get("next_page", 1))
+            if page > 1:
+                logger.info(
+                    f"  Resuming TEI fetch from checkpoint: {len(all_teis)} TEIs cached, continuing from page {page}..."
+                )
     
     while True:
         params = {
@@ -382,15 +405,30 @@ def fetch_te_is(
             total_records = pager.get("total", 0)
             
             logger.info(f"    Page {page}: got {len(teis)} TEIs (total so far: {len(all_teis)} of {total_records})")
+            is_last = page >= total_pages
+            if ckpt:
+                ckpt.append_records(ns, teis)
+                ckpt.save_state(
+                    stage="sync_fetch_teis",
+                    namespace=ns,
+                    cursor={"next_page": page + 1, "done": is_last},
+                    items_done=len(all_teis),
+                    total=int(total_records or 0),
+                )
             
             # Check if we have all pages
-            if page >= total_pages:
+            if is_last:
                 break
                 
             page += 1
             
         except Exception as e:
             logger.error(f"  ✗ Failed to fetch page {page}: {e}")
+            if ckpt:
+                raise RuntimeError(
+                    f"Failed to fetch TEIs page {page} for program {program_uid} "
+                    f"(checkpoint saved with {len(all_teis)} TEIs): {e}"
+                ) from e
             break
     
     logger.info(f"  ✓ Fetched total {len(all_teis)} TEIs for program {program_uid}")
@@ -796,8 +834,25 @@ def upload_teis(
     all_failures = []
     all_raw_errors = []
     all_batch_reports = []
+
+    ckpt = get_active_checkpoint()
+    tei_ns = f"sync_up_teis_{make_stream_key(url, len(teis), total_batches)}" if ckpt else ""
+    if ckpt:
+        prev = ckpt.get_cursor(tei_ns)
+        if prev:
+            total_imported = int(prev.get("imported", 0))
+            total_updated = int(prev.get("updated", 0))
+            total_ignored = int(prev.get("ignored", 0))
+            done_b = ckpt.done_count(tei_ns)
+            if done_b > 0 and log_callback:
+                log_callback(
+                    f"   ↻ Resuming TEI upload from checkpoint: {done_b}/{total_batches} batch(es) already uploaded.",
+                    "info",
+                )
     
     for b_idx, batch in enumerate(batches, 1):
+        if ckpt and ckpt.is_done(tei_ns, str(b_idx)):
+            continue
         batch_label = f"Patient records: Batch {b_idx}/{total_batches} ({len(batch)} records)..."
         if status_callback:
             status_callback(batch_label)
@@ -937,6 +992,19 @@ def upload_teis(
                     log_callback(f"      ✓ Batch {b_idx}/{total_batches}: {b_imported} new, {b_updated} updated, {b_failures} failed", "warning")
                 else:
                     log_callback(f"      ✓ Batch {b_idx}/{total_batches}: {b_imported} new, {b_updated} updated (100% success)", "info")
+            if ckpt:
+                ckpt.mark_done(tei_ns, str(b_idx))
+                ckpt.save_state(
+                    stage="sync_upload_teis",
+                    namespace=tei_ns,
+                    cursor={
+                        "imported": total_imported,
+                        "updated": total_updated,
+                        "ignored": total_ignored,
+                    },
+                    items_done=min(len(teis), ckpt.done_count(tei_ns) * batch_size),
+                    total=len(teis),
+                )
         else:
             total_ignored += len(batch)
             if log_callback:
@@ -996,8 +1064,25 @@ def upload_events(
     all_failures = []
     all_raw_errors = []
     all_batch_reports = []
+
+    ckpt = get_active_checkpoint()
+    ev_ns = f"sync_up_ev_{make_stream_key(url, len(events_list), total_batches)}" if ckpt else ""
+    if ckpt:
+        prev = ckpt.get_cursor(ev_ns)
+        if prev:
+            total_imported = int(prev.get("imported", 0))
+            total_updated = int(prev.get("updated", 0))
+            total_ignored = int(prev.get("ignored", 0))
+            done_b = ckpt.done_count(ev_ns)
+            if done_b > 0 and log_callback:
+                log_callback(
+                    f"   ↻ Resuming clinical visits upload from checkpoint: {done_b}/{total_batches} batch(es) already uploaded.",
+                    "info",
+                )
     
     for b_idx, batch in enumerate(batches, 1):
+        if ckpt and ckpt.is_done(ev_ns, str(b_idx)):
+            continue
         batch_label = f"Clinical visits: Batch {b_idx}/{total_batches} ({len(batch)} visits)..."
         if status_callback:
             status_callback(batch_label)
@@ -1146,6 +1231,19 @@ def upload_events(
                     log_callback(f"      ✓ Batch {b_idx}/{total_batches}: {b_imported} new, {b_updated} updated, {b_failures} failed", "warning")
                 else:
                     log_callback(f"      ✓ Batch {b_idx}/{total_batches}: {b_imported} new, {b_updated} updated (100% success)", "info")
+            if ckpt:
+                ckpt.mark_done(ev_ns, str(b_idx))
+                ckpt.save_state(
+                    stage="sync_upload_events",
+                    namespace=ev_ns,
+                    cursor={
+                        "imported": total_imported,
+                        "updated": total_updated,
+                        "ignored": total_ignored,
+                    },
+                    items_done=min(len(events_list), ckpt.done_count(ev_ns) * batch_size),
+                    total=len(events_list),
+                )
         else:
             total_ignored += len(batch)
             if log_callback:
@@ -1203,8 +1301,19 @@ def upload_relationships(
     total_ignored = 0
     all_failures = []
     all_batch_reports = []
+
+    ckpt = get_active_checkpoint()
+    rel_ns = f"sync_up_rel_{make_stream_key(url, len(rels_list), total_batches)}" if ckpt else ""
+    if ckpt:
+        prev = ckpt.get_cursor(rel_ns)
+        if prev:
+            total_imported = int(prev.get("imported", 0))
+            total_updated = int(prev.get("updated", 0))
+            total_ignored = int(prev.get("ignored", 0))
     
     for b_idx, batch in enumerate(batches, 1):
+        if ckpt and ckpt.is_done(rel_ns, str(b_idx)):
+            continue
         batch_label = f"Relationships: Batch {b_idx}/{total_batches} ({len(batch)} links)..."
         if status_callback:
             status_callback(batch_label)
@@ -1278,6 +1387,19 @@ def upload_relationships(
                         "to": "Patient B",
                         "conflicts": conflicts_list
                     })
+            if ckpt:
+                ckpt.mark_done(rel_ns, str(b_idx))
+                ckpt.save_state(
+                    stage="sync_upload_relationships",
+                    namespace=rel_ns,
+                    cursor={
+                        "imported": total_imported,
+                        "updated": total_updated,
+                        "ignored": total_ignored,
+                    },
+                    items_done=min(len(rels_list), ckpt.done_count(rel_ns) * batch_size),
+                    total=len(rels_list),
+                )
 
     report_file = log_dir / f"relationships_report_{timestamp}.json"
     with open(report_file, "w", encoding="utf-8") as f:

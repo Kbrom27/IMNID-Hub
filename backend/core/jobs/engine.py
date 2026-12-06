@@ -1,3 +1,4 @@
+import importlib
 import json
 import logging
 import queue
@@ -11,14 +12,37 @@ from typing import Dict, Any, Optional, Callable, Generator, List, Set
 
 from backend.core.config import settings
 from backend.core.database import get_db_connection
+from backend.core.jobs.resume import (
+    JobCheckpoint,
+    active_checkpoint_context,
+    has_persisted_worker_spec,
+    load_job_checkpoint_summary,
+)
 
 logger = logging.getLogger("imnid.jobs")
 
 class JobContext:
-    def __init__(self, job_id: str, module: str, action: str):
+    def __init__(
+        self,
+        job_id: str,
+        module: str,
+        action: str,
+        *,
+        checkpoint_id: Optional[str] = None,
+        resumed_from_job_id: Optional[str] = None,
+    ):
         self.job_id = job_id
         self.module = module
         self.action = action
+        self.checkpoint_id = checkpoint_id or job_id
+        self.resumed_from_job_id = resumed_from_job_id
+        self.checkpoint = JobCheckpoint(
+            self.checkpoint_id,
+            module=module,
+            action=action,
+            job_id=job_id,
+            resumed=bool(resumed_from_job_id),
+        )
         self.cancel_event = threading.Event()
         self.log_queue: queue.Queue = queue.Queue(maxsize=1000)
         self._log_history: deque = deque(maxlen=2000)
@@ -212,6 +236,8 @@ class JobContext:
 
     def to_dict(self) -> Dict[str, Any]:
         with self._lock:
+            is_terminal_fail = self.status in ("failed", "canceled")
+            ckpt_sum = self.checkpoint.summary() if self.checkpoint else None
             return {
                 "id": self.job_id,
                 "module": self.module,
@@ -229,13 +255,18 @@ class JobContext:
                 "result": dict(self.artifacts),
                 "created_at": self.created_at,
                 "started_at": self.started_at,
-                "completed_at": self.completed_at
+                "completed_at": self.completed_at,
+                "can_resume": bool(is_terminal_fail and self.meta.get("_resumable", True)),
+                "checkpoint_id": self.checkpoint_id,
+                "resumed_from_job_id": self.resumed_from_job_id,
+                "checkpoint_summary": ckpt_sum,
             }
 
 
 class JobEngine:
     def __init__(self):
         self.jobs: Dict[str, JobContext] = {}
+        self._replay_registry: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._cleanup_stale_jobs_on_startup()
 
@@ -284,57 +315,222 @@ class JobEngine:
             if worker_fn:
                 return worker_fn(ctx, **call_kwargs)
 
-        jid = self.start_job(module=module, action=job_type, target=target)
+        worker_spec = None
+        if worker_fn and getattr(worker_fn, "__module__", "").startswith("backend.modules."):
+            worker_spec = {
+                "module_path": worker_fn.__module__,
+                "func_name": worker_fn.__name__,
+                "kwargs": dict(call_kwargs),
+            }
+
+        jid = self.start_job(
+            module=module,
+            action=job_type,
+            target=target,
+            worker_spec=worker_spec,
+        )
         return _JobRef(jid)
 
-    def start_job(self, module: str, action: str, target: Callable[[JobContext], None]) -> str:
+    def start_job(
+        self,
+        module: str,
+        action: str,
+        target: Callable[[JobContext], None],
+        *,
+        checkpoint_id: Optional[str] = None,
+        resumed_from_job_id: Optional[str] = None,
+        worker_spec: Optional[Dict[str, Any]] = None,
+    ) -> str:
         job_id = str(uuid.uuid4())[:8]
-        ctx = JobContext(job_id=job_id, module=module, action=action)
+        resolved_ckpt_id = checkpoint_id or job_id
+        ctx = JobContext(
+            job_id=job_id,
+            module=module,
+            action=action,
+            checkpoint_id=resolved_ckpt_id,
+            resumed_from_job_id=resumed_from_job_id,
+        )
+        ctx.meta["_resumable"] = True
+        if resumed_from_job_id:
+            ctx.meta["resumed_from_job_id"] = resumed_from_job_id
+
         with self._lock:
             self.jobs[job_id] = ctx
+            self._replay_registry[job_id] = {
+                "module": module,
+                "action": action,
+                "target": target,
+                "checkpoint_id": resolved_ckpt_id,
+                "worker_spec": worker_spec,
+            }
+
+        if worker_spec:
+            try:
+                ctx.checkpoint.save_worker_spec(
+                    module_path=worker_spec["module_path"],
+                    func_name=worker_spec["func_name"],
+                    job_module=module,
+                    job_action=action,
+                    kwargs=worker_spec.get("kwargs") or {},
+                )
+            except Exception as exc:
+                logger.debug(f"Could not persist worker spec for {job_id}: {exc}")
+
         ctx._persist()
 
         def runner():
             ctx.started_at = datetime.now(timezone.utc).isoformat()
             ctx.status = "running"
-            ctx.log(f"Started job {job_id} ({module}: {action})")
+            if resumed_from_job_id:
+                ckpt_sum = ctx.checkpoint.summary() or {}
+                done_n = ckpt_sum.get("items_done", 0)
+                ctx.log(
+                    f"Resumed job {job_id} from previous job {resumed_from_job_id} "
+                    f"(checkpoint {resolved_ckpt_id}, items_done={done_n})"
+                )
+            else:
+                ctx.log(f"Started job {job_id} ({module}: {action})")
             ctx._persist()
-            try:
-                ret = target(ctx)
-                if isinstance(ret, dict):
-                    for k, v in ret.items():
-                        if k not in ctx.artifacts and v is not None:
-                            ctx.artifacts[k] = v
-                if "counters" in ctx.meta and "counters" not in ctx.artifacts:
-                    ctx.artifacts["counters"] = ctx.meta["counters"]
-                elif "counters" in ctx.artifacts and "counters" not in ctx.meta:
-                    ctx.meta["counters"] = ctx.artifacts["counters"]
+            with active_checkpoint_context(ctx.checkpoint):
+                try:
+                    ret = target(ctx)
+                    if isinstance(ret, dict):
+                        for k, v in ret.items():
+                            if k not in ctx.artifacts and v is not None:
+                                ctx.artifacts[k] = v
+                    if "counters" in ctx.meta and "counters" not in ctx.artifacts:
+                        ctx.artifacts["counters"] = ctx.meta["counters"]
+                    elif "counters" in ctx.artifacts and "counters" not in ctx.meta:
+                        ctx.meta["counters"] = ctx.artifacts["counters"]
 
-                if not ctx.is_canceled() and ctx.status != "failed":
-                    ctx.status = "completed"
-                    ctx.progress = 100
-                    if not ctx.message or ctx.message == "Processing...":
-                        ctx.message = "Job finished successfully"
-                    if not ctx.result_file and "output_file" in ctx.artifacts:
-                        ctx.result_file = str(ctx.artifacts["output_file"])
-                    ctx.log("Job finished successfully.")
-            except Exception as ex:
-                if ctx.is_canceled() or type(ex).__name__ == "PipelineCancelledError":
-                    ctx.status = "canceled"
-                    ctx.message = "Job canceled by operator"
-                    ctx.log(f"Execution stopped cleanly after cancellation: {ex}", level="WARN")
-                else:
-                    ctx.status = "failed"
-                    ctx.message = f"Execution error: {str(ex)}"
-                    ctx.add_error(f"Unhandled exception: {str(ex)}")
-                    ctx.log(f"Execution aborted: {ex}", level="ERROR")
-            finally:
-                ctx.completed_at = datetime.now(timezone.utc).isoformat()
-                ctx._persist()
+                    if not ctx.is_canceled() and ctx.status != "failed":
+                        ctx.status = "completed"
+                        ctx.progress = 100
+                        if not ctx.message or ctx.message == "Processing...":
+                            ctx.message = "Job finished successfully"
+                        if not ctx.result_file and "output_file" in ctx.artifacts:
+                            ctx.result_file = str(ctx.artifacts["output_file"])
+                        ctx.log("Job finished successfully.")
+                        ctx.checkpoint.clear()
+                except Exception as ex:
+                    if ctx.is_canceled() or type(ex).__name__ == "PipelineCancelledError":
+                        ctx.status = "canceled"
+                        ctx.message = "Job canceled by operator"
+                        ctx.log(f"Execution stopped cleanly after cancellation: {ex}", level="WARN")
+                    else:
+                        ctx.status = "failed"
+                        ctx.message = f"Execution error: {str(ex)}"
+                        ctx.add_error(f"Unhandled exception: {str(ex)}")
+                        ctx.log(f"Execution aborted: {ex}", level="ERROR")
+                finally:
+                    ctx.completed_at = datetime.now(timezone.utc).isoformat()
+                    if ctx.status in ("failed", "canceled"):
+                        try:
+                            cur_st = ctx.checkpoint.get_state()
+                            ctx.checkpoint.save_state(
+                                stage=cur_st.get("stage") or "interrupted",
+                                items_done=max(
+                                    int(cur_st.get("items_done") or 0),
+                                    int(ctx.success_count or 0),
+                                ),
+                                total=max(
+                                    int(cur_st.get("total") or 0),
+                                    int(ctx.total or 0),
+                                ),
+                            )
+                        except Exception:
+                            pass
+                    ctx._persist()
 
         thread = threading.Thread(target=runner, name=f"job-{job_id}", daemon=True)
         thread.start()
         return job_id
+
+    def can_resume_job(self, job_id: str, status: Optional[str] = None) -> bool:
+        if status and status not in ("failed", "canceled"):
+            return False
+        with self._lock:
+            if job_id in self._replay_registry:
+                return True
+        return has_persisted_worker_spec(job_id)
+
+    def resume_job(self, job_id: str) -> Dict[str, Any]:
+        """
+        Resume a failed or canceled job from its saved checkpoint cursor without
+        repeating already-completed items/pages/batches.
+        """
+        old_info = self.get_job(job_id)
+        if not old_info:
+            raise KeyError(f"Job '{job_id}' not found.")
+        if old_info.get("status") not in ("failed", "canceled"):
+            raise ValueError(f"Job '{job_id}' has status '{old_info.get('status')}' and cannot be resumed.")
+
+        with self._lock:
+            reg = self._replay_registry.get(job_id)
+
+        if reg:
+            ckpt_id = reg["checkpoint_id"]
+            ckpt_summary = load_job_checkpoint_summary(ckpt_id)
+            new_job_id = self.start_job(
+                module=reg["module"],
+                action=reg["action"],
+                target=reg["target"],
+                checkpoint_id=ckpt_id,
+                resumed_from_job_id=job_id,
+                worker_spec=reg.get("worker_spec"),
+            )
+            return {
+                "job_id": new_job_id,
+                "resumed_from": job_id,
+                "checkpoint_id": ckpt_id,
+                "checkpoint_summary": ckpt_summary,
+                "module": reg["module"],
+                "action": reg["action"],
+            }
+
+        # Fallback after backend restart: reconstruct worker from encrypted worker_spec
+        ckpt_id = str(old_info.get("checkpoint_id") or job_id)
+        ckpt = JobCheckpoint(ckpt_id)
+        spec = ckpt.load_worker_spec()
+        if not spec:
+            raise ValueError(
+                f"Job '{job_id}' has no persisted replay descriptor (server restarted after an in-memory-only job). "
+                f"Re-trigger the operation from its tool page."
+            )
+
+        mod_path = str(spec.get("module_path") or "")
+        func_name = str(spec.get("func_name") or "")
+        if not mod_path.startswith("backend.modules.") or not func_name.startswith("run_"):
+            raise ValueError(f"Refusing to dynamically resume untrusted worker '{mod_path}.{func_name}'.")
+
+        mod = importlib.import_module(mod_path)
+        worker_fn = getattr(mod, func_name)
+        kwargs = dict(spec.get("kwargs") or {})
+
+        def _replayed_target(ctx: JobContext):
+            return worker_fn(ctx, **kwargs)
+
+        ckpt_summary = ckpt.summary()
+        new_job_id = self.start_job(
+            module=str(spec.get("job_module") or old_info.get("module") or "general"),
+            action=str(spec.get("job_action") or old_info.get("action") or "resume"),
+            target=_replayed_target,
+            checkpoint_id=ckpt_id,
+            resumed_from_job_id=job_id,
+            worker_spec={
+                "module_path": mod_path,
+                "func_name": func_name,
+                "kwargs": kwargs,
+            },
+        )
+        return {
+            "job_id": new_job_id,
+            "resumed_from": job_id,
+            "checkpoint_id": ckpt_id,
+            "checkpoint_summary": ckpt_summary,
+            "module": str(spec.get("job_module") or old_info.get("module") or "general"),
+            "action": str(spec.get("job_action") or old_info.get("action") or "resume"),
+        }
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -347,6 +543,9 @@ class JobEngine:
         if row:
             d = dict(row)
             d["errors"] = json.loads(d.get("errors") or "[]")
+            d["checkpoint_id"] = job_id
+            d["can_resume"] = self.can_resume_job(job_id, status=d.get("status"))
+            d["checkpoint_summary"] = load_job_checkpoint_summary(job_id) if d["can_resume"] else None
             return d
         return None
 
@@ -366,6 +565,15 @@ class JobEngine:
         for r in rows:
             d = dict(r)
             d["errors"] = json.loads(d.get("errors") or "[]")
+            jid = str(d.get("id") or "")
+            with self._lock:
+                live_ctx = self.jobs.get(jid)
+                ckpt_id = live_ctx.checkpoint_id if live_ctx else jid
+                resumed_from = live_ctx.resumed_from_job_id if live_ctx else None
+            d["checkpoint_id"] = ckpt_id
+            d["resumed_from_job_id"] = resumed_from
+            d["can_resume"] = self.can_resume_job(jid, status=d.get("status"))
+            d["checkpoint_summary"] = load_job_checkpoint_summary(ckpt_id) if d["can_resume"] else None
             result.append(d)
         return result
 

@@ -100,7 +100,7 @@ const Dashboard = () => {
   const [startDate, setStartDate] = useState(initialRange.start);
   const [endDate, setEndDate] = useState(initialRange.end);
   const [sourceFilter, setSourceFilter] = useState('all'); // all | o3 | bahmni | smartcare | data_management
-  const [cohortMode, setCohortMode] = useState('newborns'); // newborns | all
+  const [cohortMode, setCohortMode] = useState('newborns'); // newborns | mothers | all
   const [showLedger, setShowLedger] = useState(true);
   const [showZeroDays, setShowZeroDays] = useState(false);
 
@@ -183,21 +183,25 @@ const Dashboard = () => {
   const sourceCards = syncAnalytics?.by_source || DEFAULT_SOURCES;
   const dailySeries = useMemo(() => syncAnalytics?.daily_series || [], [syncAnalytics]);
 
-  // Daily chart points: primary = Newborns, middle = Maternal/Other (when All Patients), secondary = Rejected
+  // Daily chart points respecting active cohortMode (newborns | mothers | all)
   const dailyChartData = useMemo(() => {
-    return dailySeries.map((day) => ({
-      date: day.date,
-      label: day.label,
-      primary: Number(day.newborns_synced || 0),
-      middle: cohortMode === 'all' ? Number(day.maternal_or_other_synced || 0) : 0,
-      secondary: Number(day.rejected || 0),
-      successful: Number(day.successful || 0),
-      newborns: Number(day.newborns_synced || 0),
-      maternal: Number(day.maternal_or_other_synced || 0),
-      rejected: Number(day.rejected || 0),
-      runs: Number(day.runs || 0),
-      by_source: day.by_source || {},
-    }));
+    return dailySeries.map((day) => {
+      const nb = Number(day.newborns_synced || 0);
+      const mom = Number(day.mothers_synced ?? day.maternal_or_other_synced ?? 0);
+      return {
+        date: day.date,
+        label: day.label,
+        primary: cohortMode === 'mothers' ? mom : nb,
+        middle: cohortMode === 'all' ? mom : 0,
+        secondary: Number(day.rejected || 0),
+        successful: Number(day.successful || 0),
+        newborns: nb,
+        mothers: mom,
+        rejected: Number(day.rejected || 0),
+        runs: Number(day.runs || 0),
+        by_source: day.by_source || {},
+      };
+    });
   }, [dailySeries, cohortMode]);
 
   // Daily ledger rows (reverse chronological so newest date is on top)
@@ -228,7 +232,7 @@ const Dashboard = () => {
 
     return pathways.map((p) => {
       const nb = Number(p.newborns || 0);
-      const other = Number(p.maternal_or_other || 0);
+      const mom = Number(p.mothers ?? p.maternal_or_other ?? 0);
       const runTag = `${p.runs || 0} run${p.runs === 1 ? '' : 's'}`;
       const exportNote = p.export_only
         ? `${runTag} · LAN export`
@@ -246,36 +250,52 @@ const Dashboard = () => {
           sublabel: exportNote,
         };
       }
+      if (cohortMode === 'mothers') {
+        return {
+          label: p.label,
+          value: 0,
+          secondaryValue: mom,
+          displayTotal: mom,
+          errors: Number(p.errors || 0),
+          sublabel: exportNote,
+        };
+      }
       return {
         label: p.label,
         value: nb,
-        secondaryValue: other,
-        displayTotal: nb + other,
-        detailText: nb > 0 && other > 0 ? `${nb} nb · ${other} mat` : undefined,
+        secondaryValue: mom,
+        displayTotal: nb + mom,
+        detailText: nb > 0 && mom > 0 ? `${nb} nb · ${mom} mom` : undefined,
         errors: Number(p.errors || 0),
         sublabel: exportNote,
       };
     });
   }, [syncAnalytics, cohortMode]);
 
-  // Chart 3: Transfer Method Donut (scoped to active date & source)
+  // Chart 3: Transfer Method Donut (scoped to active date, source & cohort)
   const methodDonutSegments = useMemo(() => {
     const methods = syncAnalytics?.by_method || [
-      { id: 'emr_full_sync', label: 'O3 & Bahmni Full Sync', color: '#0d9488', newborns: 0, total: 0 },
-      { id: 'emr_export_import', label: 'O3 & Bahmni Export / Import', color: '#059669', newborns: 0, total: 0 },
-      { id: 'smartcare_o3', label: 'SmartCare → OpenMRS 3', color: '#f59e0b', newborns: 0, total: 0 },
-      { id: 'dhis2_direct', label: 'Offline → Online DHIS2 Sync', color: '#6366f1', newborns: 0, total: 0 },
-      { id: 'dhis2_export_import', label: 'DHIS2 Export / Import & NCF', color: '#0284c7', newborns: 0, total: 0 },
+      { id: 'emr_full_sync', label: 'O3 & Bahmni Full Sync', color: '#0d9488', newborns: 0, mothers: 0, total: 0 },
+      { id: 'emr_export_import', label: 'O3 & Bahmni Export / Import', color: '#059669', newborns: 0, mothers: 0, total: 0 },
+      { id: 'smartcare_o3', label: 'SmartCare → OpenMRS 3', color: '#f59e0b', newborns: 0, mothers: 0, total: 0 },
+      { id: 'dhis2_direct', label: 'Offline → Online DHIS2 Sync', color: '#6366f1', newborns: 0, mothers: 0, total: 0 },
+      { id: 'dhis2_export_import', label: 'DHIS2 Export / Import & NCF', color: '#0284c7', newborns: 0, mothers: 0, total: 0 },
     ];
     return methods.map((m) => ({
       label: m.label,
-      value: cohortMode === 'newborns' ? Number(m.newborns || 0) : Number(m.total || 0),
+      value:
+        cohortMode === 'newborns'
+          ? Number(m.newborns || 0)
+          : cohortMode === 'mothers'
+          ? Number(m.mothers ?? m.maternal_or_other ?? 0)
+          : Number(m.total || 0),
       color: m.color,
     }));
   }, [syncAnalytics, cohortMode]);
 
   const periodTotals = syncAnalytics?.totals || {
     newborns_synced: 0,
+    mothers_synced: 0,
     maternal_or_other_synced: 0,
     successful_records: 0,
     rejected_records: 0,
@@ -286,6 +306,8 @@ const Dashboard = () => {
   const totalSyncedCenter =
     cohortMode === 'newborns'
       ? Number(periodTotals.newborns_synced || 0)
+      : cohortMode === 'mothers'
+      ? Number(periodTotals.mothers_synced ?? periodTotals.maternal_or_other_synced ?? 0)
       : Number(periodTotals.successful_records || 0);
 
   const handleExportDailyCsv = () => {
@@ -505,6 +527,17 @@ const Dashboard = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setCohortMode('mothers')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    cohortMode === 'mothers'
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Mothers
+                </button>
+                <button
+                  type="button"
                   onClick={() => setCohortMode('all')}
                   className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
                     cohortMode === 'all'
@@ -552,6 +585,9 @@ const Dashboard = () => {
               <span className="text-teal-700 dark:text-teal-400 font-bold">
                 Newborns: {Number(periodTotals.newborns_synced || 0).toLocaleString()}
               </span>
+              <span className="text-sky-700 dark:text-sky-400 font-bold">
+                Mothers: {Number(periodTotals.mothers_synced ?? periodTotals.maternal_or_other_synced ?? 0).toLocaleString()}
+              </span>
               <span className="text-emerald-700 dark:text-emerald-400 font-bold">
                 Successful: {Number(periodTotals.successful_records || 0).toLocaleString()}
               </span>
@@ -596,12 +632,18 @@ const Dashboard = () => {
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
+                <div className="mt-3 grid grid-cols-4 gap-1.5 text-center font-mono tabular-nums">
                   <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
                     <div className="text-sm font-bold text-teal-700 dark:text-teal-400">
                       {Number(sc.newborns || 0).toLocaleString()}
                     </div>
                     <div className="text-[10px] font-sans text-slate-500">Newborns</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
+                    <div className="text-sm font-bold text-sky-700 dark:text-sky-400">
+                      {Number(sc.mothers ?? sc.maternal_or_other ?? 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] font-sans text-slate-500">Mothers</div>
                   </div>
                   <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
                     <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
@@ -625,15 +667,15 @@ const Dashboard = () => {
           })}
         </div>
 
-        {/* 4c. Interactive Daily Sync Timeline (Newborns, Successful & Rejected by Date) */}
+        {/* 4c. Interactive Daily Sync Timeline (Newborns, Mothers, Successful & Rejected by Date) */}
         <TrendBarAreaChart
           title={`Daily Sync Activity by Date — ${activeSourceLabel}`}
-          subtitle="Day-by-day newborns synced, successful records, and rejected records (hover or click any date bar to pin breakdown)"
+          subtitle="Day-by-day newborns synced, mothers synced, successful records, and rejected records (hover or click any date bar to pin breakdown)"
           data={dailyChartData}
-          primaryLabel="Newborns Synced"
-          middleLabel={cohortMode === 'all' ? 'Maternal / Other' : ''}
+          primaryLabel={cohortMode === 'mothers' ? 'Mothers Synced' : 'Newborns Synced'}
+          middleLabel={cohortMode === 'all' ? 'Mothers / Maternal' : ''}
           secondaryLabel="Rejected"
-          primaryColor="#0d9488"
+          primaryColor={cohortMode === 'mothers' ? '#0284c7' : '#0d9488'}
           middleColor="#0284c7"
           secondaryColor="#e11d48"
           height={196}
@@ -647,17 +689,18 @@ const Dashboard = () => {
                     {pt.date}
                   </span>
                   <span className="text-teal-700 dark:text-teal-400">Newborns: {pt.newborns}</span>
+                  <span className="text-sky-700 dark:text-sky-400">Mothers: {pt.mothers}</span>
                   <span className="text-emerald-700 dark:text-emerald-400">Successful: {pt.successful}</span>
                   <span className="text-rose-600 dark:text-rose-400">Rejected: {pt.rejected}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
-                  <span>O3: {s.o3?.newborns || 0}nb/{s.o3?.successful || 0}ok{s.o3?.rejected ? `/${s.o3.rejected}rej` : ''}</span>
+                  <span>O3: {s.o3?.newborns || 0}nb/{s.o3?.mothers || 0}m{s.o3?.rejected ? `/${s.o3.rejected}rej` : ''}</span>
                   <span>·</span>
-                  <span>Bahmni: {s.bahmni?.newborns || 0}nb/{s.bahmni?.successful || 0}ok{s.bahmni?.rejected ? `/${s.bahmni.rejected}rej` : ''}</span>
+                  <span>Bahmni: {s.bahmni?.newborns || 0}nb/{s.bahmni?.mothers || 0}m{s.bahmni?.rejected ? `/${s.bahmni.rejected}rej` : ''}</span>
                   <span>·</span>
-                  <span>SmartCare: {s.smartcare?.newborns || 0}nb/{s.smartcare?.successful || 0}ok{s.smartcare?.rejected ? `/${s.smartcare.rejected}rej` : ''}</span>
+                  <span>SmartCare: {s.smartcare?.newborns || 0}nb/{s.smartcare?.mothers || 0}m{s.smartcare?.rejected ? `/${s.smartcare.rejected}rej` : ''}</span>
                   <span>·</span>
-                  <span>Data Mgmt: {s.data_management?.newborns || 0}nb/{s.data_management?.successful || 0}ok{s.data_management?.rejected ? `/${s.data_management.rejected}rej` : ''}</span>
+                  <span>Data Mgmt: {s.data_management?.newborns || 0}nb/{s.data_management?.mothers || 0}m{s.data_management?.rejected ? `/${s.data_management.rejected}rej` : ''}</span>
                 </div>
               </div>
             );
@@ -695,6 +738,7 @@ const Dashboard = () => {
                   <tr>
                     <th className="px-4 py-2.5">Date</th>
                     <th className="px-3 py-2.5 text-right">Newborns</th>
+                    <th className="px-3 py-2.5 text-right">Mothers</th>
                     <th className="px-3 py-2.5 text-right">Successful</th>
                     <th className="px-3 py-2.5 text-right">Rejected</th>
                     <th className="px-3 py-2.5 text-right">Rate</th>
@@ -707,7 +751,7 @@ const Dashboard = () => {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {dailyLedgerRows.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center font-sans text-slate-400">
+                      <td colSpan={10} className="px-4 py-6 text-center font-sans text-slate-400">
                         No completed sync activity in this date window. Toggle &ldquo;Show inactive dates&rdquo; or widen the date range.
                       </td>
                     </tr>
@@ -719,15 +763,18 @@ const Dashboard = () => {
                       const s = d.by_source || {};
                       const fmtCell = (obj) => {
                         const nb = Number(obj?.newborns || 0);
+                        const mom = Number(obj?.mothers ?? obj?.maternal_or_other ?? 0);
                         const ok = Number(obj?.successful || 0);
                         const r = Number(obj?.rejected || 0);
                         if (ok === 0 && r === 0) return '—';
-                        return `${cohortMode === 'newborns' ? nb : ok}${r > 0 ? ` (${r} rej)` : ''}`;
+                        const primaryVal = cohortMode === 'newborns' ? nb : cohortMode === 'mothers' ? mom : ok;
+                        return `${primaryVal}${r > 0 ? ` (${r} rej)` : ''}`;
                       };
                       return (
                         <tr key={d.date} className="hover:bg-slate-50/70 dark:hover:bg-slate-850/60">
                           <td className="px-4 py-2 font-semibold text-slate-800 dark:text-slate-100">{d.date}</td>
                           <td className="px-3 py-2 text-right font-bold text-teal-700 dark:text-teal-400">{d.newborns_synced || 0}</td>
+                          <td className="px-3 py-2 text-right font-bold text-sky-700 dark:text-sky-400">{d.mothers_synced ?? d.maternal_or_other_synced ?? 0}</td>
                           <td className="px-3 py-2 text-right font-bold text-emerald-700 dark:text-emerald-400">{succ}</td>
                           <td className={`px-3 py-2 text-right font-bold ${rej > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>{rej}</td>
                           <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{rate}%</td>
@@ -752,13 +799,15 @@ const Dashboard = () => {
               title={
                 cohortMode === 'newborns'
                   ? t('dashboard.pathwayTitleNewborns', 'Newborns Synced by Pipeline & Method')
-                  : t('dashboard.pathwayTitleAll', 'Newborns & Patients Synced by Pipeline & Method')
+                  : cohortMode === 'mothers'
+                  ? t('dashboard.pathwayTitleMothers', 'Mothers Synced by Pipeline & Method')
+                  : t('dashboard.pathwayTitleAll', 'Newborns & Mothers Synced by Pipeline & Method')
               }
               subtitle={`${activeSourceLabel} • ${startDate && endDate ? `${startDate} to ${endDate}` : 'All Time'}`}
               items={pathwayChartItems}
-              valueSuffix={cohortMode === 'newborns' ? ' nb' : ' rec'}
-              primaryLegend="Newborns (NICU / NCF / NID)"
-              secondaryLegend={cohortMode === 'all' ? 'Maternal / Other Patients' : undefined}
+              valueSuffix={cohortMode === 'newborns' ? ' nb' : cohortMode === 'mothers' ? ' mom' : ' rec'}
+              primaryLegend={cohortMode === 'mothers' ? undefined : 'Newborns (NICU / NCF / NID)'}
+              secondaryLegend={cohortMode === 'newborns' ? undefined : 'Mothers (Maternal / Delivery / MID)'}
             />
           </div>
           <div className="lg:col-span-5">
@@ -766,12 +815,14 @@ const Dashboard = () => {
               title={
                 cohortMode === 'newborns'
                   ? t('dashboard.methodTitleNewborns', 'Newborns Synced by Transfer Method')
+                  : cohortMode === 'mothers'
+                  ? t('dashboard.methodTitleMothers', 'Mothers Synced by Transfer Method')
                   : t('dashboard.methodTitleAll', 'Synced Records by Transfer Method')
               }
               subtitle={`${activeSourceLabel} • ${periodTotals.rejected_records || 0} rejected in window`}
               segments={methodDonutSegments}
               centerValue={totalSyncedCenter.toLocaleString()}
-              centerLabel={cohortMode === 'newborns' ? 'Newborns' : 'Patients'}
+              centerLabel={cohortMode === 'newborns' ? 'Newborns' : cohortMode === 'mothers' ? 'Mothers' : 'Patients'}
             />
           </div>
         </div>

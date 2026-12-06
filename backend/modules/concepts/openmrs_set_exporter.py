@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 import requests
 
+from backend.core.jobs.resume import get_active_checkpoint
 from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detail
 
 
@@ -139,9 +140,26 @@ def export_concept_set(
 
     queue: list[str] = [root_uuid]
 
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        saved = ckpt.get_cursor("set_export")
+        if saved:
+            for item in ckpt.load_records("set_export_concepts"):
+                if isinstance(item, dict) and item.get("uuid"):
+                    concepts_by_uuid[item["uuid"]] = item
+            for item in ckpt.load_records("set_export_sets"):
+                if isinstance(item, dict) and item.get("uuid"):
+                    sets_by_uuid[item["uuid"]] = item
+            seen_uuids = set(saved.get("seen_uuids") or [])
+            queue = list(saved.get("queue") or [])
+            log(
+                f"Resuming concept set export from checkpoint: {len(seen_uuids)} processed, "
+                f"{len(queue)} remaining in queue..."
+            )
+
     while queue:
         if is_canceled():
-            log("Export stopped by user.")
+            log("Export stopped by user (checkpoint saved for resume).")
             break
         uuid_val = queue.pop(0)
         if uuid_val in seen_uuids:
@@ -165,19 +183,34 @@ def export_concept_set(
         is_set = bool(data.get("set"))
 
         if is_set:
-            sets_by_uuid[uuid_val] = build_set_entry(data)
+            entry = build_set_entry(data)
+            sets_by_uuid[uuid_val] = entry
             log(f"Set: '{fsn}' ({len(data.get('setMembers', []))} members)")
             for m in data.get("setMembers", []):
                 muuid = m.get("uuid")
                 if muuid and muuid not in seen_uuids:
                     queue.append(muuid)
+            if ckpt:
+                ckpt.append_records("set_export_sets", [entry])
         else:
-            concepts_by_uuid[uuid_val] = build_concept_entry(data)
+            entry = build_concept_entry(data)
+            concepts_by_uuid[uuid_val] = entry
             log(f"Concept: '{fsn}'")
             for a in data.get("answers", []):
                 auuid = a.get("uuid")
                 if auuid and auuid not in seen_uuids:
                     queue.append(auuid)
+            if ckpt:
+                ckpt.append_records("set_export_concepts", [entry])
+
+        if ckpt:
+            ckpt.save_state(
+                stage="export_concept_set",
+                namespace="set_export",
+                cursor={"seen_uuids": list(seen_uuids), "queue": queue},
+                items_done=len(seen_uuids),
+                total=len(seen_uuids) + len(queue),
+            )
 
     concepts_list = list(concepts_by_uuid.values())
     sets_list = list(sets_by_uuid.values())

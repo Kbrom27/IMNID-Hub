@@ -328,6 +328,19 @@ const Legacy21ToolsPage = () => {
     };
   }, [activeJobId]);
 
+  useEffect(() => {
+    const onJobResumed = (ev) => {
+      const { oldJobId, newJobId } = ev.detail || {};
+      if (newJobId && oldJobId === activeJobId) {
+        setLiveLogs([]);
+        setJobState({ status: 'running', progress: 0, message: 'Resuming from checkpoint...' });
+        setActiveJobId(newJobId);
+      }
+    };
+    window.addEventListener('imnid:job-resumed', onJobResumed);
+    return () => window.removeEventListener('imnid:job-resumed', onJobResumed);
+  }, [activeJobId]);
+
   const handleFileUpload = async (file, targetField) => {
     if (!file) return;
     setUploadingField(targetField);

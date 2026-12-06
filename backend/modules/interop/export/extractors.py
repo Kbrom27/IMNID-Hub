@@ -746,10 +746,33 @@ def write_patients_csv(
     seen_obs_columns = set()
     buffered_rows: List[Tuple[List[str], Dict[str, str]]] = []
 
+    try:
+        from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
+        ckpt = get_active_checkpoint()
+    except Exception:
+        ckpt = None
+        make_stream_key = None  # type: ignore
+
+    ns = f"bahmni_exp_{make_stream_key(org_unit_code, program_value)}" if (ckpt and make_stream_key) else ""
+    done_uuids = set()
+    if ckpt:
+        done_uuids = ckpt.get_done_keys(ns)
+        for rec in ckpt.load_records(ns):
+            if isinstance(rec, dict) and rec.get("fixed_row"):
+                fixed_r = rec["fixed_row"]
+                obs_v = rec.get("obs_values") or {}
+                for column in obs_v:
+                    if column not in seen_obs_columns:
+                        seen_obs_columns.add(column)
+                        all_obs_columns.append(column)
+                buffered_rows.append((fixed_r, obs_v))
+
     with ThreadPoolExecutor(max_workers=max(1, fetch_concurrency)) as executor:
         futures = {}
         for item in patients:
             patient_uuid = item[0]
+            if ckpt and str(patient_uuid) in done_uuids:
+                continue
             display = item[1]
             visit_date = item[2] if len(item) > 2 else ""
             visit_end_date = item[3] if len(item) > 3 else None
@@ -773,14 +796,24 @@ def write_patients_csv(
                 except ImportError:
                     from backend.modules.interop.core.context import PipelineCancelledError
                 raise PipelineCancelledError("Extraction cancelled by operator.")
+            p_uuid, _disp = futures[future]
             fixed_row, obs_values = future.result()
-            if not fixed_row:
-                continue
-            for column in obs_values:
-                if column not in seen_obs_columns:
-                    seen_obs_columns.add(column)
-                    all_obs_columns.append(column)
-            buffered_rows.append((fixed_row, obs_values))
+            if fixed_row:
+                for column in obs_values:
+                    if column not in seen_obs_columns:
+                        seen_obs_columns.add(column)
+                        all_obs_columns.append(column)
+                buffered_rows.append((fixed_row, obs_values))
+                if ckpt:
+                    ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
+            if ckpt:
+                ckpt.mark_done(ns, str(p_uuid))
+                ckpt.save_state(
+                    stage="bahmni_export",
+                    namespace=ns,
+                    items_done=ckpt.done_count(ns),
+                    total=len(patients),
+                )
 
     output_filename.parent.mkdir(parents=True, exist_ok=True)
     with output_filename.open("w", newline="", encoding="utf-8-sig") as handle:

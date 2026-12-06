@@ -13,6 +13,7 @@ import re
 import uuid
 from pathlib import Path
 from backend.core.config import settings
+from backend.core.jobs.resume import get_active_checkpoint
 from typing import Callable, Optional
 
 from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detail
@@ -318,11 +319,26 @@ def import_form_schemas(
     prefix = "[DRY RUN] " if dry_run else ""
     results = []
     imported, failed = 0, 0
+    ckpt = get_active_checkpoint() if not dry_run else None
+    if ckpt:
+        prev_res = ckpt.load_records("import_form_schemas_results")
+        if prev_res:
+            results = prev_res
+        prev_c = ckpt.get_state().get("counters") or {}
+        imported = int(prev_c.get("imported", 0))
+        failed = int(prev_c.get("failed", 0))
+        done_f = ckpt.done_count("import_form_schemas")
+        if done_f > 0:
+            log(f"Resuming form schema import from checkpoint: {done_f}/{len(form_files)} already imported.")
 
     for idx, fpath in enumerate(form_files, 1):
         if is_canceled():
-            log("Form schema import stopped by user.")
+            log("Form schema import stopped by user (checkpoint saved for resume).")
             break
+
+        if ckpt and ckpt.is_done("import_form_schemas", fpath.name):
+            prog(idx, len(form_files), f"Skipping already-imported: {fpath.name}")
+            continue
 
         prog(idx, len(form_files), f"Importing schema: {fpath.name}")
         log(f"\n{prefix}Processing: {fpath.name}")
@@ -346,8 +362,18 @@ def import_form_schemas(
 
         try:
             res = import_single_form(client, fpath, log)
-            results.append({"file": fpath.name, **res})
+            row = {"file": fpath.name, **res}
+            results.append(row)
             imported += 1
+            if ckpt:
+                ckpt.mark_done("import_form_schemas", fpath.name)
+                ckpt.append_records("import_form_schemas_results", [row])
+                ckpt.save_state(
+                    stage="import_form_schemas",
+                    items_done=ckpt.done_count("import_form_schemas"),
+                    total=len(form_files),
+                    counters={"imported": imported, "failed": failed},
+                )
         except Exception as e:
             failed += 1
             d = error_detail(e)

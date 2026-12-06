@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from backend.core.config import settings
+from backend.core.jobs.resume import get_active_checkpoint
 
 from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detail
 
@@ -280,12 +281,31 @@ def export_form_concepts(
     total_exported_convsets = 0
     form_results = []
 
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        for rec in ckpt.load_records("form_concepts_cache"):
+            if isinstance(rec, dict) and rec.get("uuid"):
+                all_api_concepts[rec["uuid"]] = rec
+        prev_forms = ckpt.load_records("form_concepts_results")
+        if prev_forms:
+            form_results = prev_forms
+            total_exported_concepts = sum(int(r.get("concepts_count", 0)) for r in form_results)
+            total_exported_convsets = sum(int(r.get("convsets_count", 0)) for r in form_results)
+        if all_api_concepts or form_results:
+            log(
+                f"Resuming form concept export from checkpoint: {len(all_api_concepts)} concepts cached, "
+                f"{len(form_results)}/{len(form_files)} form(s) already exported."
+            )
+
     for idx, fpath in enumerate(form_files, 1):
         if is_canceled():
-            log("Form concept export stopped by user.")
+            log("Form concept export stopped by user (checkpoint saved for resume).")
             break
 
         rel = fpath.relative_to(fdir)
+        if ckpt and ckpt.is_done("form_concepts_forms", str(rel)):
+            prog(idx, len(form_files), f"Skipping already-exported: {rel}")
+            continue
         rel_stem = rel.stem.replace(".form", "")
         out_folder = out_path / rel.parent / rel_stem
 
@@ -315,6 +335,12 @@ def export_form_concepts(
                 try:
                     cdata = client.get_concept(u)
                     all_api_concepts[u] = cdata
+                    if ckpt:
+                        ckpt.append_records("form_concepts_cache", [cdata])
+                        ckpt.save_state(
+                            stage="export_form_concepts",
+                            items_done=len(all_api_concepts),
+                        )
                 except Exception as e:
                     log(f"    WARN: could not fetch {u}: {error_detail(e)}")
 
@@ -371,16 +397,23 @@ def export_form_concepts(
             f"    -> {len(concepts_list)} concepts (answers first), {len(convsets_list)} ConvSets -> {out_folder}"
         )
 
-        form_results.append(
-            {
-                "form_file": str(rel),
-                "folder": str(out_folder),
-                "concepts_count": len(concepts_list),
-                "convsets_count": len(convsets_list),
-                "concepts_file": str(concepts_file),
-                "convsets_file": str(convsets_file),
-            }
-        )
+        f_entry = {
+            "form_file": str(rel),
+            "folder": str(out_folder),
+            "concepts_count": len(concepts_list),
+            "convsets_count": len(convsets_list),
+            "concepts_file": str(concepts_file),
+            "convsets_file": str(convsets_file),
+        }
+        form_results.append(f_entry)
+        if ckpt:
+            ckpt.mark_done("form_concepts_forms", str(rel))
+            ckpt.append_records("form_concepts_results", [f_entry])
+            ckpt.save_state(
+                stage="export_form_concepts",
+                items_done=len(all_api_concepts),
+                total=len(form_files),
+            )
 
     log(
         f"\nDone. {len(form_results)} forms processed, {len(all_api_concepts)} unique concepts fetched."

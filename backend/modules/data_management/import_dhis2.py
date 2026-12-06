@@ -13,6 +13,8 @@ import argparse
 import sys
 from typing import Optional, Dict, Any, List, Set
 import logging
+
+from backend.core.jobs.resume import get_active_checkpoint
 try:
     import chardet
 except ImportError:
@@ -745,8 +747,23 @@ def import_csv_to_dhis2(
     successes = 0
     failures = 0
     failed_teis = []
+    ckpt = get_active_checkpoint()
+    if ckpt:
+        prev = ckpt.get_cursor("csv_import")
+        if prev:
+            successes = int(prev.get("successes", 0))
+        done_cnt = ckpt.done_count("csv_import_teis")
+        if done_cnt > 0:
+            log(f"Resuming CSV import from checkpoint: {done_cnt}/{len(teis_payload)} TEI(s) already imported.")
     
     for idx, (tei_id, tei_data) in enumerate(teis_payload, start=1):
+        if ckpt and ckpt.is_done("csv_import_teis", tei_id):
+            if progress_callback:
+                try:
+                    progress_callback(idx, len(teis_payload), tei_id, successes, failures)
+                except Exception:
+                    pass
+            continue
         try:
             log(f"[{idx}/{len(teis_payload)}] Uploading TEI {tei_id}...")
             
@@ -782,6 +799,15 @@ def import_csv_to_dhis2(
             
             log(f"  Imported: {imported}, Updated: {updated}, Ignored: {ignored}")
             successes += 1
+            if ckpt:
+                ckpt.mark_done("csv_import_teis", tei_id)
+                ckpt.save_state(
+                    stage="csv_import",
+                    namespace="csv_import",
+                    cursor={"successes": successes},
+                    items_done=ckpt.done_count("csv_import_teis"),
+                    total=len(teis_payload),
+                )
             
         except Exception as e:
             failures += 1

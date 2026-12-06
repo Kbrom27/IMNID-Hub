@@ -291,6 +291,17 @@ export const useHmisJob = () => {
   }, []);
 
   useEffect(() => {
+    const onJobResumed = (ev) => {
+      const { oldJobId, newJobId } = ev.detail || {};
+      if (newJobId && oldJobId === activeJobId) {
+        subscribeToJob(newJobId);
+      }
+    };
+    window.addEventListener('imnid:job-resumed', onJobResumed);
+    return () => window.removeEventListener('imnid:job-resumed', onJobResumed);
+  }, [activeJobId, subscribeToJob]);
+
+  useEffect(() => {
     return () => {
       if (eventSourceRef.current) {
         eventSourceRef.current.close();

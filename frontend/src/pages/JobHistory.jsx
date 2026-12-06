@@ -73,6 +73,8 @@ export const JobHistory = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [pageSize, setPageSize] = useState(15);
   const [expandedErrorRow, setExpandedErrorRow] = useState(null);
+  const [resumingJobId, setResumingJobId] = useState(null);
+  const [resumeBanner, setResumeBanner] = useState(null);
 
   // Telemetry refresh age
   const [lastRefreshedAt, setLastRefreshedAt] = useState(Date.now());
@@ -261,6 +263,44 @@ export const JobHistory = () => {
     }
   };
 
+  const resumeJob = async (job) => {
+    if (!job?.id || resumingJobId) return;
+    setResumingJobId(job.id);
+    setResumeBanner(null);
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/resume`, {
+        method: 'POST',
+        headers: authHeader(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResumeBanner({ type: 'error', text: data.detail || `Unable to resume job #${String(job.id).slice(0, 8)}` });
+        return;
+      }
+      const newId = data.job_id;
+      const savedCount = Number(job.checkpoint_summary?.items_done || 0);
+      setResumeBanner({
+        type: 'success',
+        text:
+          savedCount > 0
+            ? `Resumed #${String(job.id).slice(0, 8)} from ${savedCount.toLocaleString()} saved items → Job #${String(newId).slice(0, 8)}`
+            : `Resumed #${String(job.id).slice(0, 8)} from checkpoint → Job #${String(newId).slice(0, 8)}`,
+      });
+      await fetchJobs();
+      openLogViewer({
+        ...job,
+        id: newId,
+        status: 'running',
+        progress: 0,
+        message: 'Resuming from checkpoint...',
+      });
+    } catch (e) {
+      setResumeBanner({ type: 'error', text: `Resume failed: ${String(e)}` });
+    } finally {
+      setResumingJobId(null);
+    }
+  };
+
   return (
     <div className="space-y-6 w-full">
       {/* 1. Shared PageHeader without subtitle */}
@@ -287,6 +327,24 @@ export const JobHistory = () => {
       />
 
       {/* 2. Compact Filter Bar: Status Chips + Module Chips + Search in one tight container */}
+      {resumeBanner && (
+        <div
+          className={`flex items-center justify-between px-4 py-2.5 rounded-xl border text-xs font-medium ${
+            resumeBanner.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+              : 'bg-teal-50 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200'
+          }`}
+        >
+          <span>{resumeBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setResumeBanner(null)}
+            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-2.5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           {/* Status Filter Chips */}
@@ -417,6 +475,11 @@ export const JobHistory = () => {
                         {/* Action / Pipeline Name */}
                         <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
                           <div>{concreteAction}</div>
+                          {(isFailed || isCancelled) && Number(j.checkpoint_summary?.items_done || 0) > 0 && (
+                            <div className="mt-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-400">
+                              Checkpoint saved: {Number(j.checkpoint_summary.items_done).toLocaleString()} items
+                            </div>
+                          )}
                           {isFailed && errorText && (
                             <button
                               type="button"
@@ -485,14 +548,22 @@ export const JobHistory = () => {
 
                         {/* Row Actions */}
                         <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-                          {isFailed && (
-                            <Tooltip content="Retry this pipeline">
+                          {(isFailed || isCancelled) && j.can_resume && !isViewer && (
+                            <Tooltip
+                              content={
+                                Number(j.checkpoint_summary?.items_done || 0) > 0
+                                  ? `Resume from checkpoint (${Number(j.checkpoint_summary.items_done).toLocaleString()} items saved)`
+                                  : 'Resume from where it stopped'
+                              }
+                            >
                               <button
                                 type="button"
-                                onClick={() => openLogViewer(j)}
-                                className="px-2 py-1 text-xs font-semibold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800 rounded transition"
+                                disabled={resumingJobId === j.id}
+                                onClick={() => resumeJob(j)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800 rounded transition cursor-pointer disabled:opacity-60"
                               >
-                                <RotateCw className="w-3.5 h-3.5" />
+                                <RotateCw className={`w-3.5 h-3.5 ${resumingJobId === j.id ? 'animate-spin' : ''}`} />
+                                <span>{resumingJobId === j.id ? 'Resuming...' : 'Resume'}</span>
                               </button>
                             </Tooltip>
                           )}
@@ -576,6 +647,20 @@ export const JobHistory = () => {
               </div>
 
               <div className="flex items-center gap-2">
+                {(liveState?.status === 'failed' || liveState?.status === 'canceled' || liveState?.status === 'cancelled') &&
+                  (liveState?.can_resume ?? activeJob?.can_resume) &&
+                  !isViewer && (
+                    <button
+                      type="button"
+                      disabled={resumingJobId === activeJob.id}
+                      onClick={() => resumeJob({ ...activeJob, ...(liveState || {}) })}
+                      className="flex items-center gap-1 px-3 py-1 bg-teal-500/20 hover:bg-teal-500/30 text-teal-300 border border-teal-500/40 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${resumingJobId === activeJob.id ? 'animate-spin' : ''}`} />
+                      <span>{resumingJobId === activeJob.id ? 'Resuming...' : 'Resume from Checkpoint'}</span>
+                    </button>
+                  )}
+
                 {liveState?.status === 'running' && !isViewer && (
                   <button
                     onClick={() => cancelJob(activeJob.id)}
@@ -628,23 +713,32 @@ export const JobHistory = () => {
               {liveLogs.length === 0 ? (
                 <div className="text-slate-500 italic">Waiting for log stream events...</div>
               ) : (
-                liveLogs.map((item, idx) => (
-                  <div key={idx} className="flex items-start gap-2 leading-relaxed">
-                    <span className="text-slate-600 select-none">[{item.timestamp}]</span>
-                    <span
-                      className={
-                        item.level === 'ERROR'
-                          ? 'text-rose-400 font-bold'
-                          : item.level === 'WARN'
-                          ? 'text-amber-400'
-                          : 'text-teal-400'
-                      }
-                    >
-                      [{item.level}]
-                    </span>
-                    <span className="text-slate-300 break-all">{item.text}</span>
-                  </div>
-                ))
+                liveLogs.map((item, idx) => {
+                  if (typeof item === 'string') {
+                    return (
+                      <div key={idx} className="leading-relaxed text-slate-300 break-all">
+                        {item}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={idx} className="flex items-start gap-2 leading-relaxed">
+                      <span className="text-slate-600 select-none">[{item.timestamp}]</span>
+                      <span
+                        className={
+                          item.level === 'ERROR'
+                            ? 'text-rose-400 font-bold'
+                            : item.level === 'WARN'
+                            ? 'text-amber-400'
+                            : 'text-teal-400'
+                        }
+                      >
+                        [{item.level}]
+                      </span>
+                      <span className="text-slate-300 break-all">{item.text}</span>
+                    </div>
+                  );
+                })
               )}
               <div ref={terminalEndRef} />
             </div>

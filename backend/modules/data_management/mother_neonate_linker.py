@@ -54,6 +54,8 @@ from datetime import datetime
 import requests
 from requests.auth import HTTPBasicAuth
 
+from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
+
 # --------------------------------------------------------------------------
 # Metadata constants (extracted from metadata.json)
 # --------------------------------------------------------------------------
@@ -167,6 +169,23 @@ class Dhis2Client:
         all_teis = []
         page = 1
         page_size = 200
+        ckpt = get_active_checkpoint()
+        ns = (
+            f"mn_fetch_{make_stream_key(program, org_unit, start_date, end_date)}"
+            if ckpt
+            else ""
+        )
+        if ckpt:
+            saved = ckpt.get_cursor(ns)
+            if saved:
+                all_teis = ckpt.load_records(ns)
+                if saved.get("done"):
+                    if log:
+                        log(f"    ...resumed from checkpoint: all {len(all_teis)} record(s) cached.")
+                    return all_teis
+                page = int(saved.get("next_page", 1))
+                if page > 1 and log:
+                    log(f"    ...resuming from checkpoint ({len(all_teis)} cached) at page {page}...")
         while True:
             params = dict(base_params)
             params["paging"] = "true"
@@ -184,12 +203,21 @@ class Dhis2Client:
                     f"(total so far: {len(all_teis)})")
 
             if total_pages is not None:
-                if page >= total_pages or not batch:
-                    break
+                is_last = page >= total_pages or not batch
             else:
                 # No pager info returned - fall back to "short page means last page"
-                if len(batch) < page_size:
-                    break
+                is_last = len(batch) < page_size
+
+            if ckpt:
+                ckpt.append_records(ns, batch)
+                ckpt.save_state(
+                    stage="mn_linker_fetch",
+                    namespace=ns,
+                    cursor={"next_page": page + 1, "done": is_last},
+                    items_done=len(all_teis),
+                )
+            if is_last:
+                break
             page += 1
 
         return all_teis
@@ -394,9 +422,28 @@ class MotherNeonateLinker:
             unmatched = 0
             already_used_mothers = set()
 
+            ckpt = get_active_checkpoint() if not dry_run else None
+            if ckpt:
+                prev = ckpt.get_cursor("mn_linker")
+                if prev:
+                    linked = int(prev.get("linked", 0))
+                    already_linked = int(prev.get("already_linked", 0))
+                    skipped_no_mother_name = int(prev.get("skipped_no_mother_name", 0))
+                    unmatched = int(prev.get("unmatched", 0))
+                    already_used_mothers = set(prev.get("already_used_mothers") or [])
+                done_n = ckpt.done_count("mn_linker_neonates")
+                if done_n > 0:
+                    self.log(
+                        f"Resuming Mother-Neonate linking from checkpoint: {done_n}/{len(neonates)} neonate(s) already processed."
+                    )
+
             for n in neonates:
+                if ckpt and ckpt.is_done("mn_linker_neonates", str(n.tei_id)):
+                    continue
                 if not n.mother_first and not n.mother_last:
                     skipped_no_mother_name += 1
+                    if ckpt:
+                        ckpt.mark_done("mn_linker_neonates", str(n.tei_id))
                     continue
 
                 candidate_mothers = [m for m in mothers if m.tei_id not in already_used_mothers]
@@ -404,6 +451,8 @@ class MotherNeonateLinker:
 
                 if not match:
                     unmatched += 1
+                    if ckpt:
+                        ckpt.mark_done("mn_linker_neonates", str(n.tei_id))
                     self.log(
                         f"  [no match] Neonate {n.tei_id} - mother name on file: "
                         f"'{n.mother_full_name or n.mother_first}'"
@@ -430,10 +479,40 @@ class MotherNeonateLinker:
                     linked += 1
                     already_used_mothers.add(match.tei_id)
                     self.log("      -> relationship created.")
+                    if ckpt:
+                        ckpt.mark_done("mn_linker_neonates", str(n.tei_id))
+                        ckpt.save_state(
+                            stage="mn_linker",
+                            namespace="mn_linker",
+                            cursor={
+                                "linked": linked,
+                                "already_linked": already_linked,
+                                "skipped_no_mother_name": skipped_no_mother_name,
+                                "unmatched": unmatched,
+                                "already_used_mothers": list(already_used_mothers),
+                            },
+                            items_done=ckpt.done_count("mn_linker_neonates"),
+                            total=len(neonates),
+                        )
                 elif outcome == "already_exists":
                     already_linked += 1
                     already_used_mothers.add(match.tei_id)
                     self.log("      -> relationship already exists, skipping (counted as linked).")
+                    if ckpt:
+                        ckpt.mark_done("mn_linker_neonates", str(n.tei_id))
+                        ckpt.save_state(
+                            stage="mn_linker",
+                            namespace="mn_linker",
+                            cursor={
+                                "linked": linked,
+                                "already_linked": already_linked,
+                                "skipped_no_mother_name": skipped_no_mother_name,
+                                "unmatched": unmatched,
+                                "already_used_mothers": list(already_used_mothers),
+                            },
+                            items_done=ckpt.done_count("mn_linker_neonates"),
+                            total=len(neonates),
+                        )
                 else:
                     failed += 1
                     self.log(f"      -> FAILED (HTTP {resp.status_code}): {resp.text[:500]}")

@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Callable, Optional, Any
 import requests
 
+from backend.core.jobs.resume import get_active_checkpoint
+
 CODED_DATATYPES = {"coded"}
 
 
@@ -305,13 +307,40 @@ def run_concept_import(
 
     name_cache: dict[str, Optional[str]] = {}
     results = []
+    ckpt = get_active_checkpoint() if not dry_run else None
+    created, reused, failed, ambiguous = 0, 0, 0, 0
+
+    if ckpt:
+        cached_names = ckpt.load_records("o3_import_name_cache")
+        for rec in cached_names:
+            if isinstance(rec, dict) and "k" in rec:
+                name_cache[rec["k"]] = rec.get("v")
+        prev_results = ckpt.load_records("o3_import_results")
+        if prev_results:
+            results = prev_results
+        prev_counters = (ckpt.get_state().get("counters") or {})
+        created = int(prev_counters.get("created", 0))
+        reused = int(prev_counters.get("reused", 0))
+        failed = int(prev_counters.get("failed", 0))
+        ambiguous = int(prev_counters.get("ambiguous", 0))
+        done_p1 = ckpt.done_count("o3_import_p1")
+        if done_p1 > 0:
+            log(
+                f"Resuming concept import from checkpoint: {done_p1} concept(s) already processed "
+                f"(created={created}, reused={reused}, ambiguous={ambiguous})."
+            )
+
+    def _cache_name(key: str, val: Optional[str]) -> None:
+        name_cache[key] = val
+        if ckpt:
+            ckpt.append_records("o3_import_name_cache", [{"k": key, "v": val}])
 
     def resolve_name(name: str) -> Optional[str]:
         key = name.strip().lower()
         if key in name_cache:
             return name_cache[key]
         res = client.find_concept_by_name(name)
-        name_cache[key] = res
+        _cache_name(key, res)
         return res
 
     prefix = "[DRY RUN] " if dry_run else ""
@@ -320,18 +349,38 @@ def run_concept_import(
         f"{len(concept_sets)} concept sets\n{'='*60}"
     )
 
-    created, reused, failed, ambiguous = 0, 0, 0, 0
     total = len(concepts) + len(concept_sets)
     step = 0
 
+    def _save_import_ckpt(stage: str, done_items: int, row: Optional[dict] = None) -> None:
+        if not ckpt:
+            return
+        if row is not None:
+            ckpt.append_records("o3_import_results", [row])
+        ckpt.save_state(
+            stage=stage,
+            items_done=done_items,
+            total=total,
+            counters={
+                "created": created,
+                "reused": reused,
+                "failed": failed,
+                "ambiguous": ambiguous,
+            },
+        )
+
     # Pass 1: base concepts
-    for c in concepts:
+    for idx, c in enumerate(concepts):
         if is_canceled():
-            log("Stopped by user cancellation.")
+            log("Stopped by user cancellation (checkpoint saved for resume).")
             break
         step += 1
         name = extract_concept_name(c)
         if not name:
+            continue
+        item_key = f"p1:{idx}:{name.strip().lower()}"
+        if ckpt and ckpt.is_done("o3_import_p1", item_key):
+            prog(step, total, f"Skipping already-imported concept: {name}")
             continue
         prog(step, total, f"Importing concept: {name}")
         raw_class = c.get("concept_class") or c.get("conceptClass") or ""
@@ -341,26 +390,30 @@ def run_concept_import(
         if existing == "AMBIGUOUS":
             ambiguous += 1
             log(f"{prefix}AMBIGUOUS: multiple existing concepts named '{name}' - skipped.")
-            results.append(
-                {
-                    "type": "concept",
-                    "name": name,
-                    "status": "AMBIGUOUS",
-                    "detail": "multiple matches on server",
-                }
-            )
+            row = {
+                "type": "concept",
+                "name": name,
+                "status": "AMBIGUOUS",
+                "detail": "multiple matches on server",
+            }
+            results.append(row)
+            if ckpt:
+                ckpt.mark_done("o3_import_p1", item_key)
+                _save_import_ckpt("o3_import_pass1", step, row)
             continue
         if existing:
             reused += 1
             log(f"{prefix}EXISTS: '{name}' already on server (uuid={existing}) - reusing.")
-            results.append(
-                {
-                    "type": "concept",
-                    "name": name,
-                    "status": "REUSED",
-                    "detail": existing,
-                }
-            )
+            row = {
+                "type": "concept",
+                "name": name,
+                "status": "REUSED",
+                "detail": existing,
+            }
+            results.append(row)
+            if ckpt:
+                ckpt.mark_done("o3_import_p1", item_key)
+                _save_import_ckpt("o3_import_pass1", step, row)
             continue
 
         if dry_run:
@@ -382,17 +435,19 @@ def run_concept_import(
         try:
             res = client.create_concept(c, resolved_class)
             new_uuid = res["uuid"]
-            name_cache[name.strip().lower()] = new_uuid
+            _cache_name(name.strip().lower(), new_uuid)
             created += 1
             log(f"{prefix}CREATED: '{name}' -> {new_uuid}")
-            results.append(
-                {
-                    "type": "concept",
-                    "name": name,
-                    "status": "CREATED",
-                    "detail": new_uuid,
-                }
-            )
+            row = {
+                "type": "concept",
+                "name": name,
+                "status": "CREATED",
+                "detail": new_uuid,
+            }
+            results.append(row)
+            if ckpt:
+                ckpt.mark_done("o3_import_p1", item_key)
+                _save_import_ckpt("o3_import_pass1", step, row)
         except Exception as e:
             failed += 1
             detail = error_detail(e)
@@ -418,6 +473,9 @@ def run_concept_import(
                 continue
             name = extract_concept_name(c)
             if not name:
+                continue
+            p2_key = f"p2:{name.strip().lower()}"
+            if ckpt and ckpt.is_done("o3_import_p2", p2_key):
                 continue
             concept_uuid = name_cache.get(name.strip().lower())
             if not concept_uuid or concept_uuid in (
@@ -445,18 +503,25 @@ def run_concept_import(
             try:
                 client.set_answers(concept_uuid, answer_uuids)
                 log(f"  Set {len(answer_uuids)} answer(s) on '{name}'")
+                if ckpt:
+                    ckpt.mark_done("o3_import_p2", p2_key)
+                    _save_import_ckpt("o3_import_pass2", step)
             except Exception as e:
                 log(f"  FAILED setting answers on '{name}': {error_detail(e)}")
 
     # Pass 3: concept sets
     if not is_canceled() and concept_sets:
         log(f"\n{prefix}Processing concept sets...")
-        for s in concept_sets:
+        for idx, s in enumerate(concept_sets):
             if is_canceled():
                 break
             step += 1
             name = extract_concept_name(s)
             if not name:
+                continue
+            p3_key = f"p3:{idx}:{name.strip().lower()}"
+            if ckpt and ckpt.is_done("o3_import_p3", p3_key):
+                prog(step, total, f"Skipping already-imported concept set: {name}")
                 continue
             prog(step, total, f"Importing concept set: {name}")
             raw_class = s.get("concept_class") or s.get("conceptClass") or "ConvSet"
@@ -481,17 +546,18 @@ def run_concept_import(
                         s_entry["datatype"] = "N/A"
                         res = client.create_concept(s_entry, resolved_class)
                         set_uuid = res["uuid"]
-                        name_cache[name.strip().lower()] = set_uuid
+                        _cache_name(name.strip().lower(), set_uuid)
                         created += 1
                         log(f"{prefix}CREATED SET: '{name}' -> {set_uuid}")
-                        results.append(
-                            {
-                                "type": "concept_set",
-                                "name": name,
-                                "status": "CREATED",
-                                "detail": set_uuid,
-                            }
-                        )
+                        row = {
+                            "type": "concept_set",
+                            "name": name,
+                            "status": "CREATED",
+                            "detail": set_uuid,
+                        }
+                        results.append(row)
+                        if ckpt:
+                            _save_import_ckpt("o3_import_pass3", step, row)
                     except Exception as e:
                         failed += 1
                         detail = error_detail(e)
@@ -518,12 +584,17 @@ def run_concept_import(
                 log(
                     f"{prefix}  '{name}': could not resolve member(s): {', '.join(unresolved)}"
                 )
+            members_ok = True
             if member_uuids and not dry_run and set_uuid:
                 try:
                     client.set_members(set_uuid, member_uuids)
                     log(f"  Set {len(member_uuids)} member(s) on set '{name}'")
                 except Exception as e:
+                    members_ok = False
                     log(f"  FAILED setting members on '{name}': {error_detail(e)}")
+            if ckpt and members_ok:
+                ckpt.mark_done("o3_import_p3", p3_key)
+                _save_import_ckpt("o3_import_pass3", step)
 
     if out_report_path and results:
         rp = Path(out_report_path)

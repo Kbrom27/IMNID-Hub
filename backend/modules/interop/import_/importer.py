@@ -629,6 +629,12 @@ def import_rows(
     processed_keys: Set[str] = set(resume_processed_keys or ())
     failed_keys: Set[str] = set()
 
+    try:
+        from backend.core.jobs.resume import get_active_checkpoint
+        job_ckpt = get_active_checkpoint() if not dry_run else None
+    except Exception:
+        job_ckpt = None
+
     counts: Dict[str, Any] = {
         "processed": 0,
         "created_entities": 0,
@@ -645,6 +651,26 @@ def import_rows(
         "tracker_api_used": bool(effective_tracker and not dry_run),
         "dry_run": dry_run,
     }
+    if job_ckpt:
+        ckpt_done = job_ckpt.get_done_keys("interop_import_rows")
+        if ckpt_done:
+            processed_keys.update(ckpt_done)
+            prev_c = job_ckpt.get_cursor("interop_import")
+            for k in (
+                "processed",
+                "created_entities",
+                "updated_entities",
+                "created_enrollments",
+                "upserted_events",
+                "relationships_linked",
+                "relationships_existing",
+            ):
+                if k in prev_c:
+                    counts[k] = int(prev_c.get(k) or 0)
+            if log_callback:
+                log_callback(
+                    f"Resuming DHIS2 import from checkpoint: {len(ckpt_done)} patient row(s) already imported."
+                )
     value_issues: List[ImportValueIssue] = []
 
     readable_input = input_path
@@ -897,6 +923,23 @@ def import_rows(
                         )
 
             chunk_end = min(chunk_start + effective_batch_size, total_rows)
+            if job_ckpt and not dry_run:
+                job_ckpt.mark_done_many("interop_import_rows", processed_keys)
+                job_ckpt.save_state(
+                    stage="interop_import",
+                    namespace="interop_import",
+                    cursor={
+                        "processed": counts["processed"],
+                        "created_entities": counts["created_entities"],
+                        "updated_entities": counts["updated_entities"],
+                        "created_enrollments": counts["created_enrollments"],
+                        "upserted_events": counts["upserted_events"],
+                        "relationships_linked": counts["relationships_linked"],
+                        "relationships_existing": counts["relationships_existing"],
+                    },
+                    items_done=len(processed_keys),
+                    total=total_rows,
+                )
             if not dry_run and (checkpoint_file or checkpoint_key):
                 _persist_cursor_checkpoint(
                     checkpoint_file=checkpoint_file,

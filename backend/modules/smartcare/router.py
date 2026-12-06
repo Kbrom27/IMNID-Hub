@@ -134,18 +134,23 @@ def start_import_job(req: ImportRequest, user: Dict[str, Any] = Depends(get_curr
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="CSV file not found on server")
 
+    worker_kwargs = {
+        "csv_filepath": str(file_path),
+        "limit": req.limit,
+        "config": req.config,
+        "base_url": req.base_url,
+        "username": req.username,
+        "password": req.password,
+    }
     job_id = job_engine.start_job(
         module="smartcare",
         action="SmartCare to OpenMRS 3.x Migration",
-        target=lambda ctx: run_migration_worker(
-            ctx=ctx,
-            csv_filepath=str(file_path),
-            limit=req.limit,
-            config=req.config,
-            base_url=req.base_url,
-            username=req.username,
-            password=req.password
-        )
+        target=lambda ctx: run_migration_worker(ctx=ctx, **worker_kwargs),
+        worker_spec={
+            "module_path": "backend.modules.smartcare.service",
+            "func_name": "run_migration_worker",
+            "kwargs": worker_kwargs,
+        },
     )
 
     return {

@@ -360,6 +360,7 @@ def compute_sync_analytics(
             "label": slabel,
             "color": scolor,
             "newborns": 0,
+            "mothers": 0,
             "maternal_or_other": 0,
             "successful": 0,
             "rejected": 0,
@@ -376,6 +377,7 @@ def compute_sync_analytics(
             "method_group": mgroup,
             "source_domain": sdomain,
             "newborns": 0,
+            "mothers": 0,
             "maternal_or_other": 0,
             "total": 0,
             "errors": 0,
@@ -393,6 +395,7 @@ def compute_sync_analytics(
             "label": mlabel,
             "color": mcolor,
             "newborns": 0,
+            "mothers": 0,
             "maternal_or_other": 0,
             "total": 0,
             "rejected": 0,
@@ -421,12 +424,13 @@ def compute_sync_analytics(
             "date": d_iso,
             "label": lbl,
             "newborns_synced": 0,
+            "mothers_synced": 0,
             "maternal_or_other_synced": 0,
             "successful": 0,
             "rejected": 0,
             "runs": 0,
             "by_source": {
-                sid: {"newborns": 0, "maternal_or_other": 0, "successful": 0, "rejected": 0, "runs": 0}
+                sid: {"newborns": 0, "mothers": 0, "maternal_or_other": 0, "successful": 0, "rejected": 0, "runs": 0}
                 for sid, _sl, _sc in SOURCE_SPECS
             },
         }
@@ -440,12 +444,13 @@ def compute_sync_analytics(
                 "date": d_iso,
                 "label": d_obj.strftime("%b %d") if d_obj else d_iso,
                 "newborns_synced": 0,
+                "mothers_synced": 0,
                 "maternal_or_other_synced": 0,
                 "successful": 0,
                 "rejected": 0,
                 "runs": 0,
                 "by_source": {
-                    sid: {"newborns": 0, "maternal_or_other": 0, "successful": 0, "rejected": 0, "runs": 0}
+                    sid: {"newborns": 0, "mothers": 0, "maternal_or_other": 0, "successful": 0, "rejected": 0, "runs": 0}
                     for sid, _sl, _sc in SOURCE_SPECS
                 },
             }
@@ -460,6 +465,7 @@ def compute_sync_analytics(
             # Source scorecards always track all 4 domains for the selected date range
             st = source_totals[sdomain]
             st["newborns"] += eff_nb
+            st["mothers"] += eff_other
             st["maternal_or_other"] += eff_other
             st["successful"] += eff_succ
             st["rejected"] += eff_rej
@@ -468,6 +474,7 @@ def compute_sync_analytics(
             # Per-day source breakdown always populated for tooltip/ledger drilldown
             ds = day_entry["by_source"][sdomain]
             ds["newborns"] += eff_nb
+            ds["mothers"] += eff_other
             ds["maternal_or_other"] += eff_other
             ds["successful"] += eff_succ
             ds["rejected"] += eff_rej
@@ -477,6 +484,7 @@ def compute_sync_analytics(
                 continue
 
             day_entry["newborns_synced"] += eff_nb
+            day_entry["mothers_synced"] += eff_other
             day_entry["maternal_or_other_synced"] += eff_other
             day_entry["successful"] += eff_succ
             day_entry["rejected"] += eff_rej
@@ -484,6 +492,7 @@ def compute_sync_analytics(
 
             pt = pathway_totals[pid]
             pt["newborns"] += eff_nb
+            pt["mothers"] += eff_other
             pt["maternal_or_other"] += eff_other
             pt["total"] += eff_succ
             pt["errors"] += eff_rej
@@ -493,6 +502,7 @@ def compute_sync_analytics(
 
             mt = method_totals[mgroup]
             mt["newborns"] += eff_nb
+            mt["mothers"] += eff_other
             mt["maternal_or_other"] += eff_other
             mt["total"] += eff_succ
             mt["rejected"] += eff_rej
@@ -529,6 +539,7 @@ def compute_sync_analytics(
         },
         "totals": {
             "newborns_synced": total_nb,
+            "mothers_synced": total_other,
             "maternal_or_other_synced": total_other,
             "total_records_synced": total_succ,
             "successful_records": total_succ,

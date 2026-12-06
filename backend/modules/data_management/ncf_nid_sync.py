@@ -33,6 +33,8 @@ from datetime import datetime, date, timedelta, timezone
 from typing import Any, Optional
 
 import requests
+
+from backend.core.jobs.resume import get_active_checkpoint
 from requests.auth import HTTPBasicAuth
 
 # ─────────────────────────────────────────────────────────────────
@@ -2402,13 +2404,33 @@ def sync_all(client: DHIS2Client, ou: Optional[str] = None,
     skipped = 0
     errors = 0
 
+    ckpt = get_active_checkpoint() if not dry_run else None
+    if ckpt:
+        prev = ckpt.get_cursor("ncf_nid")
+        if prev:
+            updated = int(prev.get("updated", 0))
+            created = int(prev.get("created", 0))
+            skipped = int(prev.get("skipped", 0))
+        done_n = ckpt.done_count("ncf_nid_teis")
+        if done_n > 0:
+            log.info(
+                f"Resuming NCF → NID sync from checkpoint: {done_n}/{total} TEI(s) already synced "
+                f"(updated={updated}, created={created}, skipped={skipped})."
+            )
+
     for i, tei in enumerate(ncf_teis, 1):
         if stop_check and stop_check():
-            log.info("Sync stopped by user.")
+            log.info("Sync stopped by user (checkpoint saved for resume).")
             break
 
         ncf_uid = tei["trackedEntityInstance"]
         pct = int(i / total * 100) if total else 100
+        if ckpt and ckpt.is_done("ncf_nid_teis", str(ncf_uid)):
+            if progress_callback:
+                progress_callback(pct, f"Skipping already-synced {i}/{total} TEIs…", {
+                    "updated": updated, "created": created, "skipped": skipped, "errors": errors
+                })
+            continue
         if progress_callback:
             progress_callback(pct, f"Processing {i}/{total} TEIs…", {
                 "updated": updated, "created": created, "skipped": skipped, "errors": errors
@@ -2418,6 +2440,15 @@ def sync_all(client: DHIS2Client, ou: Optional[str] = None,
 
         if outcome == "no_record_id":
             skipped += 1
+            if ckpt:
+                ckpt.mark_done("ncf_nid_teis", str(ncf_uid))
+                ckpt.save_state(
+                    stage="ncf_nid_sync",
+                    namespace="ncf_nid",
+                    cursor={"updated": updated, "created": created, "skipped": skipped},
+                    items_done=ckpt.done_count("ncf_nid_teis"),
+                    total=total,
+                )
             if progress_callback:
                 progress_callback(pct, f"Skipped (no record ID) {i}/{total}", {
                     "updated": updated, "created": created, "skipped": skipped, "errors": errors
@@ -2451,6 +2482,15 @@ def sync_all(client: DHIS2Client, ou: Optional[str] = None,
                 updated += 1
             else:
                 created += 1
+            if ckpt:
+                ckpt.mark_done("ncf_nid_teis", str(ncf_uid))
+                ckpt.save_state(
+                    stage="ncf_nid_sync",
+                    namespace="ncf_nid",
+                    cursor={"updated": updated, "created": created, "skipped": skipped},
+                    items_done=ckpt.done_count("ncf_nid_teis"),
+                    total=total,
+                )
             if progress_callback:
                 progress_callback(pct, f"Processed {i}/{total}", {
                     "updated": updated, "created": created, "skipped": skipped, "errors": errors
