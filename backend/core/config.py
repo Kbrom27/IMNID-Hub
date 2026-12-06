@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     REDCAP_URL: str = "https://redcap.example.org/api/"
     REDCAP_TOKEN: str = ""
 
+    FHIR_SHR_URL: str = "https://fhir.example.org/fhir"
+    FHIR_SHR_USERNAME: str = ""
+    FHIR_SHR_PASSWORD: str = ""
+
     MEDIATOR_URL: str = "http://mediator:8000"
     BACKEND_URL: str = "http://backend:8085"
 

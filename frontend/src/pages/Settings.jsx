@@ -305,6 +305,7 @@ const Settings = () => {
                         c.system === 'dhis2_offline' ? 'http://localhost:8080/dhis' :
                         c.system === 'dhis2_online' ? 'https://imnid.aau.edu.et/dhis' :
                         c.system === 'dhis2_moh' ? 'https://dhis.moh.gov.et' :
+                        c.system === 'fhir_shr' ? 'https://hapi.fhir.org/baseR4' :
                         c.system === 'openmrs' ? 'http://localhost/openmrs' :
                         c.system === 'bahmni' ? 'http://localhost:8080/openmrs' :
                         c.system === 'bahmni_ssh'
@@ -332,6 +333,11 @@ const Settings = () => {
                             Accepts <code className="font-mono">ssh://&lt;host&gt;:&lt;port&gt;/var/www/bahmni_config/openmrs/apps/clinical</code> or a plain IP/hostname (e.g. <code className="font-mono">172.16.75.128</code>). Used by CM-13 &amp; CM-16 for SSH config merge &amp; deploy.
                           </>
                         )}
+                      </p>
+                    )}
+                    {c.system === 'fhir_shr' && (
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        External HL7 FHIR R4 Server / Shared Health Record (e.g. HAPI FHIR, National SHR, OpenHIM FHIR channel). Connection test verifies <code className="font-mono">/metadata</code> (<code className="font-mono">CapabilityStatement</code>). Leave username/password blank for open or public sandbox FHIR servers.
                       </p>
                     )}
                     {/* Notice if env_url differs from vault */}

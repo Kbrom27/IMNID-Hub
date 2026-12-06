@@ -36,15 +36,17 @@ def _install_retries(session: requests.Session) -> None:
     session.mount("https://", adapter)
 
 
-def normalize_fhir_base_url(raw: str) -> str:
-    """Derive the OpenMRS FHIR2 R4 base URL (e.g. https://host/openmrs/ws/fhir2/R4)."""
+def normalize_fhir_base_url(raw: str, *, external_fhir: bool = False) -> str:
+    """Derive a FHIR R4 base URL (OpenMRS FHIR2 or any standalone HAPI/SHR FHIR R4 server)."""
     value = str(raw or "").strip().rstrip("/")
     if not value:
-        raise ValueError("OpenMRS server URL is required.")
+        raise ValueError("FHIR server URL is required.")
     if not value.startswith(("http://", "https://")):
         value = f"http://{value}"
+    if external_fhir:
+        return value
     lower = value.lower()
-    if lower.endswith("/ws/fhir2/r4"):
+    if lower.endswith(("/ws/fhir2/r4", "/fhir", "/baser4", "/r4")):
         return value
     if "/ws/fhir2/r4/" in lower:
         idx = lower.find("/ws/fhir2/r4")
@@ -116,20 +118,25 @@ class FhirR4Client:
     def __init__(
         self,
         base_url: str,
-        username: str,
-        password: str,
+        username: str = "",
+        password: str = "",
         *,
         tls_verify: Union[bool, str] = True,
         timeout: int = 90,
+        external_fhir: bool = False,
+        bearer_token: str = "",
     ) -> None:
-        self.base_url = normalize_fhir_base_url(base_url)
+        self.base_url = normalize_fhir_base_url(base_url, external_fhir=external_fhir)
         self.username = username
         self.password = password
         self.timeout = timeout
         self._pinned_ca = isinstance(tls_verify, str)
         self.session = requests.Session()
         self.session.verify = tls_verify if isinstance(tls_verify, (bool, str)) else resolve_tls_verify()
-        self.session.auth = (username, password)
+        if bearer_token:
+            self.session.headers["Authorization"] = f"Bearer {bearer_token}"
+        elif username or password:
+            self.session.auth = (username, password)
         self.session.headers.update({"Accept": "application/fhir+json, application/json"})
         _install_retries(self.session)
 
@@ -146,6 +153,46 @@ class FhirR4Client:
                 raise
         resp.raise_for_status()
         return resp.json() if resp.text.strip() else {}
+
+    def post_json(
+        self,
+        url: str,
+        payload: Dict[str, Any],
+        *,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        headers = {
+            "Content-Type": "application/fhir+json; charset=utf-8",
+            "Accept": "application/fhir+json, application/json",
+        }
+        try:
+            resp = self.session.post(url, json=payload, params=params, headers=headers, timeout=self.timeout)
+        except requests.exceptions.SSLError:
+            if self.session.verify is True and not self._pinned_ca and should_allow_lan_self_signed_fallback(url):
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                self.session.verify = False
+                resp = self.session.post(url, json=payload, params=params, headers=headers, timeout=self.timeout)
+            else:
+                raise
+        if resp.status_code >= 400:
+            try:
+                err_body = resp.json()
+            except ValueError:
+                err_body = {"text": resp.text[:400]}
+            raise requests.HTTPError(
+                f"FHIR POST {url} returned HTTP {resp.status_code}: {err_body}",
+                response=resp,
+            )
+        return resp.json() if resp.text.strip() else {}
+
+    def post_transaction_bundle(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """POST an HL7 FHIR R4 transaction Bundle to this FHIR server / Shared Health Record."""
+        return self.post_json(self.base_url, bundle)
+
+    def validate_bundle_remote(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """Invoke FHIR R4 `$validate` operation on this FHIR server and return its OperationOutcome."""
+        return self.post_json(f"{self.base_url}/Bundle/$validate", bundle)
 
     def probe_capability(self) -> Tuple[bool, List[str]]:
         """Query /metadata CapabilityStatement and return (reachable, supported_resource_types)."""

@@ -33,6 +33,8 @@ def _get_env_url(system: str) -> str:
         return settings.DHIS2_URL
     elif s == "redcap":
         return settings.REDCAP_URL
+    elif s in ("fhir", "fhir_shr", "shr"):
+        return settings.FHIR_SHR_URL
     elif s == "mediator":
         return settings.MEDIATOR_URL
     return ""

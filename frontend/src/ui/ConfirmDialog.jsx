@@ -12,6 +12,7 @@ const SYSTEM_NAMES = {
   dhis2_online: 'DHIS2 Online (National Warehouse)',
   dhis2_offline: 'DHIS2 Offline (Facility Instance)',
   redcap: 'REDCap (Clinical Research)',
+  fhir_shr: 'FHIR R4 Server / Shared Health Record (SHR)',
   mediator: 'Mediator Service (FastAPI)',
 };
 
@@ -83,6 +84,8 @@ const ConfirmDialog = ({
       targetInfo = connectionStatus['dhis2_online'] || connectionStatus['dhis2'];
     } else if (normalizedKey.includes('redcap')) {
       targetInfo = connectionStatus['redcap'];
+    } else if (normalizedKey.includes('fhir') || normalizedKey.includes('shr')) {
+      targetInfo = connectionStatus['fhir_shr'];
     } else if (normalizedKey.includes('mediator')) {
       targetInfo = connectionStatus['mediator'];
     }

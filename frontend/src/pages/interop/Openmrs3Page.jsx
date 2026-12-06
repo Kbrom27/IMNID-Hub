@@ -80,18 +80,20 @@ const Openmrs3Page = () => {
     start_date: '2026-01-01',
     end_date: new Date().toISOString().split('T')[0],
     output_dir: '/data/exports',
-    filename: 'openmrs3_export.csv',
+    filename: 'openmrs3_export',
     extraction_mode: 'auto',
+    output_format: 'both',
   });
 
   const [transformForm, setTransformForm] = useState({
-    input_csv: '/data/exports/openmrs3_export.csv',
+    input_csv: '/data/exports/openmrs3_export.fhir.json',
     output_dir: '/data/exports',
-    filename: 'dhis2_tracker_import.csv',
+    filename: 'dhis2_tracker_import',
+    output_format: 'both',
   });
 
   const [importForm, setImportForm] = useState({
-    input_csv: '/data/exports/dhis2_tracker_import.csv',
+    input_csv: '/data/exports/dhis2_tracker_import.dhis2.json',
     dry_run: false,
     use_tracker_api: true,
     batch_size: 50,
@@ -108,7 +110,8 @@ const Openmrs3Page = () => {
     use_tracker_api: true,
     batch_size: 50,
     incremental: false,
-    emit_fhir_bundle: false,
+    emit_fhir_bundle: true,
+    push_fhir_shr: false,
   });
 
   // Quick Date Range Presets
@@ -390,9 +393,30 @@ const Openmrs3Page = () => {
                 onChange={(dir) => setExportForm({ ...exportForm, output_dir: dir })}
               />
               <TextInput
-                label="Output File Name"
+                label="Output File Base Name"
                 value={exportForm.filename}
                 onChange={(e) => setExportForm({ ...exportForm, filename: e.target.value })}
+              />
+              <Select
+                label="Extraction Protocol"
+                value={exportForm.extraction_mode}
+                onChange={(e) => setExportForm({ ...exportForm, extraction_mode: e.target.value })}
+                options={[
+                  { value: 'auto', label: 'Auto (FHIR R4 + OpenMRS REST v1)' },
+                  { value: 'fhir', label: 'FHIR R4 Only (/ws/fhir2/R4)' },
+                  { value: 'rest', label: 'OpenMRS REST v1 Only' },
+                ]}
+              />
+              <Select
+                label="Output Format (HL7 FHIR R4 / Offline LAN)"
+                value={exportForm.output_format}
+                onChange={(e) => setExportForm({ ...exportForm, output_format: e.target.value })}
+                options={[
+                  { value: 'both', label: 'HL7 FHIR R4 Bundle (.fhir.json) + CSV (Recommended)' },
+                  { value: 'fhir_json', label: 'HL7 FHIR R4 Transaction Bundle (.fhir.json) Only' },
+                  { value: 'fhir_ndjson', label: 'HL7 FHIR R4 Bulk NDJSON (.fhir.ndjson.zip)' },
+                  { value: 'csv', label: 'CSV Only (Legacy)' },
+                ]}
               />
             </div>
 
@@ -419,10 +443,11 @@ const Openmrs3Page = () => {
           </CardHeader>
           <CardContent className="space-y-4">
             <FileUploadField
-              label="O3 Export CSV"
+              label="O3 Export (HL7 FHIR R4 Bundle .json or .csv)"
               value={transformForm.input_csv}
               onChange={(val) => setTransformForm({ ...transformForm, input_csv: val })}
-              placeholder="/data/exports/openmrs3_export.csv"
+              placeholder="/data/exports/openmrs3_export.fhir.json"
+              accept=".json,.csv"
             />
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
@@ -432,10 +457,22 @@ const Openmrs3Page = () => {
                 onChange={(dir) => setTransformForm({ ...transformForm, output_dir: dir })}
               />
               <TextInput
-                label="Output File Name"
+                label="Output File Base Name"
                 value={transformForm.filename}
                 onChange={(e) => setTransformForm({ ...transformForm, filename: e.target.value })}
               />
+              <div className="col-span-1 md:col-span-2">
+                <Select
+                  label="Transformed Output Format"
+                  value={transformForm.output_format}
+                  onChange={(e) => setTransformForm({ ...transformForm, output_format: e.target.value })}
+                  options={[
+                    { value: 'both', label: 'DHIS2 Tracker JSON (.dhis2.json) + Companion CSV (Recommended)' },
+                    { value: 'dhis2_json', label: 'DHIS2 Tracker JSON (.dhis2.json) Only' },
+                    { value: 'csv', label: 'CSV Only (Legacy)' },
+                  ]}
+                />
+              </div>
             </div>
 
             {/* Packaged Mapping Files Verification */}
@@ -516,10 +553,11 @@ const Openmrs3Page = () => {
             />
 
             <FileUploadField
-              label="Transformed CSV"
+              label="Transformed DHIS2 Tracker File (.dhis2.json or .csv)"
               value={importForm.input_csv}
               onChange={(val) => setImportForm({ ...importForm, input_csv: val })}
-              placeholder="/data/exports/dhis2_tracker_import.csv"
+              placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
+              accept=".json,.csv"
             />
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -697,9 +735,28 @@ const Openmrs3Page = () => {
               </div>
               <div className="flex items-end pb-2">
                 <Checkbox
-                  label="Emit Canonical HL7 FHIR R4 Bundle"
+                  label="Emit Validated HL7 FHIR R4 Transaction Bundle"
                   checked={Boolean(syncForm.emit_fhir_bundle)}
-                  onChange={(e) => setSyncForm({ ...syncForm, emit_fhir_bundle: e.target.checked })}
+                  onChange={(e) =>
+                    setSyncForm({
+                      ...syncForm,
+                      emit_fhir_bundle: e.target.checked,
+                      push_fhir_shr: e.target.checked ? syncForm.push_fhir_shr : false,
+                    })
+                  }
+                />
+              </div>
+              <div className="col-span-1 md:col-span-2 flex items-end pb-1">
+                <Checkbox
+                  label="Push Validated FHIR R4 Transaction Bundle to External FHIR SHR (configured in Settings)"
+                  checked={Boolean(syncForm.push_fhir_shr)}
+                  onChange={(e) =>
+                    setSyncForm({
+                      ...syncForm,
+                      push_fhir_shr: e.target.checked,
+                      emit_fhir_bundle: e.target.checked ? true : syncForm.emit_fhir_bundle,
+                    })
+                  }
                 />
               </div>
             </div>

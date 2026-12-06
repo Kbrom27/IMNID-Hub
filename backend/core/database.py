@@ -388,6 +388,7 @@ def init_db():
             ("bahmni", "Bahmni 0.93", settings.BAHMNI_URL, settings.BAHMNI_USERNAME, encrypt_secret(settings.BAHMNI_PASSWORD), 1, now),
             ("bahmni_ssh", "Bahmni Server (SSH)", settings.BAHMNI_SSH_URL, settings.BAHMNI_SSH_USERNAME, encrypt_secret(settings.BAHMNI_SSH_PASSWORD), 1, now),
             ("redcap", "REDCap", settings.REDCAP_URL, "token_auth", encrypt_secret(settings.REDCAP_TOKEN), 1, now),
+            ("fhir_shr", "FHIR R4 Server / Shared Health Record (SHR)", settings.FHIR_SHR_URL, settings.FHIR_SHR_USERNAME, encrypt_secret(settings.FHIR_SHR_PASSWORD), 1, now),
             ("mediator", "Mediator", settings.MEDIATOR_URL, "", encrypt_secret(""), 1, now)
         ]
         cursor.executemany(
@@ -445,6 +446,16 @@ def init_db():
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 ("bahmni_ssh", "Bahmni Server (SSH)", settings.BAHMNI_SSH_URL, settings.BAHMNI_SSH_USERNAME, encrypt_secret(settings.BAHMNI_SSH_PASSWORD), 1, now)
+            )
+
+        has_fhir_shr = conn.execute("SELECT 1 FROM server_connections WHERE system = 'fhir_shr'").fetchone()
+        if not has_fhir_shr:
+            cursor.execute(
+                """
+                INSERT INTO server_connections (system, name, base_url, username, encrypted_secret, is_active, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("fhir_shr", "FHIR R4 Server / Shared Health Record (SHR)", settings.FHIR_SHR_URL, settings.FHIR_SHR_USERNAME, encrypt_secret(settings.FHIR_SHR_PASSWORD), 1, now)
             )
 
         # Clean up legacy host.docker.internal in existing installations running natively

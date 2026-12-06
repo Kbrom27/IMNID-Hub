@@ -25,9 +25,21 @@ from backend.core.database import (
 )
 from backend.core.jobs.engine import JobContext, job_engine
 from backend.core.tls import resolve_tls_verify
-from backend.modules.interop.fhir_bundle import build_fhir_r4_bundle, write_fhir_r4_bundle
+from backend.modules.interop.fhir_bundle import (
+    audit_logs_to_fhir_bundle,
+    build_capability_statement,
+    build_fhir_r4_bundle,
+    fhir_bundle_to_export_rows,
+    validate_fhir_r4_bundle,
+    write_fhir_ndjson_zip,
+    write_fhir_r4_bundle,
+)
 from backend.modules.interop.observability import record_sync_metric
-from backend.modules.interop.phi_protection import apply_post_sync_phi_policy
+from backend.modules.interop.phi_protection import (
+    apply_post_sync_phi_policy,
+    decrypt_file_to_temp,
+    is_encrypted_artifact,
+)
 
 try:
     from clients.openmrs_client import ApiClient, normalize_base_url
@@ -265,6 +277,250 @@ def get_emr_credentials(system: str = "bahmni") -> Dict[str, Any]:
     }
 
 
+def get_fhir_shr_credentials() -> Dict[str, Any]:
+    conn = get_server_connection("fhir_shr")
+    if conn:
+        tls_v = resolve_tls_verify(
+            verify_tls=conn.get("tls_verify"),
+            ca_cert_pem=conn.get("ca_cert_pem"),
+            system="fhir_shr",
+        )
+        return {
+            "base_url": conn.get("base_url") or settings.FHIR_SHR_URL,
+            "username": conn.get("username") or settings.FHIR_SHR_USERNAME,
+            "password": conn.get("secret") or settings.FHIR_SHR_PASSWORD,
+            "tls_verify": tls_v,
+        }
+    return {
+        "base_url": settings.FHIR_SHR_URL,
+        "username": settings.FHIR_SHR_USERNAME,
+        "password": settings.FHIR_SHR_PASSWORD,
+        "tls_verify": resolve_tls_verify(verify_tls=settings.TLS_VERIFY_DEFAULT, ca_bundle_path=settings.TLS_CA_BUNDLE, system="fhir_shr"),
+    }
+
+
+def _emit_fhir_export_package(
+    *,
+    ctx: JobContext,
+    csv_path: Path,
+    out_dir: Path,
+    base_stem: str,
+    facility_name: str,
+    facility_code: str,
+    program_name: str,
+    output_format: str,
+) -> Dict[str, Any]:
+    """Convert exported rows into a strictly validated HL7 FHIR R4 Bundle (.json) and/or Bulk NDJSON (.zip)."""
+    fmt = str(output_format or "csv").strip().lower()
+    if fmt == "csv":
+        return {"output_file": str(csv_path), "filename": csv_path.name, "format": "csv"}
+
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+        export_rows = list(csv.DictReader(fh))
+
+    bundle = build_fhir_r4_bundle(
+        export_rows,
+        facility_name=facility_name,
+        facility_code=facility_code,
+        program_name=program_name,
+        bundle_type="transaction",
+        actor="imnid-hub-export",
+    )
+    val = validate_fhir_r4_bundle(bundle)
+    ctx.log(
+        f"HL7 FHIR R4 Validation: valid={val['valid']} "
+        f"(errors={val['errors']}, warnings={val['warnings']}, resources={val['resource_counts']})"
+    )
+
+    fhir_json_path = out_dir / f"{base_stem}.fhir.json"
+    write_fhir_r4_bundle(bundle, fhir_json_path)
+    ctx.artifacts["fhir_bundle"] = fhir_json_path.name
+
+    if fmt == "fhir_ndjson":
+        ndjson_zip = out_dir / f"{base_stem}.fhir.ndjson.zip"
+        write_fhir_ndjson_zip(bundle, ndjson_zip)
+        try:
+            csv_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        ctx.artifacts["output_file"] = ndjson_zip.name
+        ctx.set_result_file(ndjson_zip.name)
+        return {
+            "output_file": str(ndjson_zip),
+            "filename": ndjson_zip.name,
+            "fhir_bundle_file": str(fhir_json_path),
+            "format": "fhir_ndjson",
+            "fhir_validation": {k: val[k] for k in ("valid", "errors", "warnings", "total_entries", "resource_counts")},
+        }
+
+    if fmt == "fhir_json":
+        try:
+            csv_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        ctx.artifacts["output_file"] = fhir_json_path.name
+        ctx.set_result_file(fhir_json_path.name)
+        return {
+            "output_file": str(fhir_json_path),
+            "filename": fhir_json_path.name,
+            "format": "fhir_json",
+            "fhir_validation": {k: val[k] for k in ("valid", "errors", "warnings", "total_entries", "resource_counts")},
+        }
+
+    # "both": keep FHIR R4 JSON as primary + CSV as secondary
+    ctx.artifacts["output_file"] = fhir_json_path.name
+    ctx.artifacts["output_csv"] = csv_path.name
+    ctx.set_result_file(fhir_json_path.name)
+    return {
+        "output_file": str(fhir_json_path),
+        "filename": fhir_json_path.name,
+        "csv_file": str(csv_path),
+        "format": "both",
+        "fhir_validation": {k: val[k] for k in ("valid", "errors", "warnings", "total_entries", "resource_counts")},
+    }
+
+
+def _resolve_transform_input_to_csv(in_path: Path, ctx: JobContext) -> Tuple[Path, Optional[Path]]:
+    """
+    Accept either a CSV file or an HL7 FHIR R4 Bundle (.json) (encrypted or plaintext).
+    Returns `(csv_path_to_read, temp_path_to_cleanup)`.
+    """
+    import tempfile as _tf
+
+    source_path = in_path
+    decrypted_tmp: Optional[Path] = None
+    if is_encrypted_artifact(in_path):
+        decrypted_tmp = decrypt_file_to_temp(in_path)
+        source_path = decrypted_tmp
+
+    is_json = source_path.suffix.lower() == ".json"
+    if not is_json:
+        try:
+            head = source_path.read_text(encoding="utf-8-sig")[:64].lstrip()
+            if head.startswith("{"):
+                is_json = True
+        except Exception:
+            pass
+
+    if not is_json:
+        return source_path, decrypted_tmp
+
+    raw_data = json.loads(source_path.read_text(encoding="utf-8-sig"))
+    if decrypted_tmp and decrypted_tmp.is_file():
+        decrypted_tmp.unlink(missing_ok=True)
+
+    if isinstance(raw_data, dict) and raw_data.get("resourceType") == "Bundle":
+        val = validate_fhir_r4_bundle(raw_data)
+        ctx.log(
+            f"Loaded HL7 FHIR R4 Bundle input ({val['total_entries']} entries, "
+            f"valid={val['valid']}, errors={val['errors']}, resources={val['resource_counts']})"
+        )
+        headers, rows = fhir_bundle_to_export_rows(raw_data)
+        fd, tmp_csv = _tf.mkstemp(prefix="imnid_fhir_in_", suffix=".csv")
+        os.close(fd)
+        tmp_path = Path(tmp_csv)
+        with tmp_path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=headers, quoting=csv.QUOTE_ALL)
+            w.writeheader()
+            w.writerows(rows)
+        return tmp_path, tmp_path
+
+    raise ValueError(f"Unsupported JSON input '{in_path.name}': expected an HL7 FHIR R4 Bundle (resourceType='Bundle').")
+
+
+def _emit_dhis2_transform_outputs(
+    *,
+    ctx: JobContext,
+    csv_path: Path,
+    out_dir: Path,
+    base_stem: str,
+    output_format: str,
+) -> Dict[str, Any]:
+    """Optionally emit a structured DHIS2 Tracker JSON artifact alongside or instead of transformed CSV."""
+    fmt = str(output_format or "csv").strip().lower()
+    if fmt == "csv":
+        ctx.artifacts["output_file"] = csv_path.name
+        ctx.set_result_file(csv_path.name)
+        return {"output_file": str(csv_path), "filename": csv_path.name, "format": "csv"}
+
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        fieldnames = list(reader.fieldnames or [])
+        records = [dict(r) for r in reader]
+
+    dhis2_json_path = out_dir / f"{base_stem}.dhis2.json"
+    dhis2_json_path.write_text(
+        json.dumps(
+            {
+                "format": "imnid_dhis2_tracker_v1",
+                "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "record_count": len(records),
+                "fieldnames": fieldnames,
+                "records": records,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    if fmt == "dhis2_json":
+        try:
+            csv_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        ctx.artifacts["output_file"] = dhis2_json_path.name
+        ctx.set_result_file(dhis2_json_path.name)
+        return {"output_file": str(dhis2_json_path), "filename": dhis2_json_path.name, "format": "dhis2_json"}
+
+    ctx.artifacts["output_file"] = dhis2_json_path.name
+    ctx.artifacts["output_csv"] = csv_path.name
+    ctx.set_result_file(dhis2_json_path.name)
+    return {
+        "output_file": str(dhis2_json_path),
+        "filename": dhis2_json_path.name,
+        "csv_file": str(csv_path),
+        "format": "both",
+    }
+
+
+def _resolve_import_input_to_csv(in_path: Path, ctx: JobContext) -> Tuple[Path, Optional[Path]]:
+    """Accept transformed CSV or IMNID DHIS2 Tracker JSON (.dhis2.json) for import."""
+    import tempfile as _tf
+
+    source_path = in_path
+    decrypted_tmp: Optional[Path] = None
+    if is_encrypted_artifact(in_path):
+        decrypted_tmp = decrypt_file_to_temp(in_path)
+        source_path = decrypted_tmp
+
+    is_json = source_path.suffix.lower() == ".json"
+    if not is_json:
+        return source_path, decrypted_tmp
+
+    payload = json.loads(source_path.read_text(encoding="utf-8-sig"))
+    if decrypted_tmp and decrypted_tmp.is_file():
+        decrypted_tmp.unlink(missing_ok=True)
+
+    if isinstance(payload, dict) and payload.get("format") == "imnid_dhis2_tracker_v1":
+        records = payload.get("records") or []
+        fieldnames = payload.get("fieldnames") or (list(records[0].keys()) if records else [])
+        ctx.log(f"Loaded DHIS2 Tracker JSON import package ({len(records)} record(s)).")
+        fd, tmp_csv = _tf.mkstemp(prefix="imnid_dhis2_in_", suffix=".csv")
+        os.close(fd)
+        tmp_path = Path(tmp_csv)
+        with tmp_path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=fieldnames, quoting=csv.QUOTE_ALL)
+            w.writeheader()
+            w.writerows(records)
+        return tmp_path, tmp_path
+
+    raise ValueError(
+        f"JSON file '{in_path.name}' is not a transformed DHIS2 Tracker JSON package. "
+        "If this is a raw HL7 FHIR R4 Bundle, run Step 2 (Transform) first or use Push to FHIR SHR."
+    )
+
+
 INTEROP_JOB_MODULES = (
     "interop_bahmni",
     "interop_bahmni_scheduled",
@@ -420,6 +676,7 @@ def run_bahmni_export_worker(
     end_date: str,
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
+    output_format: str = "csv",
 ) -> Dict[str, Any]:
     norm_start = normalize_date_filter(start_date)
     norm_end = normalize_date_filter(end_date)
@@ -430,10 +687,9 @@ def run_bahmni_export_worker(
         raise ValueError("Please provide a valid facility name or code.")
 
     out_dir = resolve_safe_output_dir(output_dir, settings.exports_dir, ctx=ctx)
-    out_fname = filename.strip() if filename and filename.strip() else f"openmrs_export_{sanitize_filename(visit_type_name)}_{ctx.job_id}.csv"
-    if not out_fname.lower().endswith(".csv"):
-        out_fname += ".csv"
-    out_path = out_dir / out_fname
+    raw_stem = Path(filename.strip()).stem if filename and filename.strip() else f"openmrs_export_{sanitize_filename(visit_type_name)}_{ctx.job_id}"
+    raw_stem = raw_stem[:-5] if raw_stem.lower().endswith(".fhir") else raw_stem
+    out_path = out_dir / f"{raw_stem}.csv"
 
     ctx.log(f"Connecting to OpenMRS (Bahmni) at {emr_base_url}...")
     ctx.update_progress(5, 100, "Connecting to Bahmni EMR...")
@@ -454,13 +710,24 @@ def run_bahmni_export_worker(
         cancel_event=ctx.cancel_event,
     )
 
-    ctx.update_progress(96, len(rows), f"Writing {len(rows)} rows to {out_path.name}...", log_update=False)
+    ctx.update_progress(96, len(rows), f"Writing {len(rows)} rows...", log_update=False)
     write_temporary_export_csv(out_path, headers, rows)
-    ctx.log(f"Export complete. {len(rows)} patient rows written to {out_path.name}")
-    ctx.artifacts["output_file"] = out_path.name
-    ctx.set_result_file(out_path.name)
-    ctx.update_progress(100, 100, f"Export complete ({len(rows)} rows).")
-    return {"output_file": str(out_path), "filename": out_path.name, "rows": len(rows)}
+    pkg = _emit_fhir_export_package(
+        ctx=ctx,
+        csv_path=out_path,
+        out_dir=out_dir,
+        base_stem=raw_stem,
+        facility_name=facility_name,
+        facility_code=resolved_code,
+        program_name=visit_type_name,
+        output_format=output_format,
+    )
+    if pkg.get("format") == "csv":
+        ctx.artifacts["output_file"] = out_path.name
+        ctx.set_result_file(out_path.name)
+    ctx.log(f"Export complete. {len(rows)} patient rows written to {pkg['filename']} (format={pkg['format']})")
+    ctx.update_progress(100, 100, f"Export complete ({len(rows)} rows, {pkg['format']}).")
+    return {**pkg, "rows": len(rows)}
 
 
 def run_bahmni_transform_worker(
@@ -472,6 +739,7 @@ def run_bahmni_transform_worker(
     mapping_mode: str = "upload",
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
+    output_format: str = "csv",
 ) -> Dict[str, Any]:
     in_path = Path(input_csv_path)
     if not in_path.is_file():
@@ -483,86 +751,94 @@ def run_bahmni_transform_worker(
             if cand2.is_file():
                 in_path = cand2
             else:
-                raise FileNotFoundError(f"Input CSV file not found: {input_csv_path}")
+                raise FileNotFoundError(f"Input file not found: {input_csv_path}")
 
     out_dir = resolve_safe_output_dir(output_dir, settings.exports_dir, ctx=ctx)
-    out_fname = filename.strip() if filename and filename.strip() else f"dhis2_tracker_import_{ctx.job_id}.csv"
-    if not out_fname.lower().endswith(".csv"):
-        out_fname += ".csv"
-    out_path = out_dir / out_fname
+    raw_stem = Path(filename.strip()).stem if filename and filename.strip() else f"dhis2_tracker_import_{ctx.job_id}"
+    raw_stem = raw_stem[:-6] if raw_stem.lower().endswith(".dhis2") else raw_stem
+    out_path = out_dir / f"{raw_stem}.csv"
 
     use_sys = str(mapping_mode or "").strip().lower() == "system"
-    ctx.log(f"Transforming CSV: {in_path.name} -> {out_path.name}")
-    ctx.update_progress(20, 100, "Setting mapping files...")
+    ctx.log(f"Transforming {in_path.name} -> {raw_stem} (output_format={output_format})")
+    ctx.update_progress(10, 100, "Reading input (FHIR R4 Bundle JSON or CSV)...")
 
-    program_val = MATERNAL_PROGRAM
+    readable_csv, tmp_cleanup = _resolve_transform_input_to_csv(in_path, ctx)
     try:
-        with in_path.open("r", newline="", encoding="utf-8-sig") as h:
-            reader = csv.DictReader(h)
-            first_row = next(reader, {}) or {}
-            program_val = first_row.get("program", "") or MATERNAL_PROGRAM
-    except Exception:
-        pass
+        program_val = MATERNAL_PROGRAM
+        try:
+            with readable_csv.open("r", newline="", encoding="utf-8-sig") as h:
+                reader = csv.DictReader(h)
+                first_row = next(reader, {}) or {}
+                program_val = first_row.get("program", "") or MATERNAL_PROGRAM
+        except Exception:
+            pass
 
-    if use_sys:
-        m_path, d_path, v_path = pick_bahmni_mapping_files(
-            program_value=program_val,
-            use_system_mapping=True,
-        )
-        ctx.log("Mapping mode: Built-in Bahmni System Mapping")
-    else:
-        custom_val = resolve_optional_file(value_mapping_path)
-        if not custom_val or not custom_val.is_file():
-            expected_val_name = (
-                "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if program_val == MATERNAL_PROGRAM
-                else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
+        if use_sys:
+            m_path, d_path, v_path = pick_bahmni_mapping_files(
+                program_value=program_val,
+                use_system_mapping=True,
             )
-            storage_file = get_mappings_storage_dir() / expected_val_name
-            if storage_file.is_file():
-                custom_val = storage_file
+            ctx.log("Mapping mode: Built-in Bahmni System Mapping")
+        else:
+            custom_val = resolve_optional_file(value_mapping_path)
+            if not custom_val or not custom_val.is_file():
+                expected_val_name = (
+                    "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if program_val == MATERNAL_PROGRAM
+                    else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
+                )
+                storage_file = get_mappings_storage_dir() / expected_val_name
+                if storage_file.is_file():
+                    custom_val = storage_file
 
-        custom_map = resolve_optional_file(mapping_path)
-        custom_dict_p = resolve_optional_file(dict_path)
+            custom_map = resolve_optional_file(mapping_path)
+            custom_dict_p = resolve_optional_file(dict_path)
 
-        m_path, d_path, v_path = pick_bahmni_mapping_files(
+            m_path, d_path, v_path = pick_bahmni_mapping_files(
+                program_value=program_val,
+                custom_mapping=custom_map,
+                custom_dict=custom_dict_p,
+                custom_value=custom_val,
+                use_system_mapping=False,
+            )
+            ctx.log("Mapping mode: Custom / Uploaded Mapping Files")
+
+        ctx.log(f"Using mapping: {m_path.name}")
+        ctx.log(f"Using dictionary: {d_path.name}")
+        ctx.log(f"Using value mapping: {v_path.name}")
+
+        from backend.modules.interop.core.context import build_pipeline_context
+        pipeline_ctx = build_pipeline_context(
+            system="bahmni",
             program_value=program_val,
-            custom_mapping=custom_map,
-            custom_dict=custom_dict_p,
-            custom_value=custom_val,
-            use_system_mapping=False,
+            custom_mapping=m_path,
+            custom_dict=d_path,
+            custom_value=v_path,
+            use_system_mapping=use_sys,
+            job_id=ctx.job_id,
+            cancel_event=ctx.cancel_event,
         )
-        ctx.log("Mapping mode: Custom / Uploaded Mapping Files")
+        ctx.update_progress(15, 100, "Transforming rows to DHIS2 Tracker schema...")
+        row_count, counts, missing_fields = transform_rows(
+            readable_csv,
+            out_path,
+            progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 96, msg),
+            pipeline_ctx=pipeline_ctx,
+        )
+    finally:
+        if tmp_cleanup and tmp_cleanup.is_file():
+            tmp_cleanup.unlink(missing_ok=True)
 
-    ctx.log(f"Using mapping: {m_path.name}")
-    ctx.log(f"Using dictionary: {d_path.name}")
-    ctx.log(f"Using value mapping: {v_path.name}")
-
-    from backend.modules.interop.core.context import build_pipeline_context
-    pipeline_ctx = build_pipeline_context(
-        system="bahmni",
-        program_value=program_val,
-        custom_mapping=m_path,
-        custom_dict=d_path,
-        custom_value=v_path,
-        use_system_mapping=use_sys,
-        job_id=ctx.job_id,
-        cancel_event=ctx.cancel_event,
+    out_pkg = _emit_dhis2_transform_outputs(
+        ctx=ctx,
+        csv_path=out_path,
+        out_dir=out_dir,
+        base_stem=raw_stem,
+        output_format=output_format,
     )
-    ctx.update_progress(15, 100, "Transforming rows to DHIS2 Tracker schema...")
-    row_count, counts, missing_fields = transform_rows(
-        in_path,
-        out_path,
-        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
-        pipeline_ctx=pipeline_ctx,
-    )
-
-    ctx.log(f"Transformation complete. {row_count} row(s) transformed.")
-    ctx.artifacts["output_file"] = out_path.name
-    ctx.set_result_file(out_path.name)
+    ctx.log(f"Transformation complete. {row_count} row(s) written to {out_pkg['filename']}.")
     ctx.update_progress(100, 100, f"Transform complete ({row_count} rows).")
     return {
-        "output_file": str(out_path),
-        "filename": out_path.name,
+        **out_pkg,
         "rows": row_count,
         "counts": counts,
         "missing_fields": missing_fields,
@@ -591,61 +867,66 @@ def run_bahmni_import_worker(
             if cand2.is_file():
                 in_path = cand2
             else:
-                raise FileNotFoundError(f"Input transformed CSV not found: {input_csv_path}")
+                raise FileNotFoundError(f"Input transformed file not found: {input_csv_path}")
 
     ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run}, tracker_api={use_tracker_api})...")
-    ctx.update_progress(20, 100, "Importing to DHIS2 Tracker...")
+    ctx.update_progress(10, 100, "Preparing DHIS2 Tracker import package...")
 
-    from backend.modules.interop.core.context import build_pipeline_context
-    prog_key = MATERNAL_PROGRAM
-    use_sys_dict = False
+    readable_csv, tmp_cleanup = _resolve_import_input_to_csv(in_path, ctx)
     try:
-        with in_path.open("r", newline="", encoding="utf-8-sig") as fh:
-            rdr = csv.DictReader(fh)
-            hdrs = rdr.fieldnames or []
-            first = next(rdr, {}) or {}
-        prog_raw = str(first.get("program") or "")
-        is_neo = (prog_raw == NEONATAL_PROGRAM) or ("neonatal" in prog_raw.lower())
-        prog_key = NEONATAL_PROGRAM if is_neo else MATERNAL_PROGRAM
-        use_sys_dict = any(
-            h.startswith(("CPAP Followup sheet :: ", "Medication and Intervention :: "))
-            for h in hdrs
+        from backend.modules.interop.core.context import build_pipeline_context
+        prog_key = MATERNAL_PROGRAM
+        use_sys_dict = False
+        try:
+            with readable_csv.open("r", newline="", encoding="utf-8-sig") as fh:
+                rdr = csv.DictReader(fh)
+                hdrs = rdr.fieldnames or []
+                first = next(rdr, {}) or {}
+            prog_raw = str(first.get("program") or "")
+            is_neo = (prog_raw == NEONATAL_PROGRAM) or ("neonatal" in prog_raw.lower())
+            prog_key = NEONATAL_PROGRAM if is_neo else MATERNAL_PROGRAM
+            use_sys_dict = any(
+                h.startswith(("CPAP Followup sheet :: ", "Medication and Intervention :: "))
+                for h in hdrs
+            )
+        except Exception:
+            pass
+
+        resolved_tls = dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True)
+        pipeline_ctx = build_pipeline_context(
+            system="bahmni",
+            program_value=prog_key,
+            use_system_mapping=use_sys_dict,
+            use_tracker_api=use_tracker_api,
+            batch_size=batch_size,
+            atomic_mode=atomic_mode,
+            tls_verify=resolved_tls,
+            dry_run=dry_run,
+            job_id=ctx.job_id,
+            cancel_event=ctx.cancel_event,
         )
-    except Exception:
-        pass
 
-    resolved_tls = dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True)
-    pipeline_ctx = build_pipeline_context(
-        system="bahmni",
-        program_value=prog_key,
-        use_system_mapping=use_sys_dict,
-        use_tracker_api=use_tracker_api,
-        batch_size=batch_size,
-        atomic_mode=atomic_mode,
-        tls_verify=resolved_tls,
-        dry_run=dry_run,
-        job_id=ctx.job_id,
-        cancel_event=ctx.cancel_event,
-    )
-
-    log_path = in_path.with_name(f"dhis2_import_log_{ctx.job_id}.csv")
-    ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
-    import_stats = import_rows(
-        base_url=dhis2_url,
-        username=dhis2_username,
-        password=dhis2_password,
-        input_path=in_path,
-        log_path=log_path,
-        dry_run=dry_run,
-        log_callback=lambda msg: ctx.log(msg),
-        progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
-            done, total, 10, 99, msg, success_count=succ, fail_count=errs
-        ),
-        pipeline_ctx=pipeline_ctx,
-        checkpoint_file=get_checkpoint_path(),
-        checkpoint_key=ctx.job_id,
-        cancel_event=ctx.cancel_event,
-    )
+        log_path = in_path.with_name(f"dhis2_import_log_{ctx.job_id}.csv")
+        ctx.update_progress(12, 100, "Connecting to DHIS2 Tracker...")
+        import_stats = import_rows(
+            base_url=dhis2_url,
+            username=dhis2_username,
+            password=dhis2_password,
+            input_path=readable_csv,
+            log_path=log_path,
+            dry_run=dry_run,
+            log_callback=lambda msg: ctx.log(msg),
+            progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
+                done, total, 12, 99, msg, success_count=succ, fail_count=errs
+            ),
+            pipeline_ctx=pipeline_ctx,
+            checkpoint_file=get_checkpoint_path(),
+            checkpoint_key=ctx.job_id,
+            cancel_event=ctx.cancel_event,
+        )
+    finally:
+        if tmp_cleanup and tmp_cleanup.is_file():
+            tmp_cleanup.unlink(missing_ok=True)
 
     if log_path.is_file() and log_path.stat().st_size > 0:
         ctx.artifacts["import_log"] = log_path.name
@@ -709,6 +990,7 @@ def _post_process_sync_run(
     dry_run: bool,
     incremental: bool,
     emit_fhir_bundle: bool,
+    push_fhir_shr: bool = False,
     work_dir: Path,
     res: Dict[str, Any],
     run_started_mono: float,
@@ -716,7 +998,7 @@ def _post_process_sync_run(
     export_csv = Path(res["export_csv"]) if res.get("export_csv") else None
     transformed_csv = Path(res["transformed_csv"]) if res.get("transformed_csv") else None
 
-    if emit_fhir_bundle and export_csv and export_csv.is_file():
+    if (emit_fhir_bundle or push_fhir_shr) and export_csv and export_csv.is_file():
         try:
             with export_csv.open("r", encoding="utf-8-sig", newline="") as fh:
                 export_rows = list(csv.DictReader(fh))
@@ -725,14 +1007,37 @@ def _post_process_sync_run(
                 facility_name=facility_name,
                 facility_code=facility_code,
                 program_name=visit_type_name,
+                bundle_type="transaction",
+                actor=f"imnid-{system_key}-sync",
             )
+            val = validate_fhir_r4_bundle(bundle)
             bundle_path = write_fhir_r4_bundle(bundle, work_dir / "fhir_r4_bundle.json")
             ctx.artifacts["fhir_bundle"] = bundle_path.name
             res["fhir_bundle_path"] = str(bundle_path)
-            res["fhir_bundle_resources"] = bundle.get("total", 0)
-            ctx.log(f"Emitted canonical HL7 FHIR R4 Bundle ({bundle.get('total', 0)} resources) -> {bundle_path.name}")
+            res["fhir_bundle_resources"] = len(bundle.get("entry") or [])
+            res["fhir_validation"] = {k: val[k] for k in ("valid", "errors", "warnings", "resource_counts")}
+            ctx.log(
+                f"Emitted HL7 FHIR R4 transaction Bundle ({len(bundle.get('entry') or [])} resources, "
+                f"valid={val['valid']}, errors={val['errors']}) -> {bundle_path.name}"
+            )
+            if push_fhir_shr and not dry_run and val["valid"]:
+                shr = get_fhir_shr_credentials()
+                if shr.get("base_url") and "example.org" not in str(shr["base_url"]).lower():
+                    from backend.modules.interop.clients.fhir_client import FhirR4Client
+                    fhir_shr_client = FhirR4Client(
+                        shr["base_url"],
+                        username=shr.get("username") or "",
+                        password=shr.get("password") or "",
+                        tls_verify=shr.get("tls_verify", True),
+                        external_fhir=True,
+                    )
+                    shr_resp = fhir_shr_client.post_transaction_bundle(bundle)
+                    res["fhir_shr_response"] = {"ok": True, "resourceType": shr_resp.get("resourceType", "Bundle")}
+                    ctx.log(f"Pushed FHIR R4 transaction Bundle to external SHR ({shr['base_url']}).")
+                else:
+                    ctx.log("FHIR SHR push skipped: configure External FHIR R4 Server in Settings.", level="WARNING")
         except Exception as exc:
-            ctx.log(f"Warning: could not emit canonical FHIR R4 Bundle: {exc}", level="WARNING")
+            ctx.log(f"Warning: FHIR R4 Bundle emission/push encountered an issue: {exc}", level="WARNING")
 
     import_stats = res.get("dhis2_import_stats", {}) or {}
     proc = int(import_stats.get("processed", 0) or res.get("transformed_rows", 0))
@@ -806,6 +1111,7 @@ def run_bahmni_pipeline_worker(
     dhis2_tls_verify=None,
     incremental: bool = False,
     emit_fhir_bundle: bool = False,
+    push_fhir_shr: bool = False,
 ) -> Dict[str, Any]:
     run_started_mono = time.monotonic()
     use_sys = str(mapping_mode or "").strip().lower() == "system"
@@ -935,6 +1241,7 @@ def run_bahmni_pipeline_worker(
         dry_run=dry_run,
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,
+        push_fhir_shr=push_fhir_shr,
         work_dir=work_dir,
         res=res,
         run_started_mono=run_started_mono,
@@ -970,14 +1277,14 @@ def run_o3_export_worker(
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
     extraction_mode: str = "auto",
+    output_format: str = "csv",
 ) -> Dict[str, Any]:
     out_dir = resolve_safe_output_dir(output_dir, settings.exports_dir, ctx=ctx)
-    out_fname = filename.strip() if filename and filename.strip() else f"openmrs3_export_{sanitize_filename(visit_type_name)}_{ctx.job_id}.csv"
-    if not out_fname.lower().endswith(".csv"):
-        out_fname += ".csv"
-    out_path = out_dir / out_fname
+    raw_stem = Path(filename.strip()).stem if filename and filename.strip() else f"openmrs3_export_{sanitize_filename(visit_type_name)}_{ctx.job_id}"
+    raw_stem = raw_stem[:-5] if raw_stem.lower().endswith(".fhir") else raw_stem
+    out_path = out_dir / f"{raw_stem}.csv"
 
-    ctx.log(f"Connecting to OpenMRS 3 at {emr_base_url} (mode={extraction_mode})...")
+    ctx.log(f"Connecting to OpenMRS 3 at {emr_base_url} (mode={extraction_mode}, output_format={output_format})...")
     ctx.update_progress(5, 100, "Connecting to OpenMRS 3...")
     emr_tls = get_emr_credentials("o3").get("tls_verify", True)
     api = create_o3_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls)
@@ -994,16 +1301,27 @@ def run_o3_export_worker(
         end_date=end_date,
         output_path=out_path,
         log_callback=lambda msg: ctx.log(msg),
-        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
+        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 95, msg),
         extraction_mode=extraction_mode,
         cancel_event=ctx.cancel_event,
     )
 
-    ctx.log(f"Export complete. {count} O3 patient rows written to {out_path.name}")
-    ctx.artifacts["output_file"] = out_path.name
-    ctx.set_result_file(out_path.name)
-    ctx.update_progress(100, 100, f"Export complete ({count} patients).")
-    return {"output_file": str(out_path), "filename": out_path.name, "rows": count}
+    pkg = _emit_fhir_export_package(
+        ctx=ctx,
+        csv_path=out_path,
+        out_dir=out_dir,
+        base_stem=raw_stem,
+        facility_name=facility_name,
+        facility_code=facility_code or FACILITY_CODES.get(facility_name.strip(), ""),
+        program_name=visit_type_name,
+        output_format=output_format,
+    )
+    if pkg.get("format") == "csv":
+        ctx.artifacts["output_file"] = out_path.name
+        ctx.set_result_file(out_path.name)
+    ctx.log(f"Export complete. {count} O3 patient rows written to {pkg['filename']} (format={pkg['format']})")
+    ctx.update_progress(100, 100, f"Export complete ({count} patients, {pkg['format']}).")
+    return {**pkg, "rows": count}
 
 
 def run_o3_transform_worker(
@@ -1014,6 +1332,7 @@ def run_o3_transform_worker(
     custom_mapping: Optional[str] = None,
     custom_dict: Optional[str] = None,
     custom_value: Optional[str] = None,
+    output_format: str = "csv",
 ) -> Dict[str, Any]:
     in_path = Path(input_csv_path)
     if not in_path.is_file():
@@ -1025,34 +1344,42 @@ def run_o3_transform_worker(
             if cand2.is_file():
                 in_path = cand2
             else:
-                raise FileNotFoundError(f"Input O3 CSV file not found: {input_csv_path}")
+                raise FileNotFoundError(f"Input O3 file not found: {input_csv_path}")
 
     out_dir = resolve_safe_output_dir(output_dir, settings.exports_dir, ctx=ctx)
-    out_fname = filename.strip() if filename and filename.strip() else f"dhis2_tracker_import_o3_{ctx.job_id}.csv"
-    if not out_fname.lower().endswith(".csv"):
-        out_fname += ".csv"
-    out_path = out_dir / out_fname
+    raw_stem = Path(filename.strip()).stem if filename and filename.strip() else f"dhis2_tracker_import_o3_{ctx.job_id}"
+    raw_stem = raw_stem[:-6] if raw_stem.lower().endswith(".dhis2") else raw_stem
+    out_path = out_dir / f"{raw_stem}.csv"
 
-    ctx.log(f"Transforming O3 export: {in_path.name} -> {out_path.name}")
-    ctx.update_progress(15, 100, "Verifying O3 mapping files...")
+    ctx.log(f"Transforming O3 input: {in_path.name} -> {raw_stem} (output_format={output_format})")
+    ctx.update_progress(10, 100, "Reading O3 input (FHIR R4 Bundle JSON or CSV)...")
 
-    output_path, row_count, counts, missing = run_o3_transform(
-        input_path=in_path,
-        output_path=out_path,
-        custom_mapping=Path(custom_mapping) if custom_mapping else None,
-        custom_dict=Path(custom_dict) if custom_dict else None,
-        custom_value=Path(custom_value) if custom_value else None,
-        log_callback=lambda msg: ctx.log(msg),
-        progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 98, msg),
+    readable_csv, tmp_cleanup = _resolve_transform_input_to_csv(in_path, ctx)
+    try:
+        output_path, row_count, counts, missing = run_o3_transform(
+            input_path=readable_csv,
+            output_path=out_path,
+            custom_mapping=Path(custom_mapping) if custom_mapping else None,
+            custom_dict=Path(custom_dict) if custom_dict else None,
+            custom_value=Path(custom_value) if custom_value else None,
+            log_callback=lambda msg: ctx.log(msg),
+            progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 96, msg),
+        )
+    finally:
+        if tmp_cleanup and tmp_cleanup.is_file():
+            tmp_cleanup.unlink(missing_ok=True)
+
+    out_pkg = _emit_dhis2_transform_outputs(
+        ctx=ctx,
+        csv_path=out_path,
+        out_dir=out_dir,
+        base_stem=raw_stem,
+        output_format=output_format,
     )
-
-    ctx.log(f"O3 Transformation complete. {row_count} row(s) transformed.")
-    ctx.artifacts["output_file"] = out_path.name
-    ctx.set_result_file(out_path.name)
+    ctx.log(f"O3 Transformation complete. {row_count} row(s) written to {out_pkg['filename']}.")
     ctx.update_progress(100, 100, f"Transform complete ({row_count} rows).")
     return {
-        "output_file": str(out_path),
-        "filename": out_path.name,
+        **out_pkg,
         "rows": row_count,
         "counts": counts,
         "missing_fields": missing,
@@ -1081,29 +1408,34 @@ def run_o3_import_worker(
             if cand2.is_file():
                 in_path = cand2
             else:
-                raise FileNotFoundError(f"Input transformed CSV not found: {input_csv_path}")
+                raise FileNotFoundError(f"Input transformed file not found: {input_csv_path}")
 
     ctx.log(f"Starting DHIS2 import from {in_path.name} to {dhis2_url} (dry_run={dry_run}, tracker_api={use_tracker_api})...")
     ctx.update_progress(10, 100, "Connecting to DHIS2 Tracker...")
 
-    import_stats = run_o3_import(
-        input_path=in_path,
-        dhis2_url=dhis2_url,
-        dhis2_username=dhis2_username,
-        dhis2_password=dhis2_password,
-        dry_run=dry_run,
-        log_callback=lambda msg: ctx.log(msg),
-        progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
-            done, total, 10, 99, msg, success_count=succ, fail_count=errs
-        ),
-        use_tracker_api=use_tracker_api,
-        batch_size=batch_size,
-        atomic_mode=atomic_mode,
-        tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
-        checkpoint_file=get_checkpoint_path(),
-        checkpoint_key=ctx.job_id,
-        cancel_event=ctx.cancel_event,
-    )
+    readable_csv, tmp_cleanup = _resolve_import_input_to_csv(in_path, ctx)
+    try:
+        import_stats = run_o3_import(
+            input_path=readable_csv,
+            dhis2_url=dhis2_url,
+            dhis2_username=dhis2_username,
+            dhis2_password=dhis2_password,
+            dry_run=dry_run,
+            log_callback=lambda msg: ctx.log(msg),
+            progress_callback=lambda done, total, msg, succ=0, errs=0: ctx.set_step_progress(
+                done, total, 10, 99, msg, success_count=succ, fail_count=errs
+            ),
+            use_tracker_api=use_tracker_api,
+            batch_size=batch_size,
+            atomic_mode=atomic_mode,
+            tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
+            checkpoint_file=get_checkpoint_path(),
+            checkpoint_key=ctx.job_id,
+            cancel_event=ctx.cancel_event,
+        )
+    finally:
+        if tmp_cleanup and tmp_cleanup.is_file():
+            tmp_cleanup.unlink(missing_ok=True)
 
     errs = int(import_stats.get("row_errors", 0) or 0)
     proc = int(import_stats.get("processed", 0) or 0)
@@ -1151,6 +1483,7 @@ def run_o3_pipeline_worker(
     dhis2_tls_verify=None,
     incremental: bool = False,
     emit_fhir_bundle: bool = False,
+    push_fhir_shr: bool = False,
 ) -> Dict[str, Any]:
     run_started_mono = time.monotonic()
     effective_start_date, _wm_iso = _resolve_incremental_start_date(
@@ -1271,6 +1604,7 @@ def run_o3_pipeline_worker(
         dry_run=dry_run,
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,
+        push_fhir_shr=push_fhir_shr,
         work_dir=work_dir,
         res=res,
         run_started_mono=run_started_mono,

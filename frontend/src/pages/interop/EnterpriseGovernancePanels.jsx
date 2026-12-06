@@ -13,6 +13,10 @@ import {
   Database,
   Lock,
   ExternalLink,
+  CheckCircle2,
+  AlertTriangle,
+  FileJson,
+  Upload,
 } from 'lucide-react';
 import {
   Card,
@@ -29,6 +33,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
 
 const TABS = [
+  { id: 'fhir_r4', label: 'HL7 FHIR R4 & SHR', icon: FileJson },
   { id: 'analytics', label: 'Analytics & Prometheus', icon: BarChart3 },
   { id: 'facilities', label: 'Facility Registry (DHIS2 / MFR)', icon: Building2 },
   { id: 'terminology', label: 'Terminology / OCL & ConceptMap', icon: BookOpen },
@@ -41,8 +46,14 @@ const EnterpriseGovernancePanels = () => {
   const { showToast } = useToast();
   const isAdmin = user?.role === 'admin';
 
-  const [tab, setTab] = useState('analytics');
+  const [tab, setTab] = useState('fhir_r4');
   const [loading, setLoading] = useState(false);
+
+  // HL7 FHIR R4 & SHR
+  const [fhirInfo, setFhirInfo] = useState(null);
+  const [fhirValidation, setFhirValidation] = useState(null);
+  const [fhirBusy, setFhirBusy] = useState(false);
+  const [shrPushResult, setShrPushResult] = useState(null);
 
   // Analytics & Metrics
   const [analytics, setAnalytics] = useState(null);
@@ -78,7 +89,7 @@ const EnterpriseGovernancePanels = () => {
     setLoading(true);
     try {
       const headers = authHeader();
-      const [anRes, facRes, termRes, wmRes, phiRes, alRes, ohRes] = await Promise.all([
+      const [anRes, facRes, termRes, wmRes, phiRes, alRes, ohRes, fhirRes] = await Promise.all([
         fetch('/api/v1/interop/analytics', { headers }),
         fetch('/api/v1/interop/facilities', { headers }),
         fetch('/api/v1/interop/terminology', { headers }),
@@ -86,6 +97,7 @@ const EnterpriseGovernancePanels = () => {
         fetch('/api/v1/interop/phi/status', { headers }),
         fetch('/api/v1/interop/alerts', { headers }),
         fetch('/api/v1/interop/openhim/config', { headers }),
+        fetch('/api/v1/interop/fhir/bundle/latest/info', { headers }),
       ]);
       if (anRes.ok) setAnalytics(await anRes.json());
       if (facRes.ok) setFacilities((await facRes.json()).facilities || []);
@@ -94,6 +106,7 @@ const EnterpriseGovernancePanels = () => {
       if (phiRes.ok) setPhiStatus(await phiRes.json());
       if (alRes.ok) setAlerts((await alRes.json()).channels || []);
       if (ohRes.ok) setOpenhimCfg(await ohRes.json());
+      if (fhirRes.ok) setFhirInfo(await fhirRes.json());
 
       if (isAdmin) {
         const uRes = await fetch('/api/auth/users', { headers });
@@ -126,7 +139,13 @@ const EnterpriseGovernancePanels = () => {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+    if (!res.ok) {
+      if (data?.detail && typeof data.detail === 'object') {
+        if (data.detail.validation) setFhirValidation(data.detail.validation);
+        throw new Error(data.detail.message || JSON.stringify(data.detail));
+      }
+      throw new Error(data.detail || `Request failed (${res.status})`);
+    }
     return data;
   };
 
@@ -135,17 +154,99 @@ const EnterpriseGovernancePanels = () => {
       const res = await fetch('/api/v1/interop/fhir/bundle/latest', { headers: authHeader() });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || 'No FHIR R4 Bundle generated yet (enable "Emit Canonical HL7 FHIR R4 Bundle" on sync).');
+        throw new Error(err.detail || 'No FHIR R4 Bundle generated yet (export in FHIR JSON format or enable Emit FHIR R4 Bundle on sync).');
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'imnid_fhir_r4_bundle.json';
+      a.download = fhirInfo?.filename || 'imnid_fhir_r4_bundle.fhir.json';
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
       showToast(err.message, 'error');
+    }
+  };
+
+  const handleDownloadLatestNdjson = async () => {
+    try {
+      const res = await fetch('/api/v1/interop/fhir/bundle/latest/ndjson', { headers: authHeader() });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'No FHIR R4 Bundle available to convert to Bulk NDJSON.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'imnid_fhir_r4_bulk.ndjson.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDownloadAuditEvents = async () => {
+    try {
+      const res = await fetch('/api/v1/interop/fhir/audit-events?limit=200', { headers: authHeader() });
+      if (!res.ok) throw new Error(`AuditEvent export failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'imnid_fhir_r4_audit_events.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported HL7 FHIR R4 AuditEvent Bundle.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleValidateFhirBundle = async ({ remote = false, bundle = null } = {}) => {
+    setFhirBusy(true);
+    try {
+      const qs = remote ? '?remote=true' : '';
+      const data = await callJson(`/api/v1/interop/fhir/validate${qs}`, 'POST', bundle || {});
+      setFhirValidation(data);
+      showToast(
+        data.valid
+          ? `FHIR R4 Validation PASSED (${data.total_entries} resources, 0 errors, ${data.warnings} warning(s)).`
+          : `FHIR R4 Validation found ${data.errors} error(s) and ${data.warnings} warning(s).`,
+        data.valid ? 'success' : 'error'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setFhirBusy(false);
+    }
+  };
+
+  const handleValidateUploadedBundle = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      await handleValidateFhirBundle({ remote: false, bundle: parsed });
+    } catch (err) {
+      showToast(`Invalid JSON file: ${err.message}`, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handlePushFhirShr = async () => {
+    setFhirBusy(true);
+    setShrPushResult(null);
+    try {
+      const res = await callJson('/api/v1/interop/fhir/push', 'POST', {});
+      setShrPushResult(res);
+      showToast(`Pushed ${res.total_entries} FHIR R4 resources to ${res.target_url}.`, 'success');
+    } catch (err) {
+      showToast(typeof err.message === 'string' ? err.message : 'FHIR SHR push failed', 'error');
+    } finally {
+      setFhirBusy(false);
     }
   };
 
@@ -228,6 +329,189 @@ const EnterpriseGovernancePanels = () => {
             );
           })}
         </div>
+
+        {/* 0. HL7 FHIR R4 VALIDATION & SHR EXCHANGE */}
+        {tab === 'fhir_r4' && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                  <FileJson className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                  <span>Latest Emitted HL7 FHIR R4 Bundle</span>
+                  {fhirInfo?.available ? (
+                    <Badge variant={fhirInfo.valid ? 'success' : 'danger'}>
+                      {fhirInfo.valid ? `VALID R4 (${fhirInfo.bundle_type || 'transaction'})` : `${fhirInfo.errors || 0} ERROR(S)`}
+                    </Badge>
+                  ) : (
+                    <Badge variant="neutral">None emitted yet</Badge>
+                  )}
+                </div>
+                {fhirInfo?.available ? (
+                  <div className="text-slate-500 dark:text-slate-400 space-y-1">
+                    <div>
+                      File: <code className="font-mono text-slate-700 dark:text-slate-200">{fhirInfo.filename}</code> •{' '}
+                      Entries: <strong>{fhirInfo.total_resources ?? 0}</strong> •{' '}
+                      Generated: <span className="font-mono">{fhirInfo.timestamp || '—'}</span>
+                    </div>
+                    {fhirInfo.resource_counts && Object.keys(fhirInfo.resource_counts).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {Object.entries(fhirInfo.resource_counts).map(([rtype, cnt]) => (
+                          <span
+                            key={rtype}
+                            className="px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 font-mono text-[11px]"
+                          >
+                            {rtype}: {cnt}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-slate-500">
+                    Run a Bahmni or OpenMRS 3 Export (FHIR R4 JSON format) or Full Sync with &ldquo;Emit Validated HL7 FHIR R4 Transaction Bundle&rdquo; enabled, or upload any FHIR JSON file below to validate.
+                  </p>
+                )}
+              </div>
+              <a
+                href="/api/v1/interop/fhir/metadata"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-teal-600" />
+                CapabilityStatement (/fhir/metadata)
+              </a>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                loading={fhirBusy}
+                disabled={!fhirInfo?.available}
+                onClick={() => handleValidateFhirBundle({ remote: false })}
+              >
+                Validate Latest FHIR Bundle
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                loading={fhirBusy}
+                disabled={!fhirInfo?.available}
+                onClick={() => handleValidateFhirBundle({ remote: true })}
+              >
+                Remote $validate on SHR
+              </Button>
+              {!isViewer && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Send className="w-3.5 h-3.5" />}
+                  loading={fhirBusy}
+                  disabled={!fhirInfo?.available}
+                  onClick={handlePushFhirShr}
+                >
+                  Push Transaction Bundle to FHIR SHR
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Download className="w-3.5 h-3.5" />}
+                disabled={!fhirInfo?.available}
+                onClick={handleDownloadLatestBundle}
+              >
+                Download FHIR JSON
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Download className="w-3.5 h-3.5" />}
+                disabled={!fhirInfo?.available}
+                onClick={handleDownloadLatestNdjson}
+              >
+                Download Bulk NDJSON (.zip)
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Download className="w-3.5 h-3.5" />}
+                onClick={handleDownloadAuditEvents}
+              >
+                Export FHIR AuditEvent Bundle
+              </Button>
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-teal-600" />
+                Validate Any FHIR JSON File
+                <input type="file" accept=".json" className="hidden" onChange={handleValidateUploadedBundle} />
+              </label>
+            </div>
+
+            {shrPushResult && (
+              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  Transaction Bundle accepted by External FHIR SHR
+                </div>
+                <div className="font-mono text-[11px]">
+                  Target: {shrPushResult.target_url} • Bundle ID: {shrPushResult.bundle_id} • Resources: {shrPushResult.total_entries}
+                </div>
+              </div>
+            )}
+
+            {fhirValidation && (
+              <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                    {fhirValidation.valid ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-500" />
+                    )}
+                    <span>
+                      HL7 FHIR R4 ({fhirValidation.fhir_version}) OperationOutcome — Source: <code>{fhirValidation.source}</code>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={fhirValidation.valid ? 'success' : 'danger'}>
+                      {fhirValidation.valid ? 'PASS' : 'FAIL'}
+                    </Badge>
+                    <span className="font-mono text-slate-500">
+                      errors: {fhirValidation.errors} • warnings: {fhirValidation.warnings} • entries: {fhirValidation.total_entries}
+                    </span>
+                  </div>
+                </div>
+                {fhirValidation.remote_validation && (
+                  <div className="p-2 rounded bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-[11px]">
+                    Remote SHR $validate ({fhirValidation.remote_validation.target_url || 'not configured'}):{' '}
+                    {fhirValidation.remote_validation.error
+                      ? `Error — ${fhirValidation.remote_validation.error}`
+                      : `OperationOutcome received (${(fhirValidation.remote_validation.operation_outcome?.issue || []).length} issue(s))`}
+                  </div>
+                )}
+                <div className="max-h-[180px] overflow-y-auto space-y-1 font-mono text-[11px]">
+                  {(fhirValidation.operation_outcome?.issue || []).slice(0, 25).map((iss, idx) => (
+                    <div
+                      key={idx}
+                      className={`px-2.5 py-1.5 rounded ${
+                        iss.severity === 'error' || iss.severity === 'fatal'
+                          ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200'
+                          : iss.severity === 'warning'
+                          ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200'
+                          : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                      }`}
+                    >
+                      <strong>[{String(iss.severity || 'info').toUpperCase()}]</strong> ({iss.code}) {iss.diagnostics}
+                      {iss.expression?.length ? ` — ${iss.expression.join(', ')}` : ''}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 1. ANALYTICS & PROMETHEUS */}
         {tab === 'analytics' && (

@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, UploadFile, File, Form
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from backend.core.config import settings
@@ -32,7 +32,13 @@ from backend.modules.interop.facility_registry import (
     sync_facilities_from_mfr,
     upsert_facility as upsert_registry_facility,
 )
-from backend.modules.interop.fhir_bundle import latest_fhir_bundle_pointer
+from backend.modules.interop.fhir_bundle import (
+    audit_logs_to_fhir_bundle,
+    build_capability_statement,
+    latest_fhir_bundle_pointer,
+    validate_fhir_r4_bundle,
+    write_fhir_ndjson_zip,
+)
 from backend.modules.interop.observability import (
     create_alert_channel,
     delete_alert_channel,
@@ -69,6 +75,7 @@ from backend.modules.interop.scheduler import (
 from backend.modules.interop.service import (
     get_dhis2_credentials,
     get_emr_credentials,
+    get_fhir_shr_credentials,
     get_sync_status,
     get_value_mappings,
     save_value_mappings,
@@ -106,6 +113,7 @@ class ExportRequest(BaseModel):
     output_dir: Optional[str] = None
     filename: Optional[str] = None
     extraction_mode: str = "auto"  # "auto" (FHIR R4 + REST), "fhir", or "rest"
+    output_format: str = "csv"  # "fhir_json", "fhir_ndjson", "both", or "csv"
 
 
 class TransformRequest(BaseModel):
@@ -123,6 +131,7 @@ class TransformRequest(BaseModel):
     mapping_mode: Optional[str] = "upload"  # "system" or "upload"
     output_dir: Optional[str] = None
     filename: Optional[str] = None
+    output_format: str = "csv"  # "csv", "dhis2_json", or "both"
 
 
 class ImportRequest(BaseModel):
@@ -169,6 +178,7 @@ class SyncPipelineRequest(BaseModel):
     atomic_mode: str = "OBJECT"
     incremental: bool = False
     emit_fhir_bundle: bool = False
+    push_fhir_shr: bool = False
 
 
 class ResumeRequest(BaseModel):
@@ -639,6 +649,7 @@ def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(requi
             "end_date": req.end_date,
             "output_dir": req.output_dir,
             "filename": req.filename,
+            "output_format": req.output_format,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -649,9 +660,9 @@ def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(requi
 def trigger_bahmni_transform(req: TransformRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
-        raise HTTPException(status_code=400, detail="Input CSV file path is required.")
+        raise HTTPException(status_code=400, detail="Input file path (.json or .csv) is required.")
 
-    job_title = "Bahmni Transform CSV"
+    job_title = "Bahmni Transform Export"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_bahmni_transform",
@@ -664,6 +675,7 @@ def trigger_bahmni_transform(req: TransformRequest, current_user: Dict = Depends
             "mapping_mode": req.mapping_mode or "upload",
             "output_dir": req.output_dir,
             "filename": req.filename,
+            "output_format": req.output_format,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -714,7 +726,7 @@ def verify_bahmni_system_mappings(current_user: Dict = Depends(get_current_user)
 def trigger_bahmni_import(req: ImportRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
-        raise HTTPException(status_code=400, detail="Input CSV file path is required.")
+        raise HTTPException(status_code=400, detail="Input transformed file path (.dhis2.json or .csv) is required.")
 
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
     target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
@@ -800,6 +812,7 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
             "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
             "incremental": req.incremental,
             "emit_fhir_bundle": req.emit_fhir_bundle,
+            "push_fhir_shr": req.push_fhir_shr,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -839,6 +852,7 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(require_o
             "output_dir": req.output_dir,
             "filename": req.filename,
             "extraction_mode": req.extraction_mode,
+            "output_format": req.output_format,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -849,7 +863,7 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(require_o
 def trigger_o3_transform(req: TransformRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
-        raise HTTPException(status_code=400, detail="Input CSV file path is required.")
+        raise HTTPException(status_code=400, detail="Input file path (.json or .csv) is required.")
 
     job_title = "OpenMRS 3 Transform Export"
     job_id = job_engine.submit_job(
@@ -863,6 +877,7 @@ def trigger_o3_transform(req: TransformRequest, current_user: Dict = Depends(req
             "custom_mapping": req.custom_mapping or req.mapping_file or req.mapping_path,
             "custom_dict": req.custom_dict or req.dictionary_file or req.dict_path,
             "custom_value": req.custom_value or req.value_mapping_file or req.value_mapping_path,
+            "output_format": req.output_format,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -910,7 +925,7 @@ def verify_o3_mappings(current_user: Dict = Depends(get_current_user)):
 def trigger_o3_import(req: ImportRequest, current_user: Dict = Depends(require_operator)):
     input_csv = req.input_csv_path or req.input_csv
     if not input_csv:
-        raise HTTPException(status_code=400, detail="Input CSV file path is required.")
+        raise HTTPException(status_code=400, detail="Input transformed file path (.dhis2.json or .csv) is required.")
 
     target_val = getattr(req, "target", None) or getattr(req, "dhis2_target", "online")
     target_key = "dhis2_offline" if target_val == "offline" else "dhis2_online"
@@ -993,6 +1008,7 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
             "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
             "incremental": req.incremental,
             "emit_fhir_bundle": req.emit_fhir_bundle,
+            "push_fhir_shr": req.push_fhir_shr,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -1266,9 +1282,9 @@ def trigger_ocl_sync(
         raise HTTPException(status_code=502, detail=f"OCL terminology sync failed: {exc}")
 
 
-@router.get("/fhir/bundle/latest")
-def download_latest_fhir_bundle(current_user: Dict = Depends(get_current_user)):
+def _load_latest_fhir_bundle() -> tuple[Dict[str, Any], Path, Dict[str, Any]]:
     import json as _json
+
     ptr = latest_fhir_bundle_pointer()
     if not ptr.is_file():
         raise HTTPException(status_code=404, detail="No canonical FHIR R4 Bundle has been emitted yet.")
@@ -1276,7 +1292,200 @@ def download_latest_fhir_bundle(current_user: Dict = Depends(get_current_user)):
     bpath = Path(meta.get("bundle_path", ""))
     if not bpath.is_file():
         raise HTTPException(status_code=404, detail="Latest FHIR R4 Bundle file is no longer on disk.")
+    bundle = _json.loads(bpath.read_text(encoding="utf-8"))
+    return bundle, bpath, meta
+
+
+@router.get("/fhir/metadata")
+def get_fhir_capability_statement(request: Request):
+    """Standard HL7 FHIR R4 CapabilityStatement endpoint (/metadata)."""
+    cap = build_capability_statement(base_url=str(request.base_url))
+    return JSONResponse(content=cap, media_type="application/fhir+json")
+
+
+@router.get("/fhir/bundle/latest")
+def download_latest_fhir_bundle(current_user: Dict = Depends(get_current_user)):
+    _bundle, bpath, _meta = _load_latest_fhir_bundle()
     return FileResponse(path=str(bpath), filename=bpath.name, media_type="application/fhir+json")
+
+
+@router.get("/fhir/bundle/latest/info")
+def get_latest_fhir_bundle_info(current_user: Dict = Depends(get_current_user)):
+    import json as _json
+
+    ptr = latest_fhir_bundle_pointer()
+    if not ptr.is_file():
+        return {"available": False}
+    try:
+        meta = _json.loads(ptr.read_text(encoding="utf-8"))
+        bpath = Path(meta.get("bundle_path", ""))
+        return {
+            "available": bpath.is_file(),
+            "filename": bpath.name if bpath.is_file() else "",
+            **meta,
+        }
+    except Exception:
+        return {"available": False}
+
+
+@router.get("/fhir/bundle/latest/ndjson")
+def download_latest_fhir_ndjson(current_user: Dict = Depends(get_current_user)):
+    bundle, bpath, _meta = _load_latest_fhir_bundle()
+    zip_path = bpath.with_name(f"{bpath.stem}.ndjson.zip")
+    write_fhir_ndjson_zip(bundle, zip_path)
+    return FileResponse(path=str(zip_path), filename=zip_path.name, media_type="application/zip")
+
+
+@router.post("/fhir/validate")
+def validate_fhir_bundle_endpoint(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    remote: bool = Query(default=False, description="Also invoke $validate on configured external FHIR SHR"),
+    current_user: Dict = Depends(get_current_user),
+):
+    from backend.modules.interop.clients.fhir_client import FhirR4Client
+
+    if payload and isinstance(payload, dict) and payload.get("resourceType") == "Bundle":
+        bundle = payload
+        source = "request_body"
+    elif payload and isinstance(payload, dict) and isinstance(payload.get("bundle"), dict):
+        bundle = payload["bundle"]
+        source = "request_body"
+    else:
+        bundle, bpath, _meta = _load_latest_fhir_bundle()
+        source = bpath.name
+
+    result = validate_fhir_r4_bundle(bundle)
+    response: Dict[str, Any] = {**result, "source": source}
+
+    if remote:
+        shr_creds = get_fhir_shr_credentials()
+        if not shr_creds.get("base_url"):
+            response["remote_validation"] = {
+                "attempted": False,
+                "error": "External FHIR SHR server is not configured in Settings.",
+            }
+        else:
+            try:
+                client = FhirR4Client(
+                    base_url=shr_creds["base_url"],
+                    username=shr_creds.get("username") or "",
+                    password=shr_creds.get("password") or "",
+                    tls_verify=shr_creds.get("tls_verify", True),
+                    external_fhir=True,
+                )
+                remote_oo = client.validate_bundle_remote(bundle)
+                response["remote_validation"] = {
+                    "attempted": True,
+                    "target_url": client.base_url,
+                    "operation_outcome": remote_oo,
+                }
+            except Exception as exc:
+                response["remote_validation"] = {
+                    "attempted": True,
+                    "target_url": shr_creds["base_url"],
+                    "error": str(exc),
+                }
+
+    return response
+
+
+@router.post("/fhir/push")
+def push_fhir_bundle_to_shr(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: Dict = Depends(require_operator),
+):
+    from backend.modules.interop.clients.fhir_client import FhirR4Client
+
+    opts = payload if isinstance(payload, dict) else {}
+    if opts.get("resourceType") == "Bundle":
+        bundle = dict(opts)
+        source = "request_body"
+    elif isinstance(opts.get("bundle"), dict):
+        bundle = dict(opts["bundle"])
+        source = "request_body"
+    else:
+        bundle, bpath, _meta = _load_latest_fhir_bundle()
+        bundle = dict(bundle)
+        source = bpath.name
+
+    # Upgrade a collection Bundle to a transaction Bundle automatically if needed for SHR ingestion
+    if bundle.get("type") != "transaction":
+        upgraded_entries = []
+        for entry in bundle.get("entry") or []:
+            if not isinstance(entry, dict):
+                continue
+            new_e = dict(entry)
+            res = new_e.get("resource") if isinstance(new_e.get("resource"), dict) else {}
+            rt = str(res.get("resourceType") or "")
+            rid = str(res.get("id") or "")
+            if rt and not new_e.get("request"):
+                req_obj: Dict[str, str] = {"method": "POST", "url": rt}
+                if rid:
+                    req_obj["ifNoneExist"] = f"_id={rid}"
+                new_e["request"] = req_obj
+            upgraded_entries.append(new_e)
+        bundle["type"] = "transaction"
+        bundle.pop("total", None)
+        bundle["entry"] = upgraded_entries
+
+    validation = validate_fhir_r4_bundle(bundle)
+    if not validation["valid"] and not opts.get("skip_validation"):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": f"FHIR R4 Bundle failed validation with {validation['errors']} error(s).",
+                "validation": validation,
+            },
+        )
+
+    shr_creds = get_fhir_shr_credentials()
+    target_url = str(opts.get("base_url") or shr_creds.get("base_url") or "").strip()
+    target_user = str(opts.get("username") if opts.get("username") is not None else (shr_creds.get("username") or ""))
+    target_pass = str(opts.get("password") if opts.get("password") is not None else (shr_creds.get("password") or ""))
+    bearer_token = str(opts.get("bearer_token") or "")
+
+    if not target_url:
+        raise HTTPException(
+            status_code=400,
+            detail="External FHIR R4 Server / Shared Health Record (fhir_shr) is not configured in Settings.",
+        )
+
+    try:
+        client = FhirR4Client(
+            base_url=target_url,
+            username=target_user,
+            password=target_pass,
+            bearer_token=bearer_token,
+            tls_verify=shr_creds.get("tls_verify", True),
+            external_fhir=True,
+        )
+        shr_resp = client.post_transaction_bundle(bundle)
+        return {
+            "status": "pushed",
+            "source": source,
+            "target_url": client.base_url,
+            "bundle_id": bundle.get("id"),
+            "total_entries": len(bundle.get("entry") or []),
+            "validation": {
+                "valid": validation["valid"],
+                "errors": validation["errors"],
+                "warnings": validation["warnings"],
+                "resource_counts": validation["resource_counts"],
+            },
+            "shr_response": shr_resp,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"FHIR SHR transaction push failed: {exc}")
+
+
+@router.get("/fhir/audit-events")
+def export_fhir_audit_events(
+    limit: int = Query(default=100, ge=1, le=1000),
+    current_user: Dict = Depends(get_current_user),
+):
+    logs = list_openhim_audit_logs(limit=limit)
+    bundle = audit_logs_to_fhir_bundle(logs)
+    return JSONResponse(content=bundle, media_type="application/fhir+json")
 
 
 @router.get("/analytics")

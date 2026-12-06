@@ -1174,3 +1174,334 @@ def test_terminology_concept_map_ocl_openhim_envelope_mtls_observability_and_pg_
     r_prom = client.get("/metrics")
     assert r_prom.status_code == 200
     assert "imnid_interop_active_jobs" in r_prom.text
+
+
+# ---------------------------------------------------------------------------
+# 10. Strict HL7 FHIR R4 Compliance, Validator, LAN Roundtrip & SHR Exchange (v1.3.0)
+# ---------------------------------------------------------------------------
+def test_strict_fhir_r4_bundle_validation_invariants_and_clinical_resources(tmp_path: Path):
+    from backend.modules.interop.fhir_bundle import (
+        UUID_RE,
+        build_fhir_r4_bundle,
+        validate_fhir_r4_bundle,
+    )
+
+    bundle = build_fhir_r4_bundle(
+        [
+            {
+                "patient_uuid": "not-a-uuid-123",
+                "patient_id": "MRN-5544",
+                "Record ID": "ADMT-5544",
+                "first_name": "Hanna",
+                "family_name": "Bekele",
+                "gender": "F",
+                "birth_date": "2026-12-01",
+                "visit_date": "2026-12-02",
+                "Mother Record ID": "ADMT-1100",
+                "diagnoses": "Pre-eclampsia | Mild Anemia",
+                "medications": "Magnesium Sulfate 4g IV | Oxytocin 10 IU",
+                "lab_results": "Hemoglobin: 10.2 g/dL",
+                "Birth Weight [LOINC:8339-4]": "3150",
+                "Systolic Blood Pressure": "145",
+            }
+        ],
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        program_name="Delivery",
+        bundle_type="transaction",
+        actor="test-suite",
+    )
+
+    # Strict HL7 FHIR R4 validator must pass with 0 errors
+    val = validate_fhir_r4_bundle(bundle)
+    assert val["valid"] is True, f"Unexpected FHIR R4 errors: {val['operation_outcome']}"
+    assert val["errors"] == 0
+    assert val["fhir_version"] == "4.0.1"
+    assert "total" not in bundle  # HL7 FHIR R4 invariant bdl-1
+
+    # Verify all 9 resource types + valid RFC 4122 urn:uuid fullUrls + transaction requests
+    rtypes = set()
+    for entry in bundle["entry"]:
+        fu = entry["fullUrl"]
+        assert fu.startswith("urn:uuid:")
+        assert UUID_RE.match(fu[len("urn:uuid:"):]), f"Non-UUID fullUrl: {fu}"
+        assert "request" in entry and entry["request"]["method"] == "POST"
+        rtypes.add(entry["resource"]["resourceType"])
+
+    expected_types = {
+        "Organization",
+        "Patient",
+        "RelatedPerson",
+        "Encounter",
+        "Observation",
+        "Condition",
+        "MedicationRequest",
+        "DiagnosticReport",
+        "Provenance",
+    }
+    assert expected_types.issubset(rtypes)
+    assert bundle["meta"]["security"][0]["code"] == "R"
+
+    # Observation has category + UCUM unit + LOINC coding
+    bw_obs = next(
+        e["resource"]
+        for e in bundle["entry"]
+        if e["resource"]["resourceType"] == "Observation"
+        and "Birth Weight" in (e["resource"]["code"].get("text") or "")
+    )
+    assert bw_obs["category"][0]["coding"][0]["code"] in ("vital-signs", "survey", "laboratory")
+    assert bw_obs["valueQuantity"]["system"] == "http://unitsofmeasure.org"
+    assert bw_obs["valueQuantity"]["code"] == "g"
+    assert bw_obs["code"]["coding"][0]["code"] == "8339-4"
+    assert bw_obs["subject"]["reference"].startswith("urn:uuid:")
+
+    # Negative tests: validator MUST catch every HL7 FHIR R4 violation
+    bad_bdl1 = dict(bundle, total=len(bundle["entry"]))
+    res_bdl1 = validate_fhir_r4_bundle(bad_bdl1)
+    assert res_bdl1["valid"] is False
+    assert any("bdl-1" in i["diagnostics"] for i in res_bdl1["operation_outcome"]["issue"])
+
+    bad_uuid = json.loads(json.dumps(bundle))
+    bad_uuid["entry"][0]["fullUrl"] = "urn:uuid:org-admt"
+    res_uuid = validate_fhir_r4_bundle(bad_uuid)
+    assert res_uuid["valid"] is False
+    assert any("RFC 4122" in i["diagnostics"] for i in res_uuid["operation_outcome"]["issue"])
+
+    bad_rel_ref = json.loads(json.dumps(bundle))
+    pat_entry = next(e for e in bad_rel_ref["entry"] if e["resource"]["resourceType"] == "Patient")
+    enc_entry = next(e for e in bad_rel_ref["entry"] if e["resource"]["resourceType"] == "Encounter")
+    enc_entry["resource"]["subject"]["reference"] = f"Patient/{pat_entry['resource']['id']}"
+    res_rel = validate_fhir_r4_bundle(bad_rel_ref)
+    assert res_rel["valid"] is False
+    assert any("relative syntax" in i["diagnostics"] for i in res_rel["operation_outcome"]["issue"])
+
+    bad_tx = json.loads(json.dumps(bundle))
+    del bad_tx["entry"][0]["request"]
+    res_tx = validate_fhir_r4_bundle(bad_tx)
+    assert res_tx["valid"] is False
+    assert any("bdl-3" in i["diagnostics"] for i in res_tx["operation_outcome"]["issue"])
+
+
+def test_fhir_r4_lan_roundtrip_ndjson_zip_and_dhis2_json_import_bridge(tmp_path: Path):
+    import zipfile
+    from backend.modules.interop.fhir_bundle import (
+        build_fhir_r4_bundle,
+        fhir_bundle_to_export_rows,
+        write_fhir_ndjson_zip,
+        write_fhir_r4_bundle,
+    )
+    from backend.modules.interop.service import (
+        _emit_dhis2_transform_outputs,
+        _resolve_import_input_to_csv,
+        _resolve_transform_input_to_csv,
+    )
+
+    bundle = build_fhir_r4_bundle(
+        [
+            {
+                "patient_uuid": "11111111-2222-4333-8444-555555555555",
+                "patient_id": "MRN-7788",
+                "Record ID": "ADMT-7788",
+                "first_name": "Mekdes",
+                "family_name": "Tadesse",
+                "gender": "F",
+                "birth_date": "1998-05-10",
+                "visit_date": "2026-12-03",
+                "Mother Record ID": "ADMT-0099",
+                "diagnoses": "Normal Delivery",
+                "medications": "Oxytocin 10 IU",
+                "lab_results": "HIV: Negative",
+                "Birth Weight [LOINC:8339-4]": "3400",
+            }
+        ],
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        program_name="Delivery",
+        bundle_type="transaction",
+    )
+
+    # 1. FHIR R4 Bundle -> Structured Rows roundtrip (Step 2 LAN Transform input)
+    headers, rows = fhir_bundle_to_export_rows(bundle)
+    assert len(rows) == 1
+    r0 = rows[0]
+    assert r0["Record ID"] == "ADMT-7788"
+    assert r0["first_name"] == "Mekdes"
+    assert r0["family_name"] == "Tadesse"
+    assert r0["Mother Record ID"] == "ADMT-0099"
+    assert "Normal Delivery" in r0["diagnoses"]
+    assert "Oxytocin" in r0["medications"]
+    assert "HIV: Negative" in r0["lab_results"]
+    assert r0["Birth Weight [LOINC:8339-4]"] == "3400"
+
+    # 2. Bulk Data NDJSON .zip export
+    zip_path = write_fhir_ndjson_zip(bundle, tmp_path / "bulk.ndjson.zip")
+    assert zip_path.is_file()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+        assert "manifest.json" in names
+        assert "Patient.ndjson" in names
+        assert "Observation.ndjson" in names
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert any(o["type"] == "Patient" and o["count"] == 1 for o in manifest["output"])
+
+    # 3. Service helpers: .fhir.json -> temp CSV for Transform, and .dhis2.json -> temp CSV for Import
+    fake_ctx = MagicMock()
+    fake_ctx.artifacts = {}
+    fhir_file = write_fhir_r4_bundle(bundle, tmp_path / "lan_export.fhir.json")
+    resolved_csv, cleanup = _resolve_transform_input_to_csv(fhir_file, fake_ctx)
+    try:
+        assert resolved_csv.is_file()
+        with resolved_csv.open("r", encoding="utf-8-sig") as fh:
+            parsed_rows = list(csv.DictReader(fh))
+        assert len(parsed_rows) == 1
+        assert parsed_rows[0]["Record ID"] == "ADMT-7788"
+    finally:
+        if cleanup and cleanup.is_file():
+            cleanup.unlink()
+
+    dhis2_csv = tmp_path / "transformed.csv"
+    dhis2_csv.write_text("Record ID,org_unit,program,visit_date\nADMT-7788,ADMT,Maternal Inpatient Data,2026-12-03\n", encoding="utf-8")
+    out_pkg = _emit_dhis2_transform_outputs(
+        ctx=fake_ctx,
+        csv_path=dhis2_csv,
+        out_dir=tmp_path,
+        base_stem="transformed",
+        output_format="dhis2_json",
+    )
+    dhis2_json_path = Path(out_pkg["output_file"])
+    assert dhis2_json_path.name == "transformed.dhis2.json"
+    assert dhis2_json_path.is_file()
+
+    imp_csv, imp_cleanup = _resolve_import_input_to_csv(dhis2_json_path, fake_ctx)
+    try:
+        with imp_csv.open("r", encoding="utf-8-sig") as fh:
+            imp_rows = list(csv.DictReader(fh))
+        assert len(imp_rows) == 1
+        assert imp_rows[0]["Record ID"] == "ADMT-7788"
+    finally:
+        if imp_cleanup and imp_cleanup.is_file():
+            imp_cleanup.unlink()
+
+
+def test_fhir_r4_api_endpoints_metadata_validate_push_audit_and_shr_connection(tmp_path: Path):
+    from backend.app import app
+    from backend.core.connections import test_fhir_server
+    from backend.core.database import update_server_connection
+    from backend.modules.interop.fhir_bundle import build_fhir_r4_bundle, write_fhir_r4_bundle
+
+    init_db()
+    client = TestClient(app)
+    op_tok = create_access_token({"id": 1, "username": "fhir_admin", "role": "admin", "allowed_facilities": ["*"]})
+    headers = {"Authorization": f"Bearer {op_tok}"}
+
+    # 1. External FHIR URL normalization & CapabilityStatement connection probe
+    assert normalize_fhir_base_url("https://hapi.fhir.org/baseR4", external_fhir=True) == "https://hapi.fhir.org/baseR4"
+    assert normalize_fhir_base_url("https://shr.moh.gov.et/fhir/", external_fhir=True) == "https://shr.moh.gov.et/fhir"
+
+    class _MockMetaResp:
+        status_code = 200
+        def json(self):
+            return {
+                "resourceType": "CapabilityStatement",
+                "fhirVersion": "4.0.1",
+                "software": {"name": "HAPI FHIR", "version": "6.10"},
+                "rest": [{"resource": [{"type": "Patient"}, {"type": "Encounter"}]}],
+            }
+
+    with patch("backend.core.connections.requests.get", return_value=_MockMetaResp()):
+        probe = test_fhir_server("https://hapi.fhir.org/baseR4")
+    assert probe["ok"] is True
+    assert probe["details"]["fhirVersion"] == "4.0.1"
+    assert probe["details"]["software"] == "HAPI FHIR"
+
+    # 2. GET /api/v1/interop/fhir/metadata (CapabilityStatement)
+    r_meta = client.get("/api/v1/interop/fhir/metadata")
+    assert r_meta.status_code == 200
+    assert "application/fhir+json" in r_meta.headers.get("content-type", "")
+    cap = r_meta.json()
+    assert cap["resourceType"] == "CapabilityStatement"
+    assert cap["fhirVersion"] == "4.0.1"
+
+    # 3. Emit a valid bundle and test /fhir/bundle/latest/info, /latest, /latest/ndjson, and /validate
+    valid_bundle = build_fhir_r4_bundle(
+        [
+            {
+                "patient_uuid": "pat-api-1",
+                "Record ID": "ADMT-9901",
+                "first_name": "Sara",
+                "family_name": "Girma",
+                "gender": "F",
+                "visit_date": "2026-12-04",
+                "Birth Weight [LOINC:8339-4]": "3050",
+            }
+        ],
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        program_name="Delivery",
+        bundle_type="collection",
+    )
+    write_fhir_r4_bundle(valid_bundle, tmp_path / "latest_api.fhir.json")
+
+    r_info = client.get("/api/v1/interop/fhir/bundle/latest/info", headers=headers)
+    assert r_info.status_code == 200
+    assert r_info.json()["available"] is True
+    assert r_info.json()["valid"] is True
+
+    r_dl = client.get("/api/v1/interop/fhir/bundle/latest", headers=headers)
+    assert r_dl.status_code == 200
+    assert "application/fhir+json" in r_dl.headers.get("content-type", "")
+
+    r_ndjson = client.get("/api/v1/interop/fhir/bundle/latest/ndjson", headers=headers)
+    assert r_ndjson.status_code == 200
+    assert "application/zip" in r_ndjson.headers.get("content-type", "")
+
+    r_val_ok = client.post("/api/v1/interop/fhir/validate", json={}, headers=headers)
+    assert r_val_ok.status_code == 200
+    assert r_val_ok.json()["valid"] is True
+    assert r_val_ok.json()["operation_outcome"]["resourceType"] == "OperationOutcome"
+
+    r_val_bad = client.post(
+        "/api/v1/interop/fhir/validate",
+        json={"resourceType": "Bundle", "type": "collection", "total": 1, "entry": []},
+        headers=headers,
+    )
+    assert r_val_bad.status_code == 200
+    assert r_val_bad.json()["valid"] is False
+    assert r_val_bad.json()["errors"] >= 1
+
+    # 4. POST /api/v1/interop/fhir/push (auto-upgrades collection -> transaction + rejects invalid with 422)
+    update_server_connection(
+        system="fhir_shr",
+        name="FHIR R4 Server / Shared Health Record (SHR)",
+        base_url="https://hapi.fhir.org/baseR4",
+        username="",
+        secret="",
+    )
+    pushed_payloads: List[Dict[str, Any]] = []
+
+    def _fake_push(self, bundle_payload: Dict[str, Any]):
+        pushed_payloads.append(bundle_payload)
+        return {"resourceType": "Bundle", "type": "transaction-response", "entry": []}
+
+    with patch.object(FhirR4Client, "post_transaction_bundle", autospec=True, side_effect=_fake_push):
+        r_push = client.post("/api/v1/interop/fhir/push", json={}, headers=headers)
+    assert r_push.status_code == 200
+    assert r_push.json()["status"] == "pushed"
+    assert len(pushed_payloads) == 1
+    assert pushed_payloads[0]["type"] == "transaction"
+    assert all("request" in e for e in pushed_payloads[0]["entry"])
+
+    r_push_bad = client.post(
+        "/api/v1/interop/fhir/push",
+        json={"resourceType": "Bundle", "type": "transaction", "total": 5, "entry": [{"fullUrl": "urn:uuid:bad", "resource": {"resourceType": "Patient"}}]},
+        headers=headers,
+    )
+    assert r_push_bad.status_code == 422
+
+    # 5. GET /api/v1/interop/fhir/audit-events
+    r_audit = client.get("/api/v1/interop/fhir/audit-events?limit=10", headers=headers)
+    assert r_audit.status_code == 200
+    assert "application/fhir+json" in r_audit.headers.get("content-type", "")
+    assert r_audit.json()["resourceType"] == "Bundle"
+    assert r_audit.json()["type"] == "collection"
+

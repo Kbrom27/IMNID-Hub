@@ -365,6 +365,62 @@ def test_redcap(
     except Exception as e:
         return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
 
+def test_fhir_server(
+    base_url: str,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    *,
+    tls_verify: Optional[Union[bool, str]] = None,
+    ca_cert_pem: Optional[str] = None,
+) -> Dict[str, Any]:
+    norm_base = normalize_container_url(base_url).rstrip("/")
+    url = f"{norm_base}/metadata"
+    start = time.time()
+    verify_arg = tls_verify if isinstance(tls_verify, str) else resolve_tls_verify(
+        verify_tls=tls_verify, ca_cert_pem=ca_cert_pem, system="fhir_shr"
+    )
+    try:
+        headers = {"Accept": "application/fhir+json, application/json"}
+        auth = None
+        if username and password:
+            auth = (username, password)
+        elif password and not username:
+            headers["Authorization"] = f"Bearer {password}"
+        res, used_self_signed = request_with_tls_fallback(
+            lambda v: requests.get(url, auth=auth, headers=headers, timeout=10, verify=v),
+            url,
+            verify_arg=verify_arg,
+            ca_cert_pem=ca_cert_pem,
+        )
+        elapsed = round((time.time() - start) * 1000, 1)
+        if res.status_code == 200:
+            try:
+                data = res.json()
+            except ValueError:
+                return {"ok": False, "status": "error", "latency_ms": elapsed, "error": "Server did not return FHIR CapabilityStatement JSON."}
+            if data.get("resourceType") == "CapabilityStatement":
+                return {
+                    "ok": True,
+                    "status": "connected",
+                    "latency_ms": elapsed,
+                    "details": {
+                        "fhirVersion": data.get("fhirVersion", "R4"),
+                        "software": (data.get("software") or {}).get("name", "FHIR Server"),
+                        "tls": "self_signed_lan" if used_self_signed else "verified",
+                    },
+                }
+            return {"ok": False, "status": "error", "latency_ms": elapsed, "error": f"Unexpected FHIR resourceType: {data.get('resourceType')}"}
+        if res.status_code in (401, 403):
+            return {"ok": False, "status": "unauthorized", "latency_ms": elapsed, "error": f"FHIR server authentication failed (HTTP {res.status_code})"}
+        return {"ok": False, "status": "error", "latency_ms": elapsed, "error": f"FHIR HTTP {res.status_code}"}
+    except requests.exceptions.SSLError as e:
+        return {"ok": False, "status": "tls_error", "latency_ms": 0, "error": f"TLS certificate verification failed: {e}"}
+    except requests.exceptions.ConnectionError:
+        return {"ok": False, "status": "unreachable", "latency_ms": 0, "error": "FHIR server host unreachable"}
+    except Exception as e:
+        return {"ok": False, "status": "error", "latency_ms": 0, "error": str(e)}
+
+
 def test_mediator(
     base_url: str,
     *,
@@ -439,6 +495,8 @@ def test_system_connection(
         return test_bahmni_ssh(base_url, username, secret)
     elif sys_lower == "redcap":
         return test_redcap(norm_url, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
+    elif sys_lower in ("fhir", "fhir_shr", "shr"):
+        return test_fhir_server(norm_url, username, secret, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     elif sys_lower == "mediator":
         return test_mediator(norm_url, tls_verify=tls_verify, ca_cert_pem=ca_cert_pem)
     else:
