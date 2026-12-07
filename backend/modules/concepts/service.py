@@ -1002,11 +1002,28 @@ def run_legacy21_export_worker(
     filename: Optional[str] = "concepts.csv",
     server_type: Optional[str] = "bahmni",
     deployment_type: Optional[str] = "centos",
+    export_mode: Optional[str] = "auto",
     base_url: Optional[str] = None,
     username: Optional[str] = None,
     password: Optional[str] = None,
+    page_limit: Optional[int] = 250,
+    delay_ms: Optional[int] = 500,
+    adaptive_throttle: Optional[bool] = True,
+    db_container: Optional[str] = None,
+    db_name: Optional[str] = None,
+    db_user: Optional[str] = None,
+    db_password: Optional[str] = None,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
 ):
-    from backend.modules.concepts.bahmni_ssh_deployer import normalize_deployment_type
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        is_local_windows_docker,
+        normalize_deployment_type,
+        parse_ssh_target,
+    )
+    from backend.modules.concepts.legacy21_db_exporter import export_legacy21_concepts_via_db
 
     saved_ssh_exp = get_server_connection("bahmni_ssh")
     deploy_mode = normalize_deployment_type(
@@ -1018,6 +1035,10 @@ def run_legacy21_export_worker(
         if deploy_mode == "windows_docker"
         else ("Ubuntu (Docker)" if deploy_mode == "docker" else "CentOS (Bare-Metal)")
     )
+
+    raw_export_mode = (export_mode or "auto").strip().lower()
+    if raw_export_mode not in ("auto", "db", "rest"):
+        raw_export_mode = "auto"
 
     if not base_url or not username or not password:
         target_sys = server_type or "bahmni"
@@ -1035,7 +1056,31 @@ def run_legacy21_export_worker(
     username = username or settings.BAHMNI_USERNAME or "superman"
     password = password or settings.BAHMNI_PASSWORD or "Admin123"
 
-    ctx.log(f"Exporting legacy concepts from OpenMRS 2.1 ({platform_label}): {base_url}...")
+    # Resolve SSH / Local Windows Docker transport for Fast Read-Only MySQL Export
+    saved_ssh_url = (saved_ssh_exp.get("base_url") if saved_ssh_exp else "") or ""
+    parsed_host, parsed_port, _ = parse_ssh_target(
+        ssh_host or saved_ssh_url,
+        fallback_url=base_url if (ssh_password or (saved_ssh_exp and saved_ssh_exp.get("secret"))) else None,
+    )
+    resolved_ssh_host = (parsed_host or "").strip()
+    resolved_ssh_port = int(ssh_port or parsed_port or 22)
+    resolved_ssh_user = (
+        (ssh_user or "").strip()
+        or ((saved_ssh_exp.get("username") if saved_ssh_exp else "") or "").strip()
+    )
+    resolved_ssh_password = ssh_password or (saved_ssh_exp.get("secret") if saved_ssh_exp else "") or ""
+    is_local_win_db = is_local_windows_docker(
+        resolved_ssh_host,
+        deploy_mode,
+        ssh_url=ssh_host or saved_ssh_url,
+    )
+    has_db_transport = bool(
+        resolved_ssh_host and (is_local_win_db or (resolved_ssh_user and resolved_ssh_password))
+    )
+
+    ctx.log(
+        f"Exporting legacy concepts from OpenMRS 2.1 ({platform_label}, mode={raw_export_mode}): {base_url}..."
+    )
     job_export_dir = settings.exports_dir / ctx.job_id
     job_export_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1051,7 +1096,7 @@ def run_legacy21_export_worker(
 
     fn = filename or "concepts.csv"
     try:
-        ctx.update_progress(5, 100, "Connecting to OpenMRS 2.1 API...", log_update=False)
+        ctx.update_progress(5, 100, "Preparing OpenMRS 2.1 concept export...", log_update=False)
         exp_state = {"concept_batches": 0, "form_batches": 0, "pct": 5}
 
         def _legacy_export_log(msg: str) -> None:
@@ -1076,16 +1121,85 @@ def run_legacy21_export_worker(
                 exp_state["pct"] = max(exp_state["pct"], 95)
                 ctx.update_progress(exp_state["pct"], 100, text, log_update=False)
 
-        res = export_legacy21_concepts(
-            base_url=base_url,
-            username=username,
-            password=password,
-            out_dir=dest_dir,
-            filename=fn,
-            log_fn=_legacy_export_log,
-            is_canceled_fn=lambda: ctx.is_canceled(),
-            deployment_type=deploy_mode,
-        )
+        def _db_progress(cur: int, tot: int, msg: str) -> None:
+            pct = max(exp_state["pct"], min(96, int(cur)))
+            exp_state["pct"] = pct
+            ctx.update_progress(pct, 100, msg, log_update=False)
+
+        res = None
+        is_bahmni_target = (server_type or "bahmni").strip().lower() == "bahmni"
+
+        if raw_export_mode == "db":
+            if not has_db_transport:
+                raise RuntimeError(
+                    "Fast Read-Only DB Export requires 'Bahmni Server (SSH)' saved in Settings & Connections "
+                    "(or Local Windows Docker on localhost). Configure SSH in Settings, or switch Export Mode "
+                    "to 'Clinician-Safe REST API'."
+                )
+            res = export_legacy21_concepts_via_db(
+                ssh_host=resolved_ssh_host,
+                ssh_username=resolved_ssh_user,
+                ssh_password=resolved_ssh_password,
+                ssh_port=resolved_ssh_port,
+                deployment_type=deploy_mode,
+                out_dir=dest_dir,
+                filename=fn,
+                db_container=(db_container or "").strip() or None,
+                db_name=(db_name or "").strip() or None,
+                db_user=(db_user or "").strip() or None,
+                db_password=db_password or None,
+                log_fn=_legacy_export_log,
+                progress_fn=_db_progress,
+                is_canceled_fn=lambda: ctx.is_canceled(),
+            )
+        elif raw_export_mode == "auto" and is_bahmni_target and has_db_transport:
+            try:
+                res = export_legacy21_concepts_via_db(
+                    ssh_host=resolved_ssh_host,
+                    ssh_username=resolved_ssh_user,
+                    ssh_password=resolved_ssh_password,
+                    ssh_port=resolved_ssh_port,
+                    deployment_type=deploy_mode,
+                    out_dir=dest_dir,
+                    filename=fn,
+                    db_container=(db_container or "").strip() or None,
+                    db_name=(db_name or "").strip() or None,
+                    db_user=(db_user or "").strip() or None,
+                    db_password=db_password or None,
+                    log_fn=_legacy_export_log,
+                    progress_fn=_db_progress,
+                    is_canceled_fn=lambda: ctx.is_canceled(),
+                )
+            except Exception as db_err:
+                if ctx.is_canceled():
+                    return
+                ctx.log(
+                    f"[WARN] Fast Read-Only DB export unavailable ({db_err}); "
+                    "falling back automatically to Clinician-Safe Throttled REST Mode..."
+                )
+                res = None
+        elif raw_export_mode == "auto" and is_bahmni_target and not has_db_transport:
+            ctx.log(
+                "[INFO] Bahmni SSH is not configured — running Clinician-Safe Throttled REST Mode. "
+                "Tip: Save 'Bahmni Server (SSH)' in Settings & Connections for 2–4s Zero-Impact Read-Only DB exports on 60,000+ concept servers."
+            )
+
+        if res is None:
+            if ctx.is_canceled():
+                return
+            res = export_legacy21_concepts(
+                base_url=base_url,
+                username=username,
+                password=password,
+                out_dir=dest_dir,
+                filename=fn,
+                log_fn=_legacy_export_log,
+                is_canceled_fn=lambda: ctx.is_canceled(),
+                deployment_type=deploy_mode,
+                page_limit=int(page_limit or 250),
+                delay_ms=int(delay_ms if delay_ms is not None else 500),
+                adaptive_throttle=True if adaptive_throttle is None else bool(adaptive_throttle),
+            )
         if res.get("status") == "canceled" or ctx.is_canceled():
             return
         ctx.update_progress(97, 100, "Finalizing exported CSV...", log_update=False)
@@ -1097,9 +1211,15 @@ def run_legacy21_export_worker(
         ctx.set_result_file(res["output_file"])
         ctx.artifacts["total_concepts"] = res["total_concepts"]
         ctx.artifacts["total_forms"] = res.get("total_forms", 0)
+        ctx.artifacts["export_method"] = res.get("export_method", "rest_safe")
+        method_label = (
+            "Read-Only MySQL (Zero EMR Load)"
+            if res.get("export_method") == "db_readonly"
+            else "Clinician-Safe REST"
+        )
         ctx.update_progress(
             progress=100,
-            message=f"Exported {res['total_concepts']} concepts from OpenMRS 2.1.",
+            message=f"Exported {res['total_concepts']:,} concepts from OpenMRS 2.1 via {method_label}.",
         )
     except Exception as e:
         err_msg = f"Legacy 2.1 export failed: {str(e)}"

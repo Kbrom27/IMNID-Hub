@@ -833,9 +833,21 @@ class Legacy21ExportRequest(BaseModel):
     filename: Optional[str] = "concepts.csv"
     server_type: Optional[str] = "bahmni"
     deployment_type: Optional[str] = None  # 'centos' | 'docker' | 'windows_docker' (None inherits saved SSH mode)
+    export_mode: Optional[str] = "auto"  # 'auto' | 'db' | 'rest'
     base_url: Optional[str] = None
     username: Optional[str] = None
     password: Optional[str] = None
+    page_limit: Optional[int] = 250
+    delay_ms: Optional[int] = 500
+    adaptive_throttle: Optional[bool] = True
+    db_container: Optional[str] = None
+    db_name: Optional[str] = None
+    db_user: Optional[str] = None
+    db_password: Optional[str] = None
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
 
 
 @router.post("/legacy-21/export")
@@ -851,9 +863,21 @@ async def legacy21_export(
         filename=req.filename,
         server_type=req.server_type,
         deployment_type=req.deployment_type,
+        export_mode=req.export_mode,
         base_url=req.base_url,
         username=req.username,
         password=req.password,
+        page_limit=req.page_limit,
+        delay_ms=req.delay_ms,
+        adaptive_throttle=req.adaptive_throttle,
+        db_container=req.db_container,
+        db_name=req.db_name,
+        db_user=req.db_user,
+        db_password=req.db_password,
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
     )
     return {"status": "submitted", "job_id": job_id}
 

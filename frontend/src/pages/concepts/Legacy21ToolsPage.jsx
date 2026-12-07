@@ -92,9 +92,15 @@ const Legacy21ToolsPage = () => {
   const [inputs, setInputs] = useState({
     cm11_server_type: 'bahmni',
     cm11_deployment_type: 'centos',
+    cm11_export_mode: 'auto',
     cm11_base_url: '',
     cm11_output_dir: '/data/exports/legacy-concepts',
     cm11_filename: 'concepts.csv',
+    cm11_page_limit: 250,
+    cm11_delay_ms: 500,
+    cm11_adaptive_throttle: true,
+    cm11_db_container: '',
+    cm11_db_name: '',
     cm12_input_file: '',
     cm12_parent_folder: 'MID',
     cm12_output_dir: '/data/exports',
@@ -172,6 +178,10 @@ const Legacy21ToolsPage = () => {
     }
   };
   const sshReady = Boolean(savedSshConn?.has_secret || savedSshConn?.local_windows_docker);
+  const isCm11LocalWindowsDocker =
+    savedSshConn?.host_os === 'windows' &&
+    inputs.cm11_deployment_type === 'windows_docker' &&
+    isLocalHostTarget(savedSshConn?.base_url || '');
   const isCm16LocalWindowsDocker =
     savedSshConn?.host_os === 'windows' &&
     inputs.cm16_deployment_type === 'windows_docker' &&
@@ -606,14 +616,34 @@ const Legacy21ToolsPage = () => {
 
   const handleRun = async () => {
     if (selectedToolId === 'cm11_legacy_export') {
+      if (
+        inputs.cm11_export_mode === 'db' &&
+        !sshReady &&
+        !isCm11LocalWindowsDocker
+      ) {
+        showToast(
+          'Fast Read-Only DB Export requires "Bahmni Server (SSH)" saved in Settings & Connections (or Local Windows Docker). Switch to Auto or Clinician-Safe REST if SSH is unavailable.',
+          'warning'
+        );
+        return;
+      }
       submitJob('/api/concepts/legacy-export', {
         server_type: inputs.cm11_server_type || 'bahmni',
         deployment_type: inputs.cm11_deployment_type || 'centos',
+        export_mode: inputs.cm11_export_mode || 'auto',
         base_url: isDockerMode(inputs.cm11_deployment_type)
           ? inputs.cm11_base_url?.trim() || null
           : null,
         output_dir: inputs.cm11_output_dir || null,
         filename: inputs.cm11_filename || 'concepts.csv',
+        page_limit: Number(inputs.cm11_page_limit) || 250,
+        delay_ms: inputs.cm11_delay_ms === '' ? 500 : Number(inputs.cm11_delay_ms),
+        adaptive_throttle: Boolean(inputs.cm11_adaptive_throttle),
+        db_container:
+          isDockerMode(inputs.cm11_deployment_type)
+            ? inputs.cm11_db_container?.trim() || null
+            : null,
+        db_name: inputs.cm11_db_name?.trim() || null,
       });
     } else if (selectedToolId === 'cm12_legacy_conv') {
       if (!inputs.cm12_input_file) {
@@ -887,6 +917,141 @@ const Legacy21ToolsPage = () => {
                     </div>
                   )}
                 </div>
+
+                {/* Export Strategy & Live-EMR Protection */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                        Export Engine &amp; Live-EMR Protection
+                      </label>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Prevents OpenMRS 2.1 JVM heap spikes and EMR slowdowns on hospitals with 60,000+ concepts.
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border shrink-0 ${
+                        inputs.cm11_export_mode === 'rest'
+                          ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                          : sshReady || isCm11LocalWindowsDocker
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      }`}
+                    >
+                      {inputs.cm11_export_mode === 'rest'
+                        ? 'Throttled REST Mode'
+                        : sshReady || isCm11LocalWindowsDocker
+                        ? 'Zero-Impact DB Ready (2–4s)'
+                        : 'SSH Not Saved — REST Fallback'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: 'auto',
+                        title: 'Auto (Recommended)',
+                        desc: 'Fast Read-Only DB first; safe REST fallback',
+                      },
+                      {
+                        id: 'db',
+                        title: 'Fast Read-Only DB',
+                        desc: 'Direct MySQL (0% OpenMRS JVM load, 2–4s)',
+                      },
+                      {
+                        id: 'rest',
+                        title: 'Clinician-Safe REST',
+                        desc: 'Single session + adaptive latency pacing',
+                      },
+                    ].map((opt) => {
+                      const active = inputs.cm11_export_mode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleInputChange('cm11_export_mode', opt.id)}
+                          className={`text-left p-2.5 rounded-lg border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                              : 'bg-white dark:bg-slate-850 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-400/70 dark:hover:border-teal-700'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{opt.title}</div>
+                          <div className={`text-[11px] mt-0.5 ${active ? 'text-teal-50' : 'text-slate-500 dark:text-slate-400'}`}>
+                            {opt.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {inputs.cm11_export_mode !== 'rest' && !sshReady && !isCm11LocalWindowsDocker && (
+                    <div className="p-2.5 rounded-lg bg-amber-50/45 dark:bg-amber-950/25 border border-amber-200/90 dark:border-amber-800/70 border-l-[3px] border-l-amber-500 text-[11px] text-amber-900 dark:text-amber-200">
+                      <strong>Tip for 60,000+ concept servers:</strong> Save{' '}
+                      <Link to="/settings" className="underline font-bold">
+                        Bahmni Server (SSH) in Settings &amp; Connections
+                      </Link>{' '}
+                      to enable 2–4 second Zero-Impact Read-Only MySQL export (zero Tomcat/OpenMRS load). Without SSH, Auto mode safely uses throttled REST.
+                    </div>
+                  )}
+
+                  <details className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                    <summary className="cursor-pointer select-none text-xs font-semibold text-teal-700 dark:text-teal-300 flex items-center justify-between gap-2 py-1 list-none">
+                      <span>Advanced DB &amp; REST Throttling Controls (Optional)</span>
+                      <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        Batch {inputs.cm11_page_limit} · Delay {inputs.cm11_delay_ms}ms · Adaptive {inputs.cm11_adaptive_throttle ? 'ON' : 'OFF'}
+                      </span>
+                    </summary>
+                    <div className="space-y-3 pt-2.5">
+                      {inputs.cm11_export_mode !== 'rest' && (
+                        <div className={`grid grid-cols-1 ${isDockerMode(inputs.cm11_deployment_type) ? 'md:grid-cols-2' : ''} gap-3`}>
+                          {isDockerMode(inputs.cm11_deployment_type) && (
+                            <TextInput
+                              label="MySQL Docker Container Override (Optional)"
+                              value={inputs.cm11_db_container}
+                              onChange={(e) => handleInputChange('cm11_db_container', e.target.value)}
+                              placeholder="Blank = Auto-Discover (e.g. openmrsdb)"
+                            />
+                          )}
+                          <TextInput
+                            label="OpenMRS Database Name Override (Optional)"
+                            value={inputs.cm11_db_name}
+                            onChange={(e) => handleInputChange('cm11_db_name', e.target.value)}
+                            placeholder="Blank = Auto-Detect (default: openmrs)"
+                          />
+                        </div>
+                      )}
+                      {inputs.cm11_export_mode !== 'db' && (
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                          <TextInput
+                            label="REST Batch Size (50–500)"
+                            type="number"
+                            value={String(inputs.cm11_page_limit)}
+                            onChange={(e) => handleInputChange('cm11_page_limit', e.target.value)}
+                            placeholder="250"
+                          />
+                          <TextInput
+                            label="Inter-Batch Delay (ms)"
+                            type="number"
+                            value={String(inputs.cm11_delay_ms)}
+                            onChange={(e) => handleInputChange('cm11_delay_ms', e.target.value)}
+                            placeholder="500"
+                          />
+                          <label className="flex items-center gap-2 h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(inputs.cm11_adaptive_throttle)}
+                              onChange={(e) => handleInputChange('cm11_adaptive_throttle', e.target.checked)}
+                              className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                            />
+                            <span>Adaptive latency throttling</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <DirectoryPicker
                     label="Export Destination Directory"
