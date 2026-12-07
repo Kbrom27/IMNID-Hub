@@ -1846,6 +1846,82 @@ def _xlog(res: ExecResult, sev: str, code: str, r: Rec, detail: str) -> None:
                      "uuid": r.final_uuid, "detail": detail})
 
 
+_DUPLICATE_NAME_MARKERS: Tuple[str, ...] = (
+    "duplicate",
+    "already in use",
+    "duplicateconceptname",
+    "concept.name.duplicate",
+    "unique constraint",
+    "constraintviolation",
+    "same name",
+)
+
+
+def _is_duplicate_name_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(m in low for m in _DUPLICATE_NAME_MARKERS)
+
+
+def _find_existing_concept_by_name(api: ApiClient, name: str) -> Optional[Dict[str, Any]]:
+    """Probe OpenMRS (including retired concepts via includeAll=true) for a concept holding `name`."""
+    target = norm(name)
+    if not target:
+        return None
+    try:
+        q = urllib.parse.quote(name.strip(), safe="")
+        resp = api.get(
+            "/concept?q=%s&includeAll=true&v=custom:(uuid,display,retired,names:(name,voided,conceptNameType))" % q
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if resp.status != 200 or not isinstance(resp.data, dict):
+        return None
+    for item in (resp.data.get("results") or []):
+        if not isinstance(item, dict):
+            continue
+        disp = item.get("display") or ""
+        if disp and norm(disp) == target:
+            return item
+        for nm in (item.get("names") or []):
+            if not isinstance(nm, dict) or nm.get("voided"):
+                continue
+            if norm(nm.get("name") or "") == target:
+                return item
+    return None
+
+
+def _post_concept_checked(
+    api: ApiClient,
+    r: Rec,
+    payload: Dict[str, Any],
+    res: ExecResult,
+) -> Resp:
+    """POST /concept with safe GET-by-UUID verification on uncertain responses, preserving real HTTP errors."""
+    uncertain = False
+    try:
+        resp = api.post("/concept", payload)
+        if resp.status in (500, 502, 503, 504):
+            uncertain = True
+    except PostUncertain:
+        uncertain = True
+        resp = Resp(0)
+    if not uncertain:
+        return resp
+
+    orig_resp = resp
+    chk = api.get("/concept/%s?v=custom:(uuid,name:(name))" % r.final_uuid)
+    if chk.status == 200:
+        _xlog(res, "WARNING", "POST_VERIFIED_AFTER_ERROR", r,
+              "POST ended unclearly but the concept exists")
+        return Resp(201, chk.data)
+    if chk.status == 404:
+        if orig_resp.status != 0:
+            return orig_resp
+        return Resp(0, None, "POST failed; concept not created")
+    raise StopRun("Cannot tell whether '%s' was created (GET returned HTTP %s). "
+                  "Check the server before rerunning." % (r.final_name, chk.status))
+
+
 def execute_api(plan: Plan, api: ApiClient, state: State, maps: Dict[str, Dict[str, str]],
                 batch_size: int, batch_pause_s: float,
                 sleep: Callable[[float], None] = _default_sleep) -> ExecResult:
@@ -1872,25 +1948,11 @@ def execute_api(plan: Plan, api: ApiClient, state: State, maps: Dict[str, Dict[s
                       "state file has UUID %s for this name; dependents use it" % r.created_uuid)
             continue
         payload = build_payload(r, maps)
-        uncertain = False
-        try:
-            resp = api.post("/concept", payload)
-            if resp.status in (500, 502, 503, 504):
-                uncertain = True
-        except PostUncertain:
-            uncertain = True
-            resp = Resp(0)
-        if uncertain:                                   # never blind-retry: look first
-            chk = api.get("/concept/%s?v=custom:(uuid,name:(name))" % r.final_uuid)
-            if chk.status == 200:
-                resp = Resp(201, chk.data)
-                _xlog(res, "WARNING", "POST_VERIFIED_AFTER_ERROR", r,
-                      "POST ended unclearly but the concept exists")
-            elif chk.status == 404:
-                resp = Resp(0, None, "POST failed; concept not created")
-            else:
-                raise StopRun("Cannot tell whether '%s' was created (GET returned HTTP %s). "
-                              "Check the server before rerunning." % (r.final_name, chk.status))
+        resp = _post_concept_checked(api, r, payload, res)
+        # Transient network/gateway error confirmed NOT created (404): 1 safe retry
+        if resp.status in (0, 502, 503, 504):
+            sleep(min(2.0, max(0.5, float(batch_pause_s or 0.5))))
+            resp = _post_concept_checked(api, r, payload, res)
         if resp.status in (200, 201):
             got = (resp.data or {}).get("uuid", "") if isinstance(resp.data, dict) else ""
             if not got:
@@ -1920,14 +1982,32 @@ def execute_api(plan: Plan, api: ApiClient, state: State, maps: Dict[str, Dict[s
                 sleep(batch_pause_s)
             continue
         text = (resp.text or "").lower()
-        if resp.status == 400 and ("duplicate" in text or "already in use" in text):
-            res.replan_name = norm(r.final_name)
-            _xlog(res, "WARNING", "DUPLICATE_NAME_REPLAN", r,
-                  "server says the name exists (stale export); re-planning with this name taken")
-            return res
+        if resp.status in (400, 409, 500):
+            if _is_duplicate_name_error(text):
+                res.replan_name = norm(r.final_name)
+                detail = (
+                    "server returned HTTP %d indicating name '%s' already exists (retired or unexported); "
+                    "re-planning with this name taken" % (resp.status, r.final_name)
+                )
+                _xlog(res, "WARNING", "DUPLICATE_NAME_REPLAN", r, detail)
+                say("  re-planning '%s': %s" % (r.final_name, detail))
+                return res
+            hit = _find_existing_concept_by_name(api, r.final_name)
+            if hit is not None:
+                res.replan_name = norm(r.final_name)
+                detail = (
+                    "server already has concept '%s' (uuid=%s, retired=%s) not in active export; "
+                    "re-planning with this name taken"
+                    % (hit.get("display") or r.final_name, hit.get("uuid") or "?", bool(hit.get("retired")))
+                )
+                _xlog(res, "WARNING", "DUPLICATE_NAME_REPLAN", r, detail)
+                say("  re-planning '%s': %s" % (r.final_name, detail))
+                return res
         r.exec_status = "FAILED"
-        res.failed.append((r, "HTTP %s %s" % (resp.status, (resp.text or "")[:300])))
-        _xlog(res, "ERROR", "POST_FAILED", r, "HTTP %s %s" % (resp.status, (resp.text or "")[:300]))
+        err_msg = "HTTP %s %s" % (resp.status, (resp.text or "")[:300])
+        res.failed.append((r, err_msg))
+        _xlog(res, "ERROR", "POST_FAILED", r, err_msg)
+        say("  ERROR creating %s '%s': %s" % (r.kind, r.final_name, err_msg))
     return res
 
 
@@ -2477,7 +2557,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-MAX_REPLANS = 25
+MAX_REPLANS = 50
 
 
 def main(argv: Optional[List[str]] = None) -> int:

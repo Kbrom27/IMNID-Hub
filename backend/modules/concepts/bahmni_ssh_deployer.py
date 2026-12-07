@@ -1102,12 +1102,179 @@ def _read_container_file(
     return None
 
 
+_PROXY_CACHE_CONTAINER_KEYWORDS: Tuple[str, ...] = (
+    "proxy",
+    "bahmni-web",
+    "bahmni_web",
+    "httpd",
+    "apache",
+    "nginx",
+)
+_IMNID_FC_MARKER = "IMNID_FORM_CONDITIONS_START"
+
+
+def _file_has_imnid_fc_marker(path: Optional[str]) -> bool:
+    """Return True if a local `formConditions.js` file contains the IMNID merged block marker."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
+            return _IMNID_FC_MARKER in fh.read()
+    except OSError:
+        return False
+
+
+def _match_proxy_cache_containers(containers_seen: List[str]) -> List[str]:
+    """Select running Docker containers likely serving or caching `/bahmni_config` (proxy/web)."""
+    out: List[str] = []
+    for cname in (containers_seen or []):
+        clean = (cname or "").strip()
+        if not clean or clean in out:
+            continue
+        low = clean.lower()
+        if any(kw in low for kw in _PROXY_CACHE_CONTAINER_KEYWORDS):
+            out.append(clean)
+    return out
+
+
+def _flush_docker_proxy_caches(
+    cli: _SSHClient,
+    containers_seen: List[str],
+    use_sudo_docker: bool,
+) -> List[str]:
+    """Clear Apache `mod_cache_disk` (`/var/cache/mod_proxy`) inside running Bahmni proxy/web containers.
+
+    Bahmni's official `bahmni-proxy.conf` sets `CacheEnable disk /bahmni`,
+    `CacheEnable disk /openmrs/ws/rest/v1/concept`, and `CacheIgnoreCacheControl On`
+    with up to 24h expiry. Without clearing `/var/cache/mod_proxy/*`, browsers keep
+    receiving stale `formConditions.js` and `app.json` even after Ctrl+Shift+R.
+    Safe, zero-downtime operation (does not restart containers).
+    """
+    targets = _match_proxy_cache_containers(containers_seen)
+    if not targets:
+        return []
+    inner = (
+        "FLUSHED=0; "
+        "for D in /var/cache/mod_proxy /var/cache/httpd/proxy; do "
+        "if [ -d \"$D\" ]; then rm -rf \"$D\"/* 2>/dev/null || true; FLUSHED=1; fi; "
+        "done; "
+        "[ \"$FLUSHED\" = \"1\" ] && echo __IMNID_CACHE_OK__ || true"
+    )
+    q_inner = shlex.quote(inner)
+    parts: List[str] = []
+    for cname in targets:
+        qc = shlex.quote(cname)
+        parts.append(
+            f"OUT=$(docker exec -u 0 {qc} sh -c {q_inner} 2>/dev/null "
+            f"|| docker exec {qc} sh -c {q_inner} 2>/dev/null || true); "
+            f"case \"$OUT\" in *__IMNID_CACHE_OK__*) printf 'CACHE_FLUSHED=%s\\n' {qc};; esac"
+        )
+    try:
+        _, out, _ = cli.exec_privileged("; ".join(parts), use_sudo=use_sudo_docker)
+    except Exception:
+        return []
+    flushed: List[str] = []
+    for ln in (out or "").splitlines():
+        if ln.startswith("CACHE_FLUSHED="):
+            name = ln.split("=", 1)[1].strip()
+            if name and name not in flushed:
+                flushed.append(name)
+    return flushed
+
+
+def _build_centos_cache_flush_cmd() -> str:
+    """Clear Apache mod_cache_disk cache on CentOS bare-metal if present (safe no-op otherwise)."""
+    return (
+        "for D in /var/cache/mod_proxy /var/cache/httpd/proxy; do "
+        "if [ -d \"$D\" ]; then rm -rf \"$D\"/* 2>/dev/null || true; echo \"CACHE_FLUSHED=host:$D\"; fi; "
+        "done"
+    )
+
+
+def _sync_shadow_docker_web_containers(
+    cli: _SSHClient,
+    tgt: Dict[str, Any],
+    local_files: Dict[str, str],
+    remote_backup_dir: str,
+    token: str,
+) -> List[str]:
+    """If the live HTTP `/bahmni_config/.../formConditions.js` is still missing the IMNID marker
+    after deploying to `host_dir` and flushing proxy cache, detect any running web container
+    serving a separate/baked-in clinical config directory and sync the merged files into it."""
+    use_sudo_docker = bool(tgt.get("use_sudo_docker"))
+    already_container = tgt.get("container") if not tgt.get("host_dir") else None
+    web_cands = [
+        c for c in _match_proxy_cache_containers(tgt.get("containers_seen") or [])
+        if c != already_container
+    ]
+    if not web_cands or not local_files:
+        return []
+
+    staged: Dict[str, str] = {}
+    synced: List[str] = []
+    try:
+        for fn, lp in local_files.items():
+            if lp and os.path.isfile(lp):
+                tp = f"/tmp/imnid_websync_{token}_{fn}"
+                cli.upload_file(lp, tp)
+                staged[fn] = tp
+        if not staged:
+            return []
+
+        for cname in web_cands:
+            chit = _probe_container_clinical_dirs(
+                cli,
+                cname,
+                list(DOCKER_IN_CONTAINER_CLINICAL_DIRS),
+                use_sudo_docker=use_sudo_docker,
+                allow_find_fallback=False,
+            )
+            if not chit or not chit.get("path"):
+                continue
+            cdir = chit["path"].rstrip("/")
+            qc = shlex.quote(cname)
+            # Only sync if this container's formConditions.js is genuinely stale (lacks our marker)
+            check_cmd = (
+                f"docker exec {qc} sh -c "
+                + shlex.quote(f"grep -q {_IMNID_FC_MARKER} {shlex.quote(cdir + '/formConditions.js')} 2>/dev/null && echo HAS_IMNID=1 || echo HAS_IMNID=0")
+            )
+            _, chk_out, _ = cli.exec_privileged(check_cmd, use_sudo=use_sudo_docker)
+            if "HAS_IMNID=1" in (chk_out or ""):
+                continue
+
+            sub_bdir = f"{remote_backup_dir}/web_{re.sub(r'[^A-Za-z0-9_.-]+', '_', cname)}"
+            qsub = shlex.quote(sub_bdir)
+            bk_cmds = [f"mkdir -p {qsub}"]
+            cp_cmds: List[str] = []
+            for fn, tp in staged.items():
+                bk_cmds.append(f"docker cp {shlex.quote(f'{cname}:{cdir}/{fn}')} {qsub}/{shlex.quote(fn)} 2>/dev/null || true")
+                cp_cmds.append(
+                    f"chmod 0644 {shlex.quote(tp)} 2>/dev/null || true; "
+                    f"docker cp {shlex.quote(tp)} {shlex.quote(f'{cname}:{cdir}/{fn}')} "
+                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null "
+                    f"|| docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null || true)"
+                )
+            cli.exec_privileged("; ".join(bk_cmds), use_sudo=use_sudo_docker)
+            rc_cp, _, _ = cli.exec_privileged(" && ".join(cp_cmds), use_sudo=use_sudo_docker)
+            if rc_cp == 0:
+                synced.append(f"{cname}:{cdir}")
+    finally:
+        if staged:
+            try:
+                cli.exec("rm -f " + " ".join(shlex.quote(tp) for tp in staged.values()))
+            except Exception:
+                pass
+    return synced
+
+
 def _build_docker_verify_curl_cmd(
     verify_base_url: Optional[str] = None,
     include_dashboard: bool = False,
+    check_imnid_marker: bool = False,
 ) -> str:
     """Build a shell snippet checking HTTP(S) reachability of `app.json`, `formConditions.js`,
-    and optionally `dashboard.json` on CentOS or Ubuntu Docker."""
+    and optionally `dashboard.json` and live IMNID marker / implementation_config override status
+    on CentOS or Ubuntu Docker."""
     candidate_bases: List[str] = []
     if verify_base_url:
         raw = verify_base_url.strip()
@@ -1136,17 +1303,44 @@ def _build_docker_verify_curl_cmd(
     )
     dash_set = "HTTP_DASH=$C3; " if include_dashboard else ""
     dash_echo = "echo HTTP_DASH=$HTTP_DASH; " if include_dashboard else ""
+
+    if not check_imnid_marker:
+        return (
+            "if command -v curl >/dev/null 2>&1; then "
+            f"HTTP_APP=000; HTTP_FC=000; {dash_init}"
+            f"for B in {bases_list}; do "
+            "C1=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/app.json\" 2>/dev/null || echo 000); "
+            "C2=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/formConditions.js\" 2>/dev/null || echo 000); "
+            f"{dash_probe}"
+            f"if [ \"$C1\" = \"200\" ] || [ \"$C2\" = \"200\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}break; fi; "
+            f"if [ \"$HTTP_APP\" = \"000\" ] && [ \"$C1\" != \"000\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}fi; "
+            "done; "
+            f"echo HTTP_APP=$HTTP_APP; echo HTTP_FC=$HTTP_FC; {dash_echo}"
+            "fi"
+        )
+
     return (
         "if command -v curl >/dev/null 2>&1; then "
-        f"HTTP_APP=000; HTTP_FC=000; {dash_init}"
+        f"HTTP_APP=000; HTTP_FC=000; HTTP_FC_IMNID=0; HTTP_IMPL_FC=000; HTTP_IMPL_FC_OVERRIDES=0; {dash_init}"
+        "FC_TMP=/tmp/imnid_http_fc_$$.js; IMPL_TMP=/tmp/imnid_http_impl_$$.js; "
         f"for B in {bases_list}; do "
         "C1=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/app.json\" 2>/dev/null || echo 000); "
-        "C2=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/formConditions.js\" 2>/dev/null || echo 000); "
+        "C2=$(curl -sk --max-time 5 -o \"$FC_TMP\" -w '%{http_code}' \"$B/formConditions.js\" 2>/dev/null || echo 000); "
         f"{dash_probe}"
-        f"if [ \"$C1\" = \"200\" ] || [ \"$C2\" = \"200\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}break; fi; "
+        "if [ \"$C1\" = \"200\" ] || [ \"$C2\" = \"200\" ]; then "
+        f"HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}"
+        f"if [ \"$C2\" = \"200\" ] && grep -q '{_IMNID_FC_MARKER}' \"$FC_TMP\" 2>/dev/null; then HTTP_FC_IMNID=1; fi; "
+        "IB=\"${B%/bahmni_config/*}/implementation_config/openmrs/apps/clinical\"; "
+        "C4=$(curl -sk --max-time 5 -o \"$IMPL_TMP\" -w '%{http_code}' \"$IB/formConditions.js\" 2>/dev/null || echo 000); "
+        "HTTP_IMPL_FC=$C4; "
+        "if [ \"$C4\" = \"200\" ] && grep -Eq 'FormConditions\\.rules[[:space:]]*=' \"$IMPL_TMP\" 2>/dev/null "
+        f"&& ! grep -q '{_IMNID_FC_MARKER}' \"$IMPL_TMP\" 2>/dev/null; then HTTP_IMPL_FC_OVERRIDES=1; fi; "
+        "break; fi; "
         f"if [ \"$HTTP_APP\" = \"000\" ] && [ \"$C1\" != \"000\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}fi; "
         "done; "
-        f"echo HTTP_APP=$HTTP_APP; echo HTTP_FC=$HTTP_FC; {dash_echo}"
+        "rm -f \"$FC_TMP\" \"$IMPL_TMP\"; "
+        f"echo HTTP_APP=$HTTP_APP; echo HTTP_FC=$HTTP_FC; echo HTTP_FC_IMNID=$HTTP_FC_IMNID; "
+        f"echo HTTP_IMPL_FC=$HTTP_IMPL_FC; echo HTTP_IMPL_FC_OVERRIDES=$HTTP_IMPL_FC_OVERRIDES; {dash_echo}"
         "fi"
     )
 
@@ -1426,7 +1620,13 @@ def _deploy_configs_via_ssh_docker(
 
         used_sudo = False
         persistence_warning = ""
-        verify_curl = _build_docker_verify_curl_cmd(verify_base_url)
+        fc_has_imnid_marker = _file_has_imnid_fc_marker(merged_fc_path)
+        verify_curl = _build_docker_verify_curl_cmd(
+            verify_base_url,
+            check_imnid_marker=fc_has_imnid_marker,
+        )
+        proxy_cache_flushed: List[str] = []
+        synced_web_containers: List[str] = []
 
         if tgt["host_dir"]:
             # Host bind-mount or Docker named volume: backup + in-place write preserves inode for mounts!
@@ -1469,6 +1669,12 @@ def _deploy_configs_via_ssh_docker(
                 raise RuntimeError(
                     f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}{rb_note}"
                 )
+
+            # Clear Apache mod_cache_disk (/var/cache/mod_proxy) inside proxy/web containers so browsers
+            # immediately receive the updated formConditions.js & app.json instead of stale cached copies.
+            proxy_cache_flushed = _flush_docker_proxy_caches(
+                cli, tgt.get("containers_seen") or [], use_sudo_docker=bool(tgt.get("use_sudo_docker"))
+            )
 
             verify_cmds = [
                 f"ls -la {qhdir}/app.json {qhdir}/formConditions.js 2>/dev/null || true",
@@ -1530,6 +1736,10 @@ def _deploy_configs_via_ssh_docker(
                     f"Docker container deployment ('docker cp') failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{rb_note}"
                 )
 
+            proxy_cache_flushed = _flush_docker_proxy_caches(
+                cli, tgt.get("containers_seen") or [], use_sudo_docker=bool(tgt.get("use_sudo_docker"))
+            )
+
             # Verify JSON inside host by reading back from container into /tmp check
             vtmp = f"/tmp/imnid_verify_{token}_app.json"
             verify_cmds = [
@@ -1560,10 +1770,45 @@ def _deploy_configs_via_ssh_docker(
                     "was detected. Changes take effect immediately, but recreating this container without a volume would reset them."
                 )
 
+        # Self-healing check: if live HTTP /bahmni_config/.../formConditions.js returned 200
+        # WITHOUT IMNID_FORM_CONDITIONS_START even after flushing proxy caches, the web container
+        # (e.g. bahmni-web) is serving a separate/baked-in copy instead of the discovered host mount.
+        # Sync our merged files into that web container, re-flush proxy cache, and re-verify HTTP.
+        if (
+            fc_has_imnid_marker
+            and "HTTP_FC=200" in out2
+            and "HTTP_FC_IMNID=0" in out2
+        ):
+            local_sync_map: Dict[str, str] = {}
+            if merged_app_path and os.path.isfile(merged_app_path):
+                local_sync_map["app.json"] = merged_app_path
+            if merged_fc_path and os.path.isfile(merged_fc_path):
+                local_sync_map["formConditions.js"] = merged_fc_path
+            synced_web_containers = _sync_shadow_docker_web_containers(
+                cli, tgt, local_sync_map, remote_backup_dir, token
+            )
+            if synced_web_containers:
+                extra_flushed = _flush_docker_proxy_caches(
+                    cli, tgt.get("containers_seen") or [], use_sudo_docker=bool(tgt.get("use_sudo_docker"))
+                )
+                for fc_name in extra_flushed:
+                    if fc_name not in proxy_cache_flushed:
+                        proxy_cache_flushed.append(fc_name)
+                _, out_recheck, _ = cli.exec_privileged(verify_curl, use_sudo=used_sudo)
+                if out_recheck:
+                    out2 = out2.rstrip() + "\n" + out_recheck
+
     kv: Dict[str, str] = {}
     ls_lines: List[str] = []
     for ln in out2.splitlines():
-        if ln.startswith(("JSON_VALID=", "HTTP_APP=", "HTTP_FC=")):
+        if ln.startswith((
+            "JSON_VALID=",
+            "HTTP_APP=",
+            "HTTP_FC=",
+            "HTTP_FC_IMNID=",
+            "HTTP_IMPL_FC=",
+            "HTTP_IMPL_FC_OVERRIDES=",
+        )):
             k, v = ln.split("=", 1)
             kv[k.strip()] = v.strip()
         elif ln.strip():
@@ -1575,6 +1820,24 @@ def _deploy_configs_via_ssh_docker(
             f"Deployed app.json failed JSON validation on {clean_host}. "
             f"Original backup is preserved at {remote_backup_dir}."
         )
+
+    http_fc_imnid_verified: Optional[bool] = None
+    if "HTTP_FC_IMNID" in kv:
+        http_fc_imnid_verified = kv.get("HTTP_FC_IMNID") == "1"
+
+    fc_warnings: List[str] = []
+    if fc_has_imnid_marker and kv.get("HTTP_FC") == "200" and http_fc_imnid_verified is False:
+        fc_warnings.append(
+            "Live HTTP /bahmni_config/openmrs/apps/clinical/formConditions.js returned HTTP 200 "
+            "but did NOT contain IMNID_FORM_CONDITIONS_START. Another container, volume, or reverse-proxy "
+            "cache may still be serving an older copy of formConditions.js."
+        )
+    if kv.get("HTTP_IMPL_FC_OVERRIDES") == "1":
+        fc_warnings.append(
+            "Server also serves /implementation_config/openmrs/apps/clinical/formConditions.js which "
+            "reassigns Bahmni.ConceptSet.FormConditions.rules after /bahmni_config loads and may hide IMNID skip patterns."
+        )
+    fc_verification_warning = " ".join(fc_warnings)
 
     return {
         "ok": True,
@@ -1594,6 +1857,10 @@ def _deploy_configs_via_ssh_docker(
         "json_valid": json_valid,
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),
+        "http_fc_imnid_verified": http_fc_imnid_verified,
+        "proxy_cache_flushed": proxy_cache_flushed,
+        "synced_web_containers": synced_web_containers,
+        "fc_verification_warning": fc_verification_warning,
         "ls_output": "\n".join(ls_lines),
     }
 
@@ -2565,6 +2832,15 @@ def _build_windows_http_verify_ps(verify_base_url: Optional[str]) -> str:
     cands_ps = ", ".join(_ps_quote(c) for c in candidates[:6])
     return (
         "$ErrorActionPreference = 'Continue'\n"
+        + _windows_find_docker_ps_snippet() + "\n"
+        "if ($dockerExe) {\n"
+        "  $pNames = @(& $dockerExe ps --format '{{.Names}}' 2>$null | Where-Object { $_ -match '(?i)(proxy|bahmni[-_]web|httpd|apache|nginx)' })\n"
+        "  foreach ($pn in $pNames) {\n"
+        "    if (-not $pn) { continue }\n"
+        "    $fOut = [string](& $dockerExe exec -u 0 $pn sh -c 'F=0; for D in /var/cache/mod_proxy /var/cache/httpd/proxy; do if [ -d \"$D\" ]; then rm -rf \"$D\"/* 2>/dev/null || true; F=1; fi; done; [ \"$F\" = \"1\" ] && echo __OK__ || true' 2>$null)\n"
+        "    if ($fOut -match '__OK__') { Write-Output \"CACHE_FLUSHED=$pn\" }\n"
+        "  }\n"
+        "}\n"
         f"$verifyBases = @({cands_ps})\n"
         "$httpApp = ''; $httpFc = ''; $hitVb = ''\n"
         "$hasCurl = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)\n"
@@ -2796,8 +3072,13 @@ def _deploy_configs_via_ssh_windows_docker(
         return res
 
     kv: Dict[str, str] = {}
+    proxy_cache_flushed: List[str] = []
     for ln in out2.splitlines():
-        if ln.startswith(("BACKUP_DIR=", "JSON_VALID=", "HTTP_APP=", "HTTP_FC=")):
+        if ln.startswith("CACHE_FLUSHED="):
+            cn = ln.split("=", 1)[1].strip()
+            if cn and cn not in proxy_cache_flushed:
+                proxy_cache_flushed.append(cn)
+        elif ln.startswith(("BACKUP_DIR=", "JSON_VALID=", "HTTP_APP=", "HTTP_FC=")):
             k, v = ln.split("=", 1)
             kv[k.strip()] = v.strip()
 
@@ -2828,6 +3109,7 @@ def _deploy_configs_via_ssh_windows_docker(
         "json_valid": json_valid,
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),
+        "proxy_cache_flushed": proxy_cache_flushed,
         "ls_output": "",
     }
 
@@ -3136,9 +3418,14 @@ def deploy_configs_via_ssh(
                 f"Remote deployment command failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{hint}{rb_note}"
             )
 
-        # 3. Verify JSON syntax & Apache HTTPS serving on the remote server (honors verify_base_url)
-        verify_curl = _build_docker_verify_curl_cmd(verify_base_url)
+        # 3. Clear Apache mod_cache_disk if present & verify JSON syntax + live HTTP serving
+        fc_has_imnid_marker = _file_has_imnid_fc_marker(merged_fc_path)
+        verify_curl = _build_docker_verify_curl_cmd(
+            verify_base_url,
+            check_imnid_marker=fc_has_imnid_marker,
+        )
         verify_cmds = [
+            _build_centos_cache_flush_cmd(),
             f"ls -laZ {qdir}/app.json {qdir}/formConditions.js 2>/dev/null || ls -la {qdir}/app.json {qdir}/formConditions.js 2>/dev/null || true",
             f"{_posix_json_check_cmd(f'{qdir}/app.json')} && echo JSON_VALID=1 || echo JSON_VALID=0",
             verify_curl,
@@ -3163,8 +3450,20 @@ def deploy_configs_via_ssh(
 
     kv: Dict[str, str] = {}
     ls_lines: List[str] = []
+    proxy_cache_flushed: List[str] = []
     for ln in out2.splitlines():
-        if ln.startswith(("JSON_VALID=", "HTTP_APP=", "HTTP_FC=")):
+        if ln.startswith("CACHE_FLUSHED="):
+            cname = ln.split("=", 1)[1].strip()
+            if cname and cname not in proxy_cache_flushed:
+                proxy_cache_flushed.append(cname)
+        elif ln.startswith((
+            "JSON_VALID=",
+            "HTTP_APP=",
+            "HTTP_FC=",
+            "HTTP_FC_IMNID=",
+            "HTTP_IMPL_FC=",
+            "HTTP_IMPL_FC_OVERRIDES=",
+        )):
             k, v = ln.split("=", 1)
             kv[k.strip()] = v.strip()
         elif ln.strip():
@@ -3175,6 +3474,21 @@ def deploy_configs_via_ssh(
         raise RuntimeError(
             f"Deployed app.json failed JSON validation on {clean_host}. "
             f"Original backup is preserved at {remote_backup_dir}."
+        )
+
+    http_fc_imnid_verified: Optional[bool] = None
+    if "HTTP_FC_IMNID" in kv:
+        http_fc_imnid_verified = kv.get("HTTP_FC_IMNID") == "1"
+    fc_warnings: List[str] = []
+    if fc_has_imnid_marker and kv.get("HTTP_FC") == "200" and http_fc_imnid_verified is False:
+        fc_warnings.append(
+            "Live HTTP /bahmni_config/openmrs/apps/clinical/formConditions.js returned HTTP 200 "
+            "but did NOT contain IMNID_FORM_CONDITIONS_START."
+        )
+    if kv.get("HTTP_IMPL_FC_OVERRIDES") == "1":
+        fc_warnings.append(
+            "Server also serves /implementation_config/openmrs/apps/clinical/formConditions.js which "
+            "reassigns Bahmni.ConceptSet.FormConditions.rules after /bahmni_config loads."
         )
 
     return {
@@ -3189,6 +3503,10 @@ def deploy_configs_via_ssh(
         "json_valid": json_valid,
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),
+        "http_fc_imnid_verified": http_fc_imnid_verified,
+        "proxy_cache_flushed": proxy_cache_flushed,
+        "synced_web_containers": [],
+        "fc_verification_warning": " ".join(fc_warnings),
         "ls_output": "\n".join(ls_lines),
     }
 
@@ -3603,6 +3921,9 @@ def deploy_clinical_files_via_ssh(
                     raise RuntimeError(
                         f"Ubuntu Docker config deployment failed (exit {rc_inst}): {(err_inst or out_inst).strip()}.{rb_note}"
                     )
+                _flush_docker_proxy_caches(
+                    cli, tgt.get("containers_seen") or [], use_sudo_docker=bool(tgt.get("use_sudo_docker"))
+                )
                 json_checks = [
                     _posix_json_check_cmd(f"{qhdir}/{fn}")
                     for fn in json_files

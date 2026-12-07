@@ -131,6 +131,8 @@ class _PlanNameIndex:
         self.global_questions: Dict[str, List[Tuple[str, str, str]]] = {}
         self.global_sets: Dict[str, List[Tuple[str, str]]] = {}
         self.global_answers: Dict[Tuple[str, str], str] = {}
+        self.global_answer_shorts: Dict[Tuple[str, str], str] = {}
+        self.form_answer_shorts: Dict[str, Dict[Tuple[str, str], str]] = {}
         self.global_member_refs: Dict[str, List[Tuple[str, str, str, str]]] = {}
         self._build()
 
@@ -190,7 +192,11 @@ class _PlanNameIndex:
                     for ref in c.refs:
                         ans_fin = self._ref_final_name(ref)
                         if ans_fin:
-                            self.global_answers[(orig_k, _norm(ref.name))] = ans_fin
+                            ak = _norm(ref.name)
+                            self.global_answers[(orig_k, ak)] = ans_fin
+                            ans_short = self._ref_short_name(ref)
+                            if ans_short:
+                                self.global_answer_shorts[(orig_k, ak)] = ans_short
 
         # 2. Form-scoped DFS trees for every top-level form
         for root in plan.primaries():
@@ -224,12 +230,16 @@ class _PlanNameIndex:
                             self._add_member(fidx.members, rk, (role, ref.entry.name, dt))
                 elif c.kind == "concept" and c.dtype == "Coded":
                     q_names = {_norm(c.row.name)} | {_norm(ar.name) for ar in getattr(c, "rows", [])}
+                    f_shorts = self.form_answer_shorts.setdefault(_norm(root.row.name), {})
                     for ref in c.refs:
                         ans_fin = self._ref_final_name(ref)
                         if ans_fin:
                             ak = _norm(ref.name)
+                            ans_short = self._ref_short_name(ref)
                             for qk in q_names:
                                 fidx.answers[(qk, ak)] = ans_fin
+                                if ans_short:
+                                    f_shorts[(qk, ak)] = ans_short
 
             dfs(root)
             self.form_trees[_norm(root.row.name)] = fidx
@@ -242,6 +252,30 @@ class _PlanNameIndex:
             return tc.final_name if tc.final_name and tc.action != "ERROR" else None
         if ref.kind == "srv" and ref.entry is not None:
             return ref.entry.name
+        return None
+
+    def _ref_short_name(self, ref: Any) -> Optional[str]:
+        """Return an answer concept's Bahmni shortName (if distinct from fully specified name).
+
+        Bahmni's `<concept-dropdown>` sets `answer.name = concept.shortName || concept.name`,
+        so reused hospital answers with a short name (e.g. `Amikacin` -> `AMK`) pass the short
+        name into `formFieldValues` when selected.
+        """
+        if ref.kind == "rec" and ref.rec is not None:
+            tc = self.plan.canon(ref.rec)
+            if not tc.final_name or tc.action == "ERROR":
+                return None
+            if tc.action == "REUSE" and getattr(tc, "matched", None):
+                exp = getattr(self.plan, "export", None)
+                by_uuid = getattr(exp, "by_uuid", None) or {}
+                srv = by_uuid.get(str(tc.matched).lower())
+                if srv is not None and getattr(srv, "short", ""):
+                    return str(srv.short).strip() or None
+            row_short = getattr(getattr(tc, "row", None), "short", "") or ""
+            return str(row_short).strip() or None
+        if ref.kind == "srv" and ref.entry is not None:
+            srv_short = getattr(ref.entry, "short", "") or ""
+            return str(srv_short).strip() or None
         return None
 
     def resolve_form_name(self, orig_form: str) -> Tuple[str, bool]:
@@ -340,6 +374,20 @@ class _PlanNameIndex:
         if (qk, ak) in self.global_answers:
             return self.global_answers[(qk, ak)], True
         return orig_ans, False
+
+    def resolve_answer_short(
+        self,
+        orig_q: str,
+        orig_ans: str,
+        form_keys: List[str],
+    ) -> Optional[str]:
+        qk = _norm(orig_q)
+        ak = _norm(orig_ans)
+        for fk in form_keys:
+            f_shorts = self.form_answer_shorts.get(fk)
+            if f_shorts and (qk, ak) in f_shorts:
+                return f_shorts[(qk, ak)]
+        return self.global_answer_shorts.get((qk, ak))
 
     def resolve_section_trigger(
         self,
@@ -594,6 +642,14 @@ def rewrite_form_conditions(
                     new_names[code] = final_ans
                     if final_low != ans_low:
                         legacy_aliases.append((ans_low, code))
+                    ans_short = (
+                        index.resolve_answer_short(orig_q, orig_display, form_keys)
+                        or index.resolve_answer_short(orig_q, ans_low, form_keys)
+                    )
+                    if ans_short:
+                        short_low = ans_short.strip().lower()
+                        if short_low and short_low != final_low and short_low != ans_low:
+                            legacy_aliases.append((short_low, code))
                     status = "RENAMED" if (final_low != ans_low or final_ans != orig_display) else "UNCHANGED"
                     entries.append(RewriteEntry(
                         file="formConditions.js",

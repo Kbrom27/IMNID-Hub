@@ -1725,17 +1725,35 @@ def run_legacy21_bulk_import_worker(
                                 verify_base_url=base_url,
                             )
                             ctx.artifacts["ssh_deployment"] = dep
+                            cache_note = (
+                                f" | proxy cache flushed ({', '.join(dep['proxy_cache_flushed'])})"
+                                if dep.get("proxy_cache_flushed")
+                                else ""
+                            )
+                            imnid_live_note = (
+                                f" | IMNID rules live={dep['http_fc_imnid_verified']}"
+                                if dep.get("http_fc_imnid_verified") is not None
+                                else ""
+                            )
+                            sync_note = (
+                                f" | synced web container(s): {', '.join(dep['synced_web_containers'])}"
+                                if dep.get("synced_web_containers")
+                                else ""
+                            )
                             dep_line = (
                                 f"SSH clinical config deploy [{platform_label}] succeeded on {dep['host']}:{dep['remote_clinical_dir']} "
                                 f"({', '.join(dep['deployed_files'])}) | remote backup: {dep['remote_backup_dir']} | "
                                 f"JSON valid={dep['json_valid']} | HTTP app.json={dep['http_app_status'] or 'n/a'}, "
-                                f"formConditions.js={dep['http_fc_status'] or 'n/a'}"
+                                f"formConditions.js={dep['http_fc_status'] or 'n/a'}{imnid_live_note}{cache_note}{sync_note}"
                             )
                             ctx.log(dep_line)
                             _append_summary_line(job_dest_dir / "summary.txt", dep_line)
                             if dep.get("persistence_warning"):
                                 ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
                                 _append_summary_line(job_dest_dir / "summary.txt", f"NOTE (Docker): {dep['persistence_warning']}")
+                            if dep.get("fc_verification_warning"):
+                                ctx.log(f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
+                                _append_summary_line(job_dest_dir / "summary.txt", f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
                         else:
                             warn_msg = "WARNING: No merged app.json or formConditions.js available to deploy via SSH."
                             ctx.log(warn_msg)
@@ -2385,14 +2403,32 @@ def run_legacy21_config_merge_worker(
                     verify_base_url=resolved_base_url or base_url or saved_rest_url or None,
                 )
                 ctx.artifacts["ssh_deployment"] = dep
+                cache_note = (
+                    f" | proxy cache flushed ({', '.join(dep['proxy_cache_flushed'])})"
+                    if dep.get("proxy_cache_flushed")
+                    else ""
+                )
+                imnid_live_note = (
+                    f" | IMNID rules live={dep['http_fc_imnid_verified']}"
+                    if dep.get("http_fc_imnid_verified") is not None
+                    else ""
+                )
+                sync_note = (
+                    f" | synced web container(s): {', '.join(dep['synced_web_containers'])}"
+                    if dep.get("synced_web_containers")
+                    else ""
+                )
                 ctx.log(
                     f"SSH deployment [{platform_label}] succeeded on {dep['host']} ({dep.get('display_target') or dep['remote_clinical_dir']}): "
                     f"deployed {', '.join(dep['deployed_files'])} | "
                     f"remote backup: {dep['remote_backup_dir']} | JSON valid={dep['json_valid']} | "
                     f"HTTP app.json={dep['http_app_status'] or 'n/a'}, formConditions.js={dep['http_fc_status'] or 'n/a'}"
+                    f"{imnid_live_note}{cache_note}{sync_note}"
                 )
                 if dep.get("persistence_warning"):
                     ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
+                if dep.get("fc_verification_warning"):
+                    ctx.log(f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
         elif source_mode == "ssh":
             ctx.log("SSH Dry-Run complete: remote server was NOT modified. Enable 'Deploy via SSH' to apply.")
 

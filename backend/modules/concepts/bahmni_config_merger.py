@@ -363,6 +363,8 @@ def fetch_live_bahmni_configs(
 def merge_app_json(
     existing_app_text: str,
     new_ui_text: str,
+    *,
+    imnid_form_names: Optional[List[str]] = None,
 ) -> Tuple[str, List[MergeEntry], Dict[str, int]]:
     """Merge `conceptSetUI.json` entries into `app.json['config']['conceptSetUI']`."""
     app_data = json.loads(existing_app_text.lstrip("\ufeff"))
@@ -471,9 +473,16 @@ def merge_app_json(
                     break
     if inner_section_bases:
         new_ui_lower = {k.strip().lower() for k in new_ui}
+        imnid_form_exact = {n.strip() for n in (imnid_form_names or []) if isinstance(n, str) and n.strip()}
         for existing_k in list(merged_ui.keys()):
             ek_low = existing_k.strip().lower()
             if ek_low in inner_section_bases and ek_low not in new_ui_lower:
+                # If we know the exact IMNID form names for this deployment, never strip
+                # `allowAddMore` from a pre-existing hospital form that IMNID renamed around
+                # (e.g. hospital's "Medication Administration Record" vs IMNID's
+                # "Medication Administration record form").
+                if imnid_form_exact and existing_k.strip() not in imnid_form_exact:
+                    continue
                 ev = merged_ui.get(existing_k)
                 if isinstance(ev, dict) and ev.get("allowAddMore") is True:
                     updated = {fk: fv for fk, fv in ev.items() if fk != "allowAddMore"}
@@ -978,7 +987,22 @@ def write_merged_configs(
             _atomic_write_text(backup_app, existing_app_text)
             res.backup_app_path = backup_app
 
-            merged_app_text, ui_entries, ui_stats = merge_app_json(existing_app_text, new_ui_text)
+            imnid_fnames_for_app: Optional[List[str]] = None
+            if new_fc_text:
+                m_fnames_app = _IMNID_FORM_NAMES_RE.search(new_fc_text)
+                if m_fnames_app:
+                    try:
+                        parsed_fn = json.loads(m_fnames_app.group(1))
+                        if isinstance(parsed_fn, list):
+                            imnid_fnames_for_app = [str(x) for x in parsed_fn if isinstance(x, str) and x.strip()]
+                    except ValueError:
+                        imnid_fnames_for_app = None
+
+            merged_app_text, ui_entries, ui_stats = merge_app_json(
+                existing_app_text,
+                new_ui_text,
+                imnid_form_names=imnid_fnames_for_app,
+            )
             merged_app = os.path.join(merged_dir, "app.json")
             _atomic_write_text(merged_app, merged_app_text)
             res.merged_app_path = merged_app

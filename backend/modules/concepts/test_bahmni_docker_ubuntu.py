@@ -1115,6 +1115,113 @@ console.log('NODE_SKIP_RULES_OK:{case_name}');
         self.assertEqual(Path(r1["filepath"]).read_text(encoding="utf-8"), "// hospital rules\n")
         self.assertEqual(Path(r2["filepath"]).read_text(encoding="utf-8"), "// imnid rules\n")
 
+    def test_ubuntu_docker_flushes_proxy_cache_syncs_shadow_web_container_and_flags_impl_override(self):
+        """Ubuntu Docker deploy must:
+        1) flush Apache mod_cache_disk (/var/cache/mod_proxy) inside proxy/web containers,
+        2) verify IMNID_FORM_CONDITIONS_START over live HTTP (not just HTTP 200),
+        3) self-heal by syncing into bahmni-web if host_dir did not serve live formConditions.js,
+        4) warn if /implementation_config/.../formConditions.js overrides FormConditions.rules.
+        """
+        priv_cmds = []
+        mounts_openmrs = [
+            {
+                "Type": "bind",
+                "Source": "/opt/emr/config",
+                "Destination": "/etc/bahmni_config",
+                "RW": True,
+            }
+        ]
+        target_host_dir = "/opt/emr/config/openmrs/apps/clinical"
+
+        class ShadowWebDockerSSH:
+            def __init__(self, *a, **kw):
+                self.synced = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def upload_file(self, lp, rp):
+                pass
+
+            def exec(self, cmd, stdin_data=None, get_pty=False):
+                if "HAS_DOCKER=" in cmd:
+                    return 0, "HOST=boru-emr\nUID_NUM=1000\nHAS_DOCKER=1\nDOCKER_OK=1\n", ""
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "BACKUP_DIR=/home/bmh/bahmni_config_backup_20261207\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo=False):
+                priv_cmds.append(script)
+                if script == "true" or "docker ps -q >/dev/null" in script:
+                    return 0, "", ""
+                if "docker inspect --format" in script:
+                    # bahmni-web has NO host mount (baked config), proxy caches /bahmni, openmrs mounts /opt/emr/config
+                    return 0, (
+                        f"/bahmni-web\tbahmni/bahmni-web:latest\t[]\n"
+                        f"/bahmni-proxy\tbahmni/proxy:latest\t[]\n"
+                        f"/openmrs\tbahmni/openmrs:latest\t{json.dumps(mounts_openmrs)}\n"
+                    ), ""
+                if "CHIT\\t" in script and "bahmni-web" in script:
+                    return 0, "CHIT\t0\t/usr/local/apache2/htdocs/bahmni_config/openmrs/apps/clinical\t21547\t27268\n", ""
+                if "HIT\\t" in script and "CHIT\\t" not in script:
+                    if target_host_dir in script:
+                        return 0, f"HIT\t0\t{target_host_dir}\t21547\t27268\t1\n", ""
+                    return 0, "", ""
+                if "__IMNID_CACHE_OK__" in script:
+                    return 0, "CACHE_FLUSHED=bahmni-proxy\n", ""
+                if "HAS_IMNID=1" in script:
+                    return 0, "HAS_IMNID=0\n", ""
+                if "docker cp" in script and "bahmni-web:/usr/local/apache2/htdocs/bahmni_config" in script:
+                    self.synced = True
+                    return 0, "", ""
+                if "HTTP_FC_IMNID=" in script:
+                    if not self.synced:
+                        # Before shadow sync: HTTP 200, but stale (HTTP_FC_IMNID=0)
+                        return 0, (
+                            "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\n"
+                            "HTTP_FC_IMNID=0\nHTTP_IMPL_FC=404\nHTTP_IMPL_FC_OVERRIDES=0\n"
+                        ), ""
+                    # After shadow sync + second cache flush: live verified AND test impl_config override warning!
+                    return 0, (
+                        "HTTP_APP=200\nHTTP_FC=200\n"
+                        "HTTP_FC_IMNID=1\nHTTP_IMPL_FC=200\nHTTP_IMPL_FC_OVERRIDES=1\n"
+                    ), ""
+                return 0, "", ""
+
+        with tempfile.TemporaryDirectory() as td:
+            app_p = os.path.join(td, "app.json")
+            fc_p = os.path.join(td, "formConditions.js")
+            Path(app_p).write_text('{"id":"bahmni.clinical","config":{"conceptSetUI":{}}}', encoding="utf-8")
+            Path(fc_p).write_text(
+                "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+                "// === IMNID_FORM_CONDITIONS_START ===\n"
+                "// === IMNID_FORM_CONDITIONS_END ===\n",
+                encoding="utf-8",
+            )
+            with patch.object(Ssh, "_SSHClient", ShadowWebDockerSSH):
+                dep = Ssh.deploy_configs_via_ssh(
+                    "192.168.10.5",
+                    "bmh",
+                    " ",
+                    merged_app_path=app_p,
+                    merged_fc_path=fc_p,
+                    deployment_type="docker",
+                    verify_base_url="http://192.168.10.5/openmrs",
+                )
+
+        self.assertTrue(dep["ok"])
+        self.assertEqual(dep["proxy_cache_flushed"], ["bahmni-proxy"])
+        self.assertEqual(
+            dep["synced_web_containers"],
+            ["bahmni-web:/usr/local/apache2/htdocs/bahmni_config/openmrs/apps/clinical"],
+        )
+        self.assertTrue(dep["http_fc_imnid_verified"])
+        self.assertIn("/implementation_config/openmrs/apps/clinical/formConditions.js", dep["fc_verification_warning"])
+        self.assertTrue(any("/var/cache/mod_proxy" in c for c in priv_cmds))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -249,13 +249,25 @@ export const JobHistory = () => {
       }
     };
 
+    const formatLogEntry = (raw) => {
+      if (!raw) return '';
+      if (typeof raw === 'string') return raw;
+      const item = raw.item && typeof raw.item === 'object' ? raw.item : raw;
+      if (item && typeof item === 'object' && item.text) {
+        if (item.timestamp && item.level) {
+          return `[${item.timestamp}] [${item.level}] ${item.text}`;
+        }
+        return String(item.text);
+      }
+      return String(raw.line || raw.text || raw.message || '');
+    };
+
     es.onmessage = (event) => {
       try {
         const parsed = JSON.parse(event.data);
-        if (parsed.type === 'log') {
-          const line = typeof parsed.data === 'string' ? parsed.data : parsed.data?.line || JSON.stringify(parsed.data);
-          setLiveLogs((prev) => [...prev, line]);
-        } else if (parsed.type === 'progress') {
+        // Backend emits every log line both as named `event: log` and unnamed `data: {type: 'log'}`.
+        // Handle logs strictly in the named `log` listener below to avoid duplicate raw-JSON lines.
+        if (parsed.type === 'progress') {
           setLiveState((prev) => ({ ...(prev || {}), ...(parsed.data || parsed) }));
         } else if (parsed.type === 'state' || parsed.type === 'status') {
           applyStateUpdate(parsed.data || parsed);
@@ -268,7 +280,8 @@ export const JobHistory = () => {
     es.addEventListener('log', (event) => {
       try {
         const data = JSON.parse(event.data);
-        setLiveLogs((prev) => [...prev, data.line || event.data]);
+        const line = formatLogEntry(data);
+        if (line) setLiveLogs((prev) => [...prev, line]);
       } catch {
         if (event.data) setLiveLogs((prev) => [...prev, event.data]);
       }

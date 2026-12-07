@@ -538,6 +538,85 @@ Bahmni.ConceptSet.FormConditions.rules = (function () {
             self.assertEqual(rc2, 0)
             self.assertFalse(os.path.exists(os.path.join(out_without, "config")))
 
+    def test_reused_answer_short_name_added_as_alias_and_hospital_allow_add_more_preserved(self):
+        """Reused hospital answer shortNames (e.g. Amikacin -> AMK) must be aliased in C[q].codes
+        so Bahmni conceptDropdown triggers skip logic; merge_app_json must never strip allowAddMore
+        from a hospital's own pre-existing form when IMNID renamed its form around a collision."""
+        from backend.modules.concepts import bahmni_config_merger as M
+        from backend.modules.concepts import bahmni_config_rewriter as R
+
+        tree = {
+            "Med/concepts.csv": ("concept", [
+                C(1, "Amikacin", "N/A"),
+                C(2, "If yes - select antibiotic(s)", "Coded", ["Amikacin"]),
+                C(3, "Date of Amikacin administration", "Date"),
+            ]),
+            "Med/concept_sets.csv": ("set", [
+                S(10, "Medication and Intervention", ["If yes - select antibiotic(s)", "Date of Amikacin administration"]),
+            ]),
+        }
+        # Server already has Amikacin with short_name = "AMK"
+        ex = B.ServerExport.from_rows([{
+            "EMR Concept Fully Specified Name": "Amikacin",
+            "EMR Concept short name": "AMK",
+            "EMR Concept UUID": uid(777),
+            "EMR concept Data Type": "N/A",
+            "EMR Options (Answers)": "",
+        }])
+        with tempfile.TemporaryDirectory() as td:
+            for rel, (kind, rows) in tree.items():
+                write_file(td, rel, kind, rows)
+            rows = B.scan_folder(td, [])
+        plan = B.Plan(rows, ex, B.LiveReads(None, 0), False)
+        idx = R._PlanNameIndex(plan)
+        entries = []
+        base_fc = (
+            "Bahmni.ConceptSet.FormConditions.rules = (function () {\n"
+            "  var C = {\n"
+            "   \"If yes - select antibiotic(s)\": {\n"
+            "    \"codes\": {\"amikacin\": \"3\"},\n"
+            "    \"names\": {\"3\": \"Amikacin\"},\n"
+            "    \"t\": \"m\"\n"
+            "   }\n"
+            "  };\n"
+            "  var P = {};\n"
+            "  P[\"Date of Amikacin administration\"] = function (f, fn) { return (!vp(gv(f,\"If yes - select antibiotic(s)\"),\".*\\\\b3\\\\b.*\")); };\n"
+            "  return {\n"
+            "    \"If yes - select antibiotic(s)\": function (formName, f) { var c = { show: [], hide: [] }; ap(c, formName, f, \"Date of Amikacin administration\", P[\"Date of Amikacin administration\"]); return c; }\n"
+            "  };\n"
+            "})();\n"
+        )
+        out_fc = R.rewrite_form_conditions(base_fc, idx, entries)
+        self.assertIn('"amikacin": "3"', out_fc)
+        self.assertIn('"amk": "3"', out_fc)
+
+        # Hospital owns "Medication Administration Record" with allowAddMore: true, while IMNID
+        # renamed its own form to "Medication Administration record form" (with inner Section).
+        # Hospital's form MUST keep allowAddMore: true; IMNID's own "APH CHART" gets cleaned up!
+        hosp_app = json.dumps({
+            "id": "bahmni.clinical",
+            "config": {
+                "conceptSetUI": {
+                    "Medication Administration Record": {"allowAddMore": True},
+                    "APH CHART": {"allowAddMore": True},
+                }
+            }
+        })
+        imnid_ui = json.dumps({
+            "Medication Administration record Section": {"allowAddMore": True},
+            "APH CHART Section": {"allowAddMore": True},
+        })
+        merged_txt, _, _ = M.merge_app_json(
+            hosp_app,
+            imnid_ui,
+            imnid_form_names=["Medication Administration record form", "APH CHART"],
+        )
+        merged_ui = json.loads(merged_txt)["config"]["conceptSetUI"]
+        self.assertEqual(merged_ui.get("Medication Administration Record"), {"allowAddMore": True})
+        self.assertNotIn("APH CHART", merged_ui)
+        self.assertEqual(merged_ui.get("APH CHART Section"), {"allowAddMore": True})
+        self.assertEqual(merged_ui.get("Medication Administration record Section"), {"allowAddMore": True})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -932,6 +932,124 @@ class ObsTemplatesRegistration(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(out_dir, "config", "merged", "app.json")))
             self.assertTrue(os.path.isfile(os.path.join(out_dir, "config", "merged", "formConditions.js")))
 
+    def test_http_500_retired_concept_duplicate_triggers_replan_and_creates_all_forms(self):
+        """HTTP 500 DuplicateConceptNameException or generic 500 against a retired server concept
+        (like 'other' / 'Subcutaneous') must preserve HTTP 500, probe includeAll=true, trigger
+        replan_name ('other' -> 'other.', 'Subcutaneous' -> 'Subcutaneous.'), and succeed with 0 skipped forms."""
+        tree = {
+            "f/concepts.csv": ("concept", [
+                C(1, "other", "N/A"),
+                C(2, "Subcutaneous", "N/A"),
+                C(3, "Number of Newborns", "Coded", ["other"]),
+                C(4, "Medication Adminstration route", "Coded", ["Subcutaneous"]),
+            ]),
+            "f/concept_sets.csv": ("set", [
+                S(10, "Delivery summary", ["Number of Newborns"]),
+                S(11, "Medication Administration record", ["Medication Adminstration route"]),
+            ]),
+        }
+
+        class RetiredCollisionApi:
+            def __init__(self):
+                self.created = {}
+                self.gets = []
+                self.posts = []
+
+            def post(self, path, body):
+                self.posts.append((path, body))
+                nm = body["names"][0]["name"]
+                if nm == "other":
+                    # OpenMRS 2.1 HTTP 500 with DuplicateConceptNameException in body
+                    return B.Resp(500, None, '{"error":{"message":"[DuplicateConceptNameException: other is already in use]"}}')
+                if nm == "Subcutaneous":
+                    # Generic HTTP 500 without 'duplicate' text -> triggers includeAll=true probe
+                    return B.Resp(500, None, '{"error":{"message":"Unable to save concept"}}')
+                u = body["uuid"]
+                self.created[u] = {"uuid": u, "name": {"name": nm}}
+                return B.Resp(201, {"uuid": u})
+
+            def get(self, path):
+                self.gets.append(path)
+                if path.startswith("/concept?q=") and "includeAll=true" in path:
+                    if "Subcutaneous" in path:
+                        return B.Resp(200, {
+                            "results": [{
+                                "uuid": "retired-subq-uuid",
+                                "display": "Subcutaneous",
+                                "retired": True,
+                                "names": [{"name": "Subcutaneous", "voided": False, "conceptNameType": "FULLY_SPECIFIED"}],
+                            }]
+                        })
+                    return B.Resp(200, {"results": []})
+                for u, obj in self.created.items():
+                    if path.startswith(f"/concept/{u}"):
+                        return B.Resp(200, obj)
+                return B.Resp(404, None, "not found")
+
+        api = RetiredCollisionApi()
+        maps = {"datatypes": {}, "classes": {}}
+        extra_taken = set()
+        with tempfile.TemporaryDirectory() as td:
+            pkg = os.path.join(td, "pkg")
+            for rel, (kind, rows_data) in tree.items():
+                write_file(pkg, rel, kind, rows_data)
+            scanned = B.scan_folder(pkg, [])
+            ex = export_of([])
+            state = B.State(os.path.join(td, "state.jsonl"))
+            for _ in range(5):
+                plan = B.Plan(scanned, ex, B.LiveReads(None, 0), False, extra_taken)
+                exec_res = B.execute_api(plan, api, state, maps, 25, 0, sleep=lambda s: None)
+                if exec_res.replan_name:
+                    extra_taken.add(exec_res.replan_name)
+                    continue
+                break
+
+        self.assertEqual(exec_res.failed, [])
+        self.assertEqual(exec_res.skipped, [])
+        self.assertIn("other", extra_taken)
+        self.assertIn("subcutaneous", extra_taken)
+        created_names = {v["name"]["name"] for v in api.created.values()}
+        self.assertIn("other.", created_names)
+        self.assertIn("Subcutaneous.", created_names)
+        self.assertIn("Delivery summary", created_names)
+        self.assertIn("Medication Administration record", created_names)
+        self.assertTrue(any("includeAll=true" in g for g in api.gets))
+
+    def test_transient_502_not_created_retries_once_and_succeeds(self):
+        tree = {
+            "f/concepts.csv": ("concept", [C(1, "Pulse Note", "Text")]),
+            "f/concept_sets.csv": ("set", [S(2, "Quick Form", ["Pulse Note"])]),
+        }
+
+        class FlakyGatewayApi:
+            def __init__(self):
+                self.attempts = 0
+                self.created = {}
+
+            def post(self, path, body):
+                nm = body["names"][0]["name"]
+                if nm == "Pulse Note" and self.attempts == 0:
+                    self.attempts += 1
+                    return B.Resp(502, None, "Bad Gateway")
+                u = body["uuid"]
+                self.created[u] = {"uuid": u, "name": {"name": nm}}
+                return B.Resp(201, {"uuid": u})
+
+            def get(self, path):
+                for u, obj in self.created.items():
+                    if path.startswith(f"/concept/{u}"):
+                        return B.Resp(200, obj)
+                return B.Resp(404, None, "not found")
+
+        plan, _ = plan_for(tree, [])
+        api = FlakyGatewayApi()
+        with tempfile.TemporaryDirectory() as td:
+            res = B.execute_api(plan, api, B.State(os.path.join(td, "s.jsonl")),
+                                {"datatypes": {}, "classes": {}}, 25, 0, sleep=lambda s: None)
+        self.assertEqual(res.failed, [])
+        self.assertEqual(res.skipped, [])
+        self.assertEqual(res.created, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
