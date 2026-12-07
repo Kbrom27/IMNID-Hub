@@ -772,26 +772,39 @@ class BahmniConfigMergerTests(unittest.TestCase):
             by_dep["What method was used to measure gestational age"]["logics"],
             [{"trigger": "Is the method used to calculate gestational age known?", "value": True, "operator": "="}],
         )
-        # 6. Form-guarded & shared hospital concepts -> action: hide on complement answer (never hides Vitals/ANC/Lab!)
+        # 6. Truly multi-form shared concepts -> action: hide (never hides Vitals/Delivery summary/Lab!)
         self.assertEqual(by_dep["Temperature"]["action"], "hide")
         self.assertEqual(by_dep["Temperature"]["logics"][0]["value"], "°F")
         self.assertEqual(by_dep["Apgar Score 1st min"]["action"], "hide")
         self.assertEqual(by_dep["Apgar Score 1st min"]["logics"][0]["value"], "No")
         self.assertEqual(by_dep["Delivery Details"]["action"], "hide")
         self.assertEqual(by_dep["Delivery Details"]["logics"][0]["value"], "No")
-        self.assertEqual(by_dep["Number of Previous Abortions"]["action"], "hide")
-        self.assertEqual(by_dep["Number of Previous Abortions"]["logics"][0]["value"], "No")
 
-        # Verify IMNID_NOT_IN_IMPORT_TARGETS and IMNID_REUSED_TARGETS headers are honored
-        hdr_fc = (
-            '// IMNID_NOT_IN_IMPORT_TARGETS: ["Place of ANC Visit"]\n'
-            '// IMNID_REUSED_TARGETS: ["Number of ANC contacts"]\n'
-            + fc_text
+        # 7. IMNID clinical fields (Maternal History / Delivery / Discharge / NICU) -> action: show
+        #    (hidden by default on page load, visible when clicking Yes, hidden when clicking No!)
+        for dep_name in (
+            "LNMP Date",
+            "Number of Previous Abortions",
+            "HIV Result",
+            "Appointment date",
+            "Indication",
+            "on HAART",
+            "last culture date",
+        ):
+            self.assertEqual(by_dep[dep_name]["action"], "show", msg=f"{dep_name} should default hidden (action=show)")
+
+        # Disambiguated form-guarded targets (e.g. Delivery Details set 2, sensitivity?) -> action: show
+        disamb_fc = fc_text.replace('P["Delivery Details"]', 'P["Delivery Details set 2"]').replace(
+            'P["sensitivity"]', 'P["sensitivity?"]'
         )
+        disamb_by_dep = {r["dependent"]: r for r in M.generate_skip_logics_from_form_conditions(disamb_fc)}
+        self.assertEqual(disamb_by_dep["Delivery Details set 2"]["action"], "show")
+        self.assertEqual(disamb_by_dep["sensitivity?"]["action"], "show")
+
+        # Verify IMNID_NOT_IN_IMPORT_TARGETS header omits unimported form targets
+        hdr_fc = '// IMNID_NOT_IN_IMPORT_TARGETS: ["Place of ANC Visit"]\n' + fc_text
         hdr_rules = {r["dependent"]: r for r in M.generate_skip_logics_from_form_conditions(hdr_fc)}
         self.assertNotIn("Place of ANC Visit", hdr_rules)
-        self.assertEqual(hdr_rules["Number of ANC contacts"]["action"], "hide")
-        self.assertEqual(hdr_rules["Number of ANC contacts"]["logics"][0]["value"], "No")
 
         # Verify merge skips any dependent already controlled by an existing hospital rule
         existing_with_collision = [

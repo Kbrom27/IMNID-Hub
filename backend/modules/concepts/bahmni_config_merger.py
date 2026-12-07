@@ -1072,54 +1072,57 @@ def _resolve_skip_complement_values(c_table: Dict[str, Any], trigger: str, exclu
     return []
 
 
-# Standard CIEL / Bahmni / Ethiopia MoH hospital clinical & laboratory concept names
-# that frequently exist on pre-existing hospital forms (Vitals, ANC, OPD, Lab, OB-GYN).
-# In Ethiopia MoH's skipLogicProcessor.js, `applySkipLogicForConfig()` hides `action: "show"`
-# dependents globally without checking `hasTriggerInForm`, so these shared concepts must NEVER
-# receive `action: "show"` (they safely use `action: "hide"` on complement / "None" / "Not Done"
-# answers, or are skipped if no safe hide rule exists).
+# Concepts that genuinely exist on pre-existing hospital forms (Vitals, ANC, Lab) and must NEVER
+# receive global `action: "show"` in Ethiopia MoH `skipLogics.json` (because `applySkipLogicForConfig()`
+# hides `action: "show"` dependents across ALL forms without checking `hasTriggerInForm`).
+# Keep this list strictly to true hospital Vitals/ANC/Lab concepts — IMNID-exclusive clinical form
+# fields (`LNMP Date`, `HIV Result`, `Appointment date`, `Indication`, `on HAART`, etc.) MUST use
+# `action: "show"` so they start hidden by default, appear on Yes, and hide on No.
 _SHARED_HOSPITAL_CONCEPTS_LOWER: Set[str] = {
     "alp",
     "alt",
-    "apgar score 1st min",
-    "apgar score 5th min",
-    "apgar score 10th min",
-    "appointment date",
     "ast",
     "bacteria",
     "blood film",
     "bun",
     "creatinine",
-    "delivery details",
     "granulocyte",
     "hbsag",
     "hemoglobin",
-    "hiv result",
-    "if other specify:",
-    "indication",
     "inr",
     "ketone",
-    "last culture date",
     "ldh",
     "leucocyte esterase",
-    "lnmp date",
     "nitrate",
-    "number of previous abortions",
-    "on haart",
     "parity",
     "peripheral morphology",
     "platelet",
     "protein",
     "pt",
     "ptt",
-    "rbs level",
-    "sensitivity",
     "stool exam",
     "sugar",
     "temperature",
     "wbc",
     "wbc urinalysis",
 }
+
+# Form-guarded IMNID targets that are genuinely shared across two or more IMNID/hospital forms
+# when NOT disambiguated/renamed by the importer (e.g. `Apgar Score` is in both Delivery summary
+# and NICU Admission; `Delivery Details` is in both Delivery summary and Instrumental Delivery;
+# `If other specify:` is in both NICU Admission and NICU Progress; `Temperature` is in Vitals/APH/NICU).
+# When the importer disambiguates a target (e.g. `Delivery Details set 2`, `sensitivity?`), it is
+# unique to its IMNID form and safely uses `action: "show"` (hidden by default).
+_TRUE_MULTI_FORM_GUARDED_LOWER: Set[str] = {
+    "apgar score 1st min",
+    "apgar score 5th min",
+    "apgar score 10th min",
+    "delivery details",
+    "if other specify:",
+    "sensitivity",
+    "temperature",
+}
+_DISAMBIGUATED_TARGET_RE = re.compile(r"(?:\s+set(?:\s+\d+)?|\?+)$", re.I)
 
 
 def _extract_json_str_list_header(pattern: re.Pattern, text: str) -> Set[str]:
@@ -1174,7 +1177,6 @@ def generate_skip_logics_from_form_conditions(fc_text: str) -> List[Dict[str, An
         if m_blk:
             text = m_blk.group(0)
 
-    reused_targets_lower = {s.lower() for s in _extract_json_str_list_header(_IMNID_REUSED_TARGETS_RE, text)}
     not_in_import_lower = {s.lower() for s in _extract_json_str_list_header(_IMNID_NOT_IN_IMPORT_TARGETS_RE, text)}
 
     c_table = _extract_imnid_c_table(text)
@@ -1206,10 +1208,17 @@ def generate_skip_logics_from_form_conditions(fc_text: str) -> List[Dict[str, An
             if expr.endswith(";"):
                 expr = expr[:-1].strip()
 
-        is_shared_hospital_concept = (
-            t_low in reused_targets_lower or t_low in _SHARED_HOSPITAL_CONCEPTS_LOWER
+        is_shared_hospital_concept = t_low in _SHARED_HOSPITAL_CONCEPTS_LOWER
+        # Only force `action: "hide"` on a form-guarded target when it genuinely shares an
+        # undisambiguated name with another form (e.g. Temperature, Apgar Score, unrenamed
+        # Delivery Details, If other specify:). Renamed targets (`Delivery Details set 2`,
+        # `sensitivity?`) and single-form targets (`last culture date`) safely use `action: "show"`.
+        is_shared_form_guarded = (
+            is_form_guarded
+            and not _DISAMBIGUATED_TARGET_RE.search(target.strip())
+            and t_low in _TRUE_MULTI_FORM_GUARDED_LOWER
         )
-        must_use_safe_hide = is_form_guarded or is_shared_hospital_concept
+        must_use_safe_hide = is_shared_form_guarded or is_shared_hospital_concept
 
         rule: Optional[Dict[str, Any]] = None
 
