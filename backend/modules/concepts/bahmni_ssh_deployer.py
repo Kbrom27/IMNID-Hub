@@ -491,7 +491,7 @@ class _SSHClient:
             f"{self.username}@{self.host}",
             command,
         ]
-        rc, combined = self._run_pty(argv, sudo_password=stdin_data.strip() if stdin_data else None)
+        rc, combined = self._run_pty(argv, sudo_password=stdin_data.rstrip("\r\n") if stdin_data else None)
         return rc, combined, "" if rc == 0 else combined
 
     def exec_privileged(self, shell_script: str, use_sudo: bool) -> Tuple[int, str, str]:

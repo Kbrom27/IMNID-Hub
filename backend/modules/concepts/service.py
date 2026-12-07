@@ -1627,7 +1627,7 @@ def run_legacy21_bulk_import_worker(
                     remote_dir=eff_ssh_remote_dir,
                 )
 
-                if not eff_ssh_host or (not eff_ssh_password.strip() and not local_win_ssh):
+                if not eff_ssh_host or (not eff_ssh_password and not local_win_ssh):
                     warn_msg = (
                         "WARNING: Bahmni Server (SSH) credentials are not configured in Settings & Connections — "
                         "merged clinical configs were saved locally in config/merged/ but NOT deployed to the server. "
@@ -2139,7 +2139,7 @@ def run_legacy21_config_merge_worker(
 
             if not resolved_ssh_host:
                 raise ValueError("SSH host/IP is required (configure 'Bahmni Server (SSH)' in Settings & Connections).")
-            if not resolved_ssh_password.strip() and not local_win_ssh:
+            if not resolved_ssh_password and not local_win_ssh:
                 raise ValueError("SSH password is required (configure 'Bahmni Server (SSH)' in Settings & Connections or provide an override).")
 
             ctx.update_progress(progress=30, message=f"Fetching existing configs via SSH [{platform_label}] from {resolved_ssh_host}...")
@@ -2289,7 +2289,7 @@ def run_legacy21_config_merge_worker(
                 ssh_url=ssh_host or (saved_ssh_initial.get("base_url") if saved_ssh_initial else ""),
                 remote_dir=resolved_remote_dir,
             )
-            if not resolved_ssh_host or (not resolved_ssh_password.strip() and not local_win_deploy):
+            if not resolved_ssh_host or (not resolved_ssh_password and not local_win_deploy):
                 ctx.log(
                     "WARNING: Apache serves /bahmni_config/ read-only over HTTPS and Bahmni Server (SSH) credentials "
                     "are not configured in Settings & Connections — merged files were saved locally only."
@@ -2661,7 +2661,7 @@ def run_legacy21_tabular_import_worker(
             ssh_url=ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
             remote_dir=eff_ssh_remote_dir,
         )
-        ssh_available = bool(eff_ssh_host and (eff_ssh_password.strip() or local_win_ssh))
+        ssh_available = bool(eff_ssh_host and (eff_ssh_password or local_win_ssh))
 
         existing_app_text: Optional[str] = None
         existing_dash_text: Optional[str] = None

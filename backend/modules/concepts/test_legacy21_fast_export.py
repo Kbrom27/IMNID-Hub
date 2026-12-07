@@ -496,6 +496,63 @@ class TestLegacy21FastConceptExport(unittest.TestCase):
             self.assertEqual(res["total_concepts"], 135)
             self.assertEqual(seen_calls, [(0, 250), (100, 100)])
 
+    def test_whitespace_only_ssh_password_accepted_for_ubuntu_docker(self):
+        """A single space (' ') is a valid Linux/Ubuntu SSH password and must never be stripped to empty."""
+        from backend.core import connections as core_conns
+        from backend.routers import connections as conns_router
+        from backend.routers import settings as settings_router
+        from backend.modules.concepts import bahmni_ssh_deployer as ssh_dep
+
+        ssh_url = "ssh://10.0.0.50:22/auto?mode=docker"
+        self.assertTrue(settings_router._is_configured(ssh_url, " ", "bahmni_ssh"))
+        self.assertIsNone(conns_router._not_configured_reason(ssh_url, " ", "bahmni_ssh"))
+
+        captured_pw = {}
+
+        def fake_test_ssh(**kw):
+            captured_pw["password"] = kw["password"]
+            return {
+                "ok": True,
+                "dir_exists": True,
+                "remote_hostname": "ubuntu-hosp",
+                "remote_clinical_dir": "/opt/bahmni-config/openmrs/apps/clinical",
+                "can_write_direct": True,
+                "can_sudo": True,
+            }
+
+        with patch.object(ssh_dep, "test_ssh_connection", side_effect=fake_test_ssh):
+            res = core_conns.test_bahmni_ssh(ssh_url, "ubuntu", " ")
+        self.assertTrue(res["ok"], msg=res)
+        self.assertEqual(captured_pw["password"], " ")
+
+        # Also verify PTY fallback preserves space-only sudo_password instead of stripping it
+        cli = ssh_dep._SSHClient("10.0.0.50", "ubuntu", " ", port=22)
+        with patch.object(cli, "_run_pty", return_value=(0, "ok")) as mock_pty:
+            rc, out, _ = cli.exec("sudo -S id", stdin_data=" \n")
+            self.assertEqual(rc, 0)
+            self.assertEqual(mock_pty.call_args.kwargs["sudo_password"], " ")
+
+        # And verify Ubuntu Docker Fast Read-Only DB Export accepts space password
+        sample_payload = _make_sample_tsv(wrap_gzip_b64=True)
+        fake_ssh = MagicMock()
+        fake_ssh.__enter__.return_value = fake_ssh
+        fake_ssh.host = "10.0.0.50"
+        fake_ssh.exec.side_effect = [
+            (0, "bahmni-openmrsdb-1|mysql:5.6\n", ""),
+            (0, sample_payload, ""),
+        ]
+        with tempfile.TemporaryDirectory() as td, patch.object(DbExp, "_SSHClient", return_value=fake_ssh) as mock_cls:
+            db_res = DbExp.export_legacy21_concepts_via_db(
+                ssh_host="10.0.0.50",
+                ssh_username="ubuntu",
+                ssh_password=" ",
+                deployment_type="docker",
+                out_dir=td,
+                filename="space_pw.csv",
+            )
+            self.assertEqual(db_res["total_concepts"], 4)
+            self.assertEqual(mock_cls.call_args.args[2], " ")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -270,7 +270,7 @@ def test_bahmni_ssh(base_url: str, username: Optional[str], password: Optional[s
     if not host:
         return {"ok": False, "status": "not_configured", "latency_ms": 0, "error": "SSH host/IP not configured"}
     local_win = is_local_windows_docker(host, deploy_mode, ssh_url=base_url, remote_dir=remote_dir)
-    if not (password or "").strip() and not local_win:
+    if not password and not local_win:
         return {
             "ok": False,
             "status": "not_configured",

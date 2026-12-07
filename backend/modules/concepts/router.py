@@ -1087,7 +1087,7 @@ async def legacy21_ssh_test(
     if not host:
         raise HTTPException(status_code=400, detail="SSH host/IP is required (configure Bahmni Server SSH in Settings & Connections).")
     local_win = is_local_windows_docker(host, deploy_mode, ssh_url=req.ssh_host or saved_ssh_url, remote_dir=remote_dir)
-    if not (password or "").strip() and not local_win:
+    if not password and not local_win:
         raise HTTPException(status_code=400, detail="SSH password is required (configure Bahmni Server SSH in Settings & Connections or provide an override).")
     try:
         return test_ssh_connection(
@@ -1167,7 +1167,7 @@ async def legacy21_ssh_rollback(
     if not host:
         raise HTTPException(status_code=400, detail="SSH host/IP is required for rollback.")
     local_win = is_local_windows_docker(host, deploy_mode, ssh_url=req.ssh_host or saved_ssh_url, remote_dir=remote_dir)
-    if not (password or "").strip() and not local_win:
+    if not password and not local_win:
         raise HTTPException(status_code=400, detail="SSH password is required for rollback.")
     try:
         return rollback_configs_via_ssh(
@@ -1232,7 +1232,7 @@ async def legacy21_config_merge(
         from backend.modules.concepts.bahmni_ssh_deployer import is_local_windows_docker
         saved_ssh = get_server_connection("bahmni_ssh")
         saved_ssh_url = saved_ssh.get("base_url") if saved_ssh else ""
-        has_pwd = bool(((req.ssh_password or "").strip()) or (saved_ssh and (saved_ssh.get("secret") or "").strip()))
+        has_pwd = bool((req.ssh_password or "") or (saved_ssh and (saved_ssh.get("secret") or "")))
         local_win = is_local_windows_docker(
             req.ssh_host or saved_ssh_url,
             req.deployment_type,

@@ -59,7 +59,7 @@ def _is_configured(url: Optional[str], secret: Optional[str] = None, system: str
         from backend.modules.concepts.bahmni_ssh_deployer import is_local_windows_docker
         if is_local_windows_docker(url, None, ssh_url=url):
             return True
-        if not (secret or "").strip():
+        if not secret:
             return False
     return True
 
@@ -74,7 +74,7 @@ def get_settings_connections():
         sys_key = c["system"]
         full = get_server_connection(sys_key)
         secret_val = full.get("secret") if full else ""
-        has_secret = bool(secret_val and secret_val.strip())
+        has_secret = bool(secret_val)
         raw_url = c.get("base_url", "")
         eff_url = full.get("base_url") if full else normalize_container_url(raw_url)
         is_conf = _is_configured(raw_url, secret_val, sys_key)

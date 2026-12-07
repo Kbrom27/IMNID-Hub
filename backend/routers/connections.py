@@ -57,7 +57,7 @@ def _not_configured_reason(
         from backend.modules.concepts.bahmni_ssh_deployer import is_local_windows_docker
         if is_local_windows_docker(url, None, ssh_url=url):
             return None
-        if not (secret or "").strip():
+        if not secret:
             return (
                 f"SSH password is required for {label}. "
                 "Enter your SSH password, click Save Changes, then click Test Connection."
@@ -136,7 +136,7 @@ def test_single_connection(req: TestConnectionRequest):
 
     # 2. Secret resolution (Never return or log secret)
     secret_to_use = req.secret
-    if not (secret_to_use or "").strip() or "•" in (secret_to_use or ""):
+    if not secret_to_use or "•" in secret_to_use:
         if saved:
             secret_to_use = saved.get("secret", "")
 

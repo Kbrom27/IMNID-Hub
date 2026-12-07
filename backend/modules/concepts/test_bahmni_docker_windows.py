@@ -687,7 +687,7 @@ console.log('WIN_DOCKER_SKIP_RULES_OK');
             "name": "Bahmni Server (SSH)",
             "base_url": "ssh://10.0.0.50:22/auto?mode=windows_docker",
             "username": "Administrator",
-            "secret": "   ",  # whitespace-only secret
+            "secret": "",  # missing password
         }
         with patch.object(conn_router, "get_server_connection", return_value=saved_remote), \
              patch.object(Ssh, "_is_windows_host", return_value=True):
@@ -703,7 +703,9 @@ console.log('WIN_DOCKER_SKIP_RULES_OK');
             self.assertEqual(res["status"], "not_configured")
             self.assertIn("SSH password is required", res["error"])
             self.assertNotIn("placeholder URL", res["error"])
-            self.assertFalse(settings_router._is_configured(saved_remote["base_url"], "   ", "bahmni_ssh"))
+            self.assertFalse(settings_router._is_configured(saved_remote["base_url"], "", "bahmni_ssh"))
+            # Space-only SSH password (e.g. ' ' on Ubuntu/Linux hosts) IS treated as configured
+            self.assertTrue(settings_router._is_configured(saved_remote["base_url"], " ", "bahmni_ssh"))
 
         saved_local = {
             "system": "bahmni_ssh",
