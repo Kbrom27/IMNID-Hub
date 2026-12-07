@@ -120,6 +120,7 @@ const Legacy21ToolsPage = () => {
     cm13_check_only: false,
     cm13_delay_ms: 200,
     cm13_batch_size: 100,
+    cm13_max_latency_ms: '',
     cm15_dd_file: '',
     cm15_existing_concepts_file: '',
     cm15_parent_folder: 'NCF_Added',
@@ -294,7 +295,6 @@ const Legacy21ToolsPage = () => {
     };
 
     fetchStatus();
-    fetchLogsFallback();
     pollInterval = setInterval(fetchStatus, 2000);
 
     if (eventSourceRef.current) {
@@ -312,18 +312,25 @@ const Legacy21ToolsPage = () => {
     eventSourceRef.current = es;
     setIsStreaming(true);
 
+    const formatLogEntry = (raw) => {
+      if (!raw) return '';
+      if (typeof raw === 'string') return raw;
+      const item = raw.item && typeof raw.item === 'object' ? raw.item : raw;
+      if (item && typeof item === 'object' && item.text) {
+        if (item.timestamp && item.level) {
+          return `[${item.timestamp}] [${item.level}] ${item.text}`;
+        }
+        return String(item.text);
+      }
+      return String(raw.line || raw.text || raw.message || '');
+    };
+
     const handlePayload = (parsed) => {
       if (!parsed) return;
-      if (parsed.type === 'log') {
-        const line =
-          typeof parsed.data === 'string'
-            ? parsed.data
-            : parsed.data?.line ||
-              parsed.data?.text ||
-              parsed.message ||
-              (typeof parsed === 'string' ? parsed : JSON.stringify(parsed.data || parsed));
-        if (line) setLiveLogs((prev) => [...prev, line]);
-      } else if (parsed.type === 'progress') {
+      // Note: backend emits every log line twice — once as named `event: log`
+      // and once as unnamed `data: {type: 'log'}`. Log lines are handled strictly
+      // by the named `log` listener below to prevent duplicate log display.
+      if (parsed.type === 'progress') {
         setJobState((prev) => ({ ...(prev || {}), ...(parsed.data || parsed) }));
       } else if (parsed.type === 'status' || parsed.type === 'state') {
         const stateData = parsed.data || parsed;
@@ -344,15 +351,15 @@ const Legacy21ToolsPage = () => {
       try {
         const data = JSON.parse(event.data);
         handlePayload(data);
-      } catch (err) {
-        if (event.data) setLiveLogs((prev) => [...prev, event.data]);
+      } catch {
+        // Ignore non-JSON unnamed frames when named log listener is active
       }
     };
 
     es.addEventListener('log', (e) => {
       try {
         const data = JSON.parse(e.data);
-        const line = data.line || data.text || (typeof data === 'string' ? data : e.data);
+        const line = formatLogEntry(data);
         if (line) setLiveLogs((prev) => [...prev, line]);
       } catch {
         if (e.data) setLiveLogs((prev) => [...prev, e.data]);
@@ -678,8 +685,12 @@ const Legacy21ToolsPage = () => {
             : null,
         ssh_remote_dir: inputs.cm13_ssh_remote_dir?.trim() || null,
         check_only: Boolean(inputs.cm13_check_only),
-        delay_ms: Number(inputs.cm13_delay_ms) || 200,
+        delay_ms: inputs.cm13_delay_ms === '' ? 200 : Number(inputs.cm13_delay_ms),
         batch_size: Number(inputs.cm13_batch_size) || 100,
+        max_latency_ms:
+          inputs.cm13_max_latency_ms && Number(inputs.cm13_max_latency_ms) > 0
+            ? Number(inputs.cm13_max_latency_ms)
+            : null,
       });
     } else if (selectedToolId === 'cm15_legacy_dd_diff_conv') {
       if (!inputs.cm15_dd_file) {
@@ -1424,13 +1435,13 @@ const Legacy21ToolsPage = () => {
                       </span>
                     </label>
                     <details
-                      open={Boolean(inputs.cm13_strict_set_check || Number(inputs.cm13_delay_ms) !== 200 || Number(inputs.cm13_batch_size) !== 100)}
+                      open={Boolean(inputs.cm13_strict_set_check || Number(inputs.cm13_delay_ms) !== 200 || Number(inputs.cm13_batch_size) !== 100 || inputs.cm13_max_latency_ms)}
                       className="mt-1 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2"
                     >
                       <summary className="cursor-pointer select-none text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
                         <span>Advanced Validation &amp; API Throttling</span>
                         <span className="font-mono text-[10px] text-slate-400">
-                          delay={inputs.cm13_delay_ms}ms · batch={inputs.cm13_batch_size}
+                          delay={inputs.cm13_delay_ms}ms · batch={inputs.cm13_batch_size} · brake={inputs.cm13_max_latency_ms ? `${inputs.cm13_max_latency_ms}ms` : 'Auto'}
                         </span>
                       </summary>
                       <div className="pt-2.5 space-y-2.5">
@@ -1443,7 +1454,7 @@ const Legacy21ToolsPage = () => {
                           />
                           <span>Strict Set Check (treat existing N/A concepts as non-sets)</span>
                         </label>
-                        <div className="grid grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <TextInput
                             label="API Delay (ms)"
                             type="number"
@@ -1456,7 +1467,17 @@ const Legacy21ToolsPage = () => {
                             value={inputs.cm13_batch_size}
                             onChange={(e) => handleInputChange('cm13_batch_size', e.target.value)}
                           />
+                          <TextInput
+                            label="Latency Brake (ms)"
+                            type="number"
+                            value={inputs.cm13_max_latency_ms}
+                            onChange={(e) => handleInputChange('cm13_max_latency_ms', e.target.value)}
+                            placeholder="Auto (2.5–5s)"
+                          />
                         </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Auto Latency Brake scales by server dictionary size (2500ms &lt;25k, 4000ms 25k–50k, 5000ms ≥50k concepts) and caps pure-latency slowdowns at 4s so 60k+ concept hospitals finish smoothly without stalling.
+                        </p>
                       </div>
                     </details>
                   </div>

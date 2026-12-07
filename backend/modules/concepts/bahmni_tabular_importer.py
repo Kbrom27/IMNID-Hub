@@ -704,6 +704,7 @@ def run_tabular_import(
     delay_ms: int = 200,
     batch_size: int = 100,
     batch_pause_s: float = 5.0,
+    max_latency_ms: Optional[int] = None,
     insecure: bool = True,
     existing_app_text: Optional[str] = None,
     existing_dashboard_text: Optional[str] = None,
@@ -797,11 +798,18 @@ def run_tabular_import(
 
             maps: Dict[str, Dict[str, str]] = {}
             if url:
+                eff_max_latency_ms = bci.resolve_max_latency_ms(max_latency_ms, len(export.entries))
+                _log(
+                    f"Adaptive latency brake: {eff_max_latency_ms} ms "
+                    f"({'custom' if (max_latency_ms and max_latency_ms > 0) else 'auto-scaled'} "
+                    f"for {len(export.entries):,} server concepts; base delay {delay_ms} ms)"
+                )
                 api = bci.ApiClient(
                     url,
                     user or "",
                     password or "",
                     delay_ms=delay_ms,
+                    max_latency_ms=eff_max_latency_ms,
                     insecure=insecure,
                 )
                 try:
@@ -876,6 +884,8 @@ def run_tabular_import(
         else:
             _log("Config / Table View Only mode: skipping concept creation and All Observation Templates.")
     finally:
+        if api is not None:
+            api.close()
         bci.SAY_HOOK = prev_say
         bci.CANCEL_HOOK = prev_cancel
 

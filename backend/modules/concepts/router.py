@@ -925,6 +925,7 @@ class Legacy21BulkImportRequest(BaseModel):
     check_only: bool = False
     delay_ms: int = 200
     batch_size: int = 100
+    max_latency_ms: Optional[int] = None
     add_to_obs_templates: bool = True
     deploy_configs_ssh: bool = True
     ssh_host: Optional[str] = None
@@ -962,8 +963,9 @@ async def legacy21_bulk_import(
         output_dir=req.output_dir,
         strict_set_check=req.strict_set_check,
         check_only=req.check_only,
-        delay_ms=req.delay_ms or 200,
+        delay_ms=req.delay_ms if req.delay_ms is not None else 200,
         batch_size=req.batch_size or 100,
+        max_latency_ms=req.max_latency_ms,
         add_to_obs_templates=req.add_to_obs_templates,
         deploy_configs_ssh=req.deploy_configs_ssh,
         ssh_host=req.ssh_host,
@@ -1292,6 +1294,7 @@ class Legacy21TabularImportRequest(BaseModel):
     deploy_configs_ssh: bool = True
     delay_ms: int = 200
     batch_size: int = 100
+    max_latency_ms: Optional[int] = None
     ssh_host: Optional[str] = None
     ssh_port: Optional[int] = None
     ssh_user: Optional[str] = None
@@ -1332,8 +1335,9 @@ async def legacy21_tabular_import(
         dashboard_tab_placement=req.dashboard_tab_placement or "general",
         dedicated_tab_title=req.dedicated_tab_title,
         deploy_configs_ssh=req.deploy_configs_ssh,
-        delay_ms=req.delay_ms or 200,
+        delay_ms=req.delay_ms if req.delay_ms is not None else 200,
         batch_size=req.batch_size or 100,
+        max_latency_ms=req.max_latency_ms,
         ssh_host=req.ssh_host,
         ssh_port=req.ssh_port,
         ssh_user=req.ssh_user,

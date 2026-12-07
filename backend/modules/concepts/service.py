@@ -1362,6 +1362,7 @@ def run_legacy21_bulk_import_worker(
     check_only: bool = False,
     delay_ms: int = 200,
     batch_size: int = 100,
+    max_latency_ms: Optional[int] = None,
     add_to_obs_templates: bool = True,
     deploy_configs_ssh: bool = True,
     ssh_host: Optional[str] = None,
@@ -1491,6 +1492,8 @@ def run_legacy21_bulk_import_worker(
         "--delay-ms", str(delay_ms),
         "--batch-size", str(batch_size),
     ]
+    if max_latency_ms is not None and int(max_latency_ms) > 0:
+        argv.extend(["--max-latency-ms", str(int(max_latency_ms))])
 
     if apply:
         argv.append("--apply")
@@ -2502,6 +2505,7 @@ def run_legacy21_tabular_import_worker(
     deploy_configs_ssh: bool = True,
     delay_ms: int = 200,
     batch_size: int = 100,
+    max_latency_ms: Optional[int] = None,
     ssh_host: Optional[str] = None,
     ssh_port: Optional[int] = None,
     ssh_user: Optional[str] = None,
@@ -2754,6 +2758,7 @@ def run_legacy21_tabular_import_worker(
                 dedicated_tab_title=dedicated_tab_title,
                 delay_ms=delay_ms,
                 batch_size=batch_size,
+                max_latency_ms=max_latency_ms,
                 insecure=True,
                 existing_app_text=existing_app_text,
                 existing_dashboard_text=existing_dash_text,

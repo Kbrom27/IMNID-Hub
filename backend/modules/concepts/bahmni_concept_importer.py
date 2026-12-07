@@ -1526,13 +1526,30 @@ def in_window(window: Optional[Tuple[int, int]], now: datetime.datetime) -> bool
     return (start <= m < end) if start < end else (m >= start or m < end)
 
 
+def resolve_max_latency_ms(requested_ms: Optional[int], server_concept_count: int = 0) -> int:
+    """Choose a realistic adaptive-throttle latency trigger based on dictionary size.
+
+    On OpenMRS 2.1, every POST /concept synchronously updates the Lucene concept-name
+    search index. On 50,000+ concept servers, healthy writes naturally take 1.7-3.2s.
+    A fixed 1500ms trigger pins delay at 10s forever even when the server is healthy.
+    """
+    if requested_ms is not None and int(requested_ms) > 0:
+        return int(requested_ms)
+    if server_concept_count >= 50_000:
+        return 5000
+    if server_concept_count >= 25_000:
+        return 4000
+    return 2500
+
+
 class ApiClient:
     """One keep-alive session, polite pacing, adaptive back-off."""
 
     def __init__(self, base: str, user: str, password: str, delay_ms: int = 200,
-                 max_latency_ms: int = 1500, insecure: bool = False,
+                 max_latency_ms: int = 2500, insecure: bool = False,
                  run_window: Optional[Tuple[int, int]] = None,
-                 sleep: Callable[[float], None] = _default_sleep, session: Any = None) -> None:
+                 sleep: Callable[[float], None] = _default_sleep, session: Any = None,
+                 max_latency_delay_s: float = 4.0) -> None:
         try:
             import requests                      # lazy: planning/tests do not need it
         except ImportError:
@@ -1552,7 +1569,8 @@ class ApiClient:
         self.base = normalize_base_url(base)
         self.base_delay = max(0.0, delay_ms / 1000.0)
         self.delay = self.base_delay
-        self.max_latency = max_latency_ms / 1000.0
+        self.max_latency = max(0.5, (max_latency_ms or 2500) / 1000.0)
+        self.max_latency_delay = max(self.base_delay, float(max_latency_delay_s))
         self.window = run_window
         self.sleep = sleep
         self.latencies: collections.deque = collections.deque(maxlen=20)
@@ -1560,6 +1578,19 @@ class ApiClient:
         self.requests_made: Dict[str, int] = collections.Counter()
         self.throttle_events = 0
         self._window_notice = False
+
+    def close(self) -> None:
+        """Best-effort logout and HTTP session close so zero Tomcat sessions linger."""
+        try:
+            if hasattr(self.s, "delete"):
+                self.s.delete(self.base + "/session", timeout=5)
+        except Exception:                        # noqa: BLE001
+            pass
+        try:
+            if hasattr(self.s, "close"):
+                self.s.close()
+        except Exception:                        # noqa: BLE001
+            pass
 
     # -- pacing ---------------------------------------------------------------
     def _wait_window(self) -> None:
@@ -1570,8 +1601,9 @@ class ApiClient:
             self.sleep(30)
         self._window_notice = False
 
-    def _slow_down(self, why: str, retry_after: float = 0.0) -> None:
-        self.delay = min(10.0, max(self.delay * 2, 0.05))
+    def _slow_down(self, why: str, retry_after: float = 0.0, max_cap_s: float = 10.0) -> None:
+        cap = max(self.base_delay, max_cap_s)
+        self.delay = min(cap, max(self.delay * 2, 0.05))
         self.throttle_events += 1
         say("  server is struggling (%s): delay is now %.2fs, pausing" % (why, self.delay))
         self.sleep(max(self.delay, retry_after))
@@ -1583,15 +1615,22 @@ class ApiClient:
         if failed or status in (429, 500, 502, 503, 504):
             self.fail_streak += 1
             if failed or status in (429, 502, 503, 504):
-                self._slow_down("network error" if failed else "HTTP %s" % status, retry_after)
+                self._slow_down(
+                    "network error" if failed else "HTTP %s" % status,
+                    retry_after,
+                    max_cap_s=10.0,
+                )
         else:
             self.fail_streak = 0
             self.latencies.append(latency)
             if len(self.latencies) >= 5:
                 avg = sum(self.latencies) / len(self.latencies)
                 if avg > self.max_latency:
-                    self._slow_down("average latency %.0f ms" % (avg * 1000))
-                elif avg < self.max_latency / 2 and self.delay > self.base_delay:
+                    self._slow_down(
+                        "average latency %.0f ms" % (avg * 1000),
+                        max_cap_s=self.max_latency_delay,
+                    )
+                elif avg < self.max_latency * 0.75 and self.delay > self.base_delay:
                     self.delay = max(self.base_delay, self.delay / 2)
                     self.latencies.clear()
         if self.fail_streak >= 5:
@@ -2411,8 +2450,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--delay-ms", type=int, default=200, help="pause between requests (default 200)")
     p.add_argument("--batch-size", type=int, default=25, help="writes per batch (default 25)")
     p.add_argument("--batch-pause-s", type=float, default=5, help="pause after each batch (default 5)")
-    p.add_argument("--max-latency-ms", type=int, default=1500,
-                   help="rolling average latency above which the delay doubles (default 1500)")
+    p.add_argument("--max-latency-ms", type=int, default=0,
+                   help="rolling average latency above which the delay doubles (0 = auto-scaled by dictionary size: 2500/4000/5000ms)")
     p.add_argument("--max-live-reads", type=int, default=1000,
                    help="cap on single-concept reads from the live server; -1 = unlimited (default 1000)")
     p.add_argument("--run-window", help="only send requests between HH:MM-HH:MM (local time)")
@@ -2489,8 +2528,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         password = args.password or os.environ.get("OPENMRS_PASSWORD")
         if not password:
             password = getpass.getpass("OpenMRS password for %s: " % (args.user or "user"))
+        eff_max_latency_ms = resolve_max_latency_ms(args.max_latency_ms, len(export.entries))
+        say(
+            "Adaptive latency brake: %d ms (%s for %d server concepts; base delay %d ms)"
+            % (
+                eff_max_latency_ms,
+                "custom" if (args.max_latency_ms and args.max_latency_ms > 0) else "auto-scaled",
+                len(export.entries),
+                args.delay_ms,
+            )
+        )
         api = ApiClient(args.url, args.user or "", password, args.delay_ms,
-                        args.max_latency_ms, args.insecure, window)
+                        eff_max_latency_ms, args.insecure, window)
         try:
             say("Pre-flight check ...")
             maps = api.preflight()
@@ -2649,6 +2698,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     atomic_write_text(os.path.join(args.out_dir, "summary.txt"), build_summary(plan, info, extra))
     say("")
     say(build_summary(plan, info, extra))
+    if api is not None:
+        api.close()
     if stop_msg:
         return 2
     c = plan.counts()

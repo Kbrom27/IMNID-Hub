@@ -553,6 +553,57 @@ class TestLegacy21FastConceptExport(unittest.TestCase):
             self.assertEqual(db_res["total_concepts"], 4)
             self.assertEqual(mock_cls.call_args.args[2], " ")
 
+    def test_cm13_adaptive_latency_auto_scaling_cap_and_recovery(self):
+        """Verify CM-13 auto-scales latency brake for 68k+ concept servers (5000ms),
+        caps pure-latency slowdown at 4s (not 10s), recovers at 75%, and still caps HTTP errors at 10s."""
+        from backend.modules.concepts import bahmni_concept_importer as bci
+
+        self.assertEqual(bci.resolve_max_latency_ms(None, 5_000), 2500)
+        self.assertEqual(bci.resolve_max_latency_ms(0, 30_000), 4000)
+        self.assertEqual(bci.resolve_max_latency_ms(0, 68_421), 5000)
+        self.assertEqual(bci.resolve_max_latency_ms(3200, 68_421), 3200)
+
+        sleeps = []
+        fake_sess = MagicMock()
+        api = bci.ApiClient(
+            "https://10.0.0.50/openmrs",
+            "superman",
+            "secret",
+            delay_ms=200,
+            max_latency_ms=bci.resolve_max_latency_ms(0, 68_421),
+            sleep=sleeps.append,
+            session=fake_sess,
+        )
+        self.assertEqual(api.max_latency, 5.0)
+
+        # Normal 2.8s writes on a 68,421-concept server must NOT trigger slowdown!
+        for _ in range(10):
+            api._note("POST", 201, 2.8, False)
+        self.assertEqual(api.throttle_events, 0)
+        self.assertAlmostEqual(api.delay, 0.2)
+
+        # Genuine overload (>5.0s average) slows down smoothly, capped at 4.0s (not 10s!)
+        for _ in range(40):
+            api._note("POST", 201, 6.2, False)
+        self.assertGreater(api.throttle_events, 0)
+        self.assertLessEqual(api.delay, 4.0)
+
+        # When latency returns to healthy ~2.8s (< 75% of 5.0s = 3.75s), delay recovers smoothly back down!
+        prev_delay = api.delay
+        for _ in range(10):
+            api._note("POST", 201, 2.8, False)
+        self.assertLess(api.delay, prev_delay)
+
+        # Real HTTP 503 overload still allows higher back-off cap (> 4.0s up to 10.0s)
+        api.delay = 4.0
+        api._note("GET", 503, 1.0, False)
+        self.assertEqual(api.delay, 8.0)
+
+        # Clean session teardown
+        api.close()
+        fake_sess.delete.assert_called_once()
+        fake_sess.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
