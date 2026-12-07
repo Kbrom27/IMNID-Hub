@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { FileSpreadsheet, Baby, ArrowRight, Layers, BarChart2, BookOpen } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
 import { useI18n } from '../../context/I18nContext';
+import { useAuth } from '../../context/AuthContext';
 
 const HMIS_GROUPS = [
   {
@@ -53,11 +54,12 @@ const HMIS_GROUPS = [
 
 const HmisIndex = () => {
   const { t } = useI18n();
+  const { authHeader } = useAuth();
   const [recentJobs, setRecentJobs] = useState([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
 
   useEffect(() => {
-    fetch('/api/jobs')
+    fetch('/api/jobs?limit=50', { headers: authHeader() })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         const list = Array.isArray(data) ? data : data?.jobs || [];
@@ -66,7 +68,7 @@ const HmisIndex = () => {
       })
       .catch((e) => console.error(e))
       .finally(() => setLoadingJobs(false));
-  }, []);
+  }, [authHeader]);
 
   return (
     <div className="space-y-6 w-full">

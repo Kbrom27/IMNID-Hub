@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Activity,
   RotateCcw,
@@ -9,10 +10,10 @@ import {
   Play,
   Trash2,
   ShieldCheck,
-  Plus,
   Eye,
   Search,
   Download,
+  ArrowRight,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -26,9 +27,6 @@ import {
   JobPanel,
   ConfirmDialog,
   MetricCard,
-  Select,
-  TextInput,
-  Checkbox,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -76,7 +74,6 @@ const MediatorPage = () => {
   const refreshAllRef = useRef(null);
 
   const {
-    facilities,
     activeJobId,
     jobState,
     liveLogs,
@@ -92,32 +89,6 @@ const MediatorPage = () => {
       refreshAllRef.current?.();
     },
   });
-  const [newSched, setNewSched] = useState({
-    name: 'Nightly Facility Sync',
-    system: 'o3',
-    extraction_mode: 'auto',
-    mapping_mode: 'system',
-    facility_name: 'Adama Teaching Hospital',
-    visit_type_name: 'Delivery',
-    dhis2_target: 'online',
-    cron_expr: '0 2 * * *',
-    lookback_days: 1,
-    dry_run: false,
-    use_tracker_api: true,
-    incremental: true,
-    emit_fhir_bundle: true,
-    push_fhir_shr: false,
-    enabled: true,
-  });
-
-  useEffect(() => {
-    if (!facilities || facilities.length === 0) return;
-    setNewSched((prev) =>
-      facilities.some((f) => f.name === prev.facility_name)
-        ? prev
-        : { ...prev, facility_name: facilities[0].name }
-    );
-  }, [facilities]);
 
   const fetchStatus = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoadingStatus(true);
@@ -197,22 +168,6 @@ const MediatorPage = () => {
   refreshAllRef.current = () => {
     fetchStatus({ silent: true });
     fetchSchedulesAndAudit();
-  };
-
-  const handleCreateSchedule = async () => {
-    try {
-      const res = await fetch('/api/v1/interop/schedules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeader() },
-        body: JSON.stringify(newSched),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Failed to create schedule');
-      showToast('Cron schedule created.', 'success');
-      fetchSchedulesAndAudit();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
   };
 
   const handleToggleSchedule = async (sched) => {
@@ -737,137 +692,32 @@ const MediatorPage = () => {
         </CardContent>
       </Card>
 
-      {/* Scheduled Cron Synchronization Card */}
+      {/* Scheduled Cron Synchronization Summary Card */}
       <Card>
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <CardTitle className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              Scheduled Cron Synchronizations
+              Scheduled Cron Synchronizations ({schedules.length})
             </CardTitle>
             <CardDescription>
-              Automated recurring syncs across Bahmni (OpenMRS 2.x) and OpenMRS 3.x (FHIR R4 / REST v1) into DHIS2 2.41 Tracker.
+              Automated recurring syncs across Bahmni (OpenMRS 2.x) and OpenMRS 3.x into DHIS2 2.41 Tracker.
             </CardDescription>
           </div>
-          <Button variant="secondary" size="sm" onClick={fetchSchedulesAndAudit}>
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={fetchSchedulesAndAudit}>
+              Refresh
+            </Button>
+            <Link
+              to="/interop/scheduler"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-600 hover:bg-teal-700 text-white transition-colors"
+            >
+              Manage Schedules
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {!isViewer && (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 p-3.5 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
-              <TextInput
-                label="Schedule Name"
-                value={newSched.name}
-                onChange={(e) => setNewSched({ ...newSched, name: e.target.value })}
-              />
-              <Select
-                label="EMR Generation"
-                value={newSched.system}
-                onChange={(e) => setNewSched({ ...newSched, system: e.target.value })}
-                options={[
-                  { value: 'bahmni', label: 'Bahmni (OpenMRS 2.x)' },
-                  { value: 'o3', label: 'OpenMRS 3.x (FHIR R4 / REST)' },
-                ]}
-              />
-              <Select
-                label="Facility"
-                value={newSched.facility_name}
-                onChange={(e) => setNewSched({ ...newSched, facility_name: e.target.value })}
-                options={(facilities || []).map((f) => ({ value: f.name, label: `${f.name} (${f.code})` }))}
-              />
-              <TextInput
-                label="Visit Type"
-                value={newSched.visit_type_name}
-                onChange={(e) => setNewSched({ ...newSched, visit_type_name: e.target.value })}
-              />
-              <TextInput
-                label="Cron Expression (5-field)"
-                value={newSched.cron_expr}
-                onChange={(e) => setNewSched({ ...newSched, cron_expr: e.target.value })}
-                placeholder="0 2 * * *"
-              />
-              <TextInput
-                label="Lookback Days"
-                type="number"
-                min={0}
-                max={365}
-                value={String(newSched.lookback_days)}
-                onChange={(e) => setNewSched({ ...newSched, lookback_days: Math.max(0, Number(e.target.value) || 0) })}
-              />
-              <Select
-                label="DHIS2 Target"
-                value={newSched.dhis2_target}
-                onChange={(e) => setNewSched({ ...newSched, dhis2_target: e.target.value })}
-                options={[
-                  { value: 'online', label: 'Online DHIS2 (Central)' },
-                  { value: 'offline', label: 'Offline DHIS2 (Local)' },
-                ]}
-              />
-              {newSched.system === 'o3' ? (
-                <Select
-                  label="O3 Extraction Mode"
-                  value={newSched.extraction_mode}
-                  onChange={(e) => setNewSched({ ...newSched, extraction_mode: e.target.value })}
-                  options={[
-                    { value: 'auto', label: 'Auto (FHIR R4 + REST)' },
-                    { value: 'fhir', label: 'FHIR R4 Only' },
-                    { value: 'rest', label: 'REST v1 Only' },
-                  ]}
-                />
-              ) : (
-                <Select
-                  label="Bahmni Mapping Mode"
-                  value={newSched.mapping_mode}
-                  onChange={(e) => setNewSched({ ...newSched, mapping_mode: e.target.value })}
-                  options={[
-                    { value: 'system', label: 'System Mapping (Resources/Bahmni)' },
-                    { value: 'upload', label: 'Default / Custom Mapping' },
-                  ]}
-                />
-              )}
-              <div className="md:col-span-3 flex flex-wrap items-center gap-4 pt-1">
-                <Checkbox
-                  label="Incremental Delta"
-                  checked={Boolean(newSched.incremental)}
-                  onChange={(e) => setNewSched({ ...newSched, incremental: e.target.checked })}
-                />
-                <Checkbox
-                  label="Emit FHIR R4 Bundle"
-                  checked={Boolean(newSched.emit_fhir_bundle)}
-                  onChange={(e) =>
-                    setNewSched({
-                      ...newSched,
-                      emit_fhir_bundle: e.target.checked,
-                      push_fhir_shr: e.target.checked ? newSched.push_fhir_shr : false,
-                    })
-                  }
-                />
-                <Checkbox
-                  label="Push to FHIR SHR"
-                  checked={Boolean(newSched.push_fhir_shr)}
-                  onChange={(e) =>
-                    setNewSched({
-                      ...newSched,
-                      push_fhir_shr: e.target.checked,
-                      emit_fhir_bundle: e.target.checked ? true : newSched.emit_fhir_bundle,
-                    })
-                  }
-                />
-                <Checkbox
-                  label="Dry-Run Only"
-                  checked={newSched.dry_run}
-                  onChange={(e) => setNewSched({ ...newSched, dry_run: e.target.checked })}
-                />
-              </div>
-              <div className="flex items-end justify-end">
-                <Button variant="primary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={handleCreateSchedule}>
-                  Add Schedule
-                </Button>
-              </div>
-            </div>
-          )}
-
           <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 uppercase text-[10px]">

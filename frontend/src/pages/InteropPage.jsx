@@ -4,13 +4,14 @@ import InteropIndex from './interop/InteropIndex';
 import BahmniPage from './interop/BahmniPage';
 import Openmrs3Page from './interop/Openmrs3Page';
 import MediatorPage from './interop/MediatorPage';
-import ValueMappingsPage from './interop/ValueMappingsPage';
+import SchedulerPage from './interop/SchedulerPage';
 
 const SUBPAGES = {
   bahmni: BahmniPage,
   o3: Openmrs3Page,
+  scheduler: SchedulerPage,
+  schedules: SchedulerPage,
   mediator: MediatorPage,
-  mappings: ValueMappingsPage,
 };
 
 /**

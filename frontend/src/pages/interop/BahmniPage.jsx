@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Download,
   Shuffle,
@@ -9,6 +10,7 @@ import {
   Info,
   FileCheck,
   SlidersHorizontal,
+  Clock,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -381,6 +383,15 @@ const BahmniPage = () => {
           { label: 'Interoperability', href: '/interop' },
           { label: 'Bahmni Pipeline' },
         ]}
+        actions={
+          <Link
+            to="/interop/scheduler?system=bahmni"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            Schedule Sync
+          </Link>
+        }
       />
 
       {/* Sub-tab navigation */}

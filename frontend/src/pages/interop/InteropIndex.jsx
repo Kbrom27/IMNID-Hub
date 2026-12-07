@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeftRight, Database, Activity, ArrowRight, FileSpreadsheet } from 'lucide-react';
+import { ArrowLeftRight, Database, Activity, ArrowRight, Clock } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
 import { useI18n } from '../../context/I18nContext';
 import { useAuth } from '../../context/AuthContext';
@@ -19,16 +19,16 @@ const INTEROP_MODULES = [
     path: '/interop/bahmni',
   },
   {
+    id: 'scheduler',
+    title: 'Sync Scheduler',
+    icon: Clock,
+    path: '/interop/scheduler',
+  },
+  {
     id: 'mediator',
     title: 'Mediator & Checkpoints',
     icon: Activity,
     path: '/interop/mediator',
-  },
-  {
-    id: 'mappings',
-    title: 'Value Mappings Editor',
-    icon: FileSpreadsheet,
-    path: '/interop/mappings',
   },
 ];
 

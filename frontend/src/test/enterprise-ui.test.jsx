@@ -16,6 +16,7 @@ import ActiveJobsTray from '../components/ActiveJobsTray';
 import UserManagementPanel from '../pages/UserManagementPanel';
 import ValueMappingsPage from '../pages/interop/ValueMappingsPage';
 import BahmniPage from '../pages/interop/BahmniPage';
+import SchedulerPage from '../pages/interop/SchedulerPage';
 import ActiveJobsContext from '../context/ActiveJobsContext';
 
 vi.mock('../context/ConnectionContext', () => ({
@@ -640,6 +641,94 @@ describe('BahmniPage Date Range Validation', () => {
 
       expect(screen.getByText(/End date must be the same as or later than the start date/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Export Bahmni Encounters/i })).toBeDisabled();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
+  it('shows Sync Scheduler in Sidebar and keeps Value Mappings removed', () => {
+    render(
+      <MemoryRouter initialEntries={['/interop/scheduler']}>
+        <I18nProvider>
+          <Sidebar
+            isMobileOpen={false}
+            setIsMobileOpen={vi.fn()}
+            isCollapsed={false}
+            setIsCollapsed={vi.fn()}
+            sidebarWidth={280}
+            onSidebarWidthChange={vi.fn()}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('Sync Scheduler')).toBeInTheDocument();
+    expect(screen.queryByText('Value Mappings')).not.toBeInTheDocument();
+  });
+
+  it('renders SchedulerPage, lists schedules, and submits a new cron schedule', async () => {
+    const origFetch = globalThis.fetch;
+    const schedulesStore = [
+      {
+        id: 'sched_1',
+        name: 'Boru Nightly Sync',
+        system: 'bahmni',
+        facility_name: 'Boru Meda General Hospital',
+        visit_type_name: 'Delivery',
+        cron_expr: '0 2 * * *',
+        lookback_days: 1,
+        dhis2_target: 'online',
+        incremental: true,
+        enabled: true,
+      },
+    ];
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/facilities')) {
+        return {
+          ok: true,
+          json: async () => ({
+            facilities: [
+              { name: 'Boru Meda General Hospital', code: 'BMH' },
+              { name: 'Adama Teaching Hospital', code: 'ADMT' },
+            ],
+          }),
+        };
+      }
+      if (u.includes('/visit-types')) {
+        return { ok: true, json: async () => ({ source: 'live', visit_types: [{ name: 'Delivery', uuid: 'd1' }] }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        const created = { id: 'sched_2', ...body };
+        schedulesStore.unshift(created);
+        return { ok: true, json: async () => ({ status: 'created', schedule: created }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules')) {
+        return { ok: true, json: async () => ({ schedules: [...schedulesStore] }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/interop/scheduler?system=bahmni']}>
+          <ToastProvider>
+            <SchedulerPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('Boru Nightly Sync')).toBeInTheDocument();
+
+      const nameInput = screen.getByLabelText('Schedule Name');
+      fireEvent.change(nameInput, { target: { value: 'Every 6h Bahmni Sync' } });
+      fireEvent.click(screen.getByRole('button', { name: /Add Schedule/i }));
+
+      expect(await screen.findByText('Every 6h Bahmni Sync')).toBeInTheDocument();
     } finally {
       globalThis.fetch = origFetch;
     }

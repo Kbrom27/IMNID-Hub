@@ -107,6 +107,34 @@ def extract_repeatable_sections(fc_text: Optional[str]) -> Dict[str, str]:
         for k, v in parsed.items()
         if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
     }
+
+
+def extract_cross_section_parents(fc_text: Optional[str]) -> Dict[str, str]:
+    """Parse `// IMNID_CROSS_SECTION_PARENTS: {"<Section>": "<TopLevelForm>", ...}` metadata from formConditions.js.
+
+    Falls back to `_DEFAULT_CROSS_SECTION_PARENTS` entries when given an unadapted bundled IMNID
+    `formConditions.js` that contains the corresponding IMNID rules without the banner header.
+    """
+    if not fc_text:
+        return {}
+    m = _IMNID_CROSS_SECTION_RE.search(fc_text)
+    if m:
+        try:
+            parsed = json.loads(m.group(1))
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            return {
+                str(k): str(v)
+                for k, v in parsed.items()
+                if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+            }
+    fallback: Dict[str, str] = {}
+    if '"Newborn 2 Information"' in fc_text or "'Newborn 2 Information'" in fc_text:
+        fallback["Newborn Information"] = _DEFAULT_CROSS_SECTION_PARENTS["Newborn Information"]
+    if '"Instrument Used"' in fc_text or "'Instrument Used'" in fc_text:
+        fallback["Delivery"] = _DEFAULT_CROSS_SECTION_PARENTS["Delivery"]
+    return fallback
 # Fallback list of distinctly-IMNID form names used only when merging an unadapted/legacy
 # formConditions.js that lacks an `// IMNID_FORM_NAMES: [...]` metadata header.
 _DEFAULT_IMNID_FORM_NAMES: Tuple[str, ...] = (

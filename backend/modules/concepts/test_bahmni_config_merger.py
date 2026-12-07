@@ -890,6 +890,168 @@ class BahmniConfigMergerTests(unittest.TestCase):
             self.assertEqual(res_eth.skip_existing_count, 3)
             self.assertEqual(res_eth.skip_imnid_count, len(rules))
 
+    def test_cross_section_trigger_alignment_for_ethiopia_moh_skip_logics(self):
+        """Verify ensure_cross_section_triggers_aligned_on_server promotes Number of Newborns +
+        Other Number of Newborns onto Delivery summary form and replaces 1-field Delivery set 1
+        with Instrumental delivery? on Instrumental Delivery form, and is 100% idempotent."""
+        from unittest.mock import patch
+
+        fc_meta = (
+            '// IMNID_CROSS_SECTION_PARENTS: {"Delivery set 1": "Instrumental Delivery form", '
+            '"Newborn Information": "Delivery summary form"}\n'
+        )
+        parsed_cs = M.extract_cross_section_parents(fc_meta)
+        self.assertEqual(
+            parsed_cs,
+            {
+                "Delivery set 1": "Instrumental Delivery form",
+                "Newborn Information": "Delivery summary form",
+            },
+        )
+
+        # Simulated OpenMRS concept store mirroring Boru Hospital's Delivery summary & Instrumental Delivery
+        store = {
+            "u-ds-form": {
+                "uuid": "u-ds-form",
+                "display": "Delivery summary form",
+                "name": {"name": "Delivery summary form"},
+                "names": [{"name": "Delivery summary form", "conceptNameType": "FULLY_SPECIFIED"}],
+                "set": True,
+                "setMembers": ["u-amtsl", "u-nb1", "u-nb2", "u-nb3", "u-nb4", "u-hiv"],
+            },
+            "u-amtsl": {"uuid": "u-amtsl", "display": "AMTSL", "name": {"name": "AMTSL"}, "names": [], "set": True, "setMembers": []},
+            "u-nb1": {
+                "uuid": "u-nb1",
+                "display": "Newborn Information",
+                "name": {"name": "Newborn Information"},
+                "names": [{"name": "Newborn Information", "conceptNameType": "FULLY_SPECIFIED"}],
+                "set": True,
+                "setMembers": ["u-num-nb", "u-other-nb", "u-birth-out"],
+            },
+            "u-num-nb": {"uuid": "u-num-nb", "display": "Number of Newborns", "name": {"name": "Number of Newborns"}, "names": [], "set": False},
+            "u-other-nb": {"uuid": "u-other-nb", "display": "Other Number of Newborns", "name": {"name": "Other Number of Newborns"}, "names": [], "set": False},
+            "u-birth-out": {"uuid": "u-birth-out", "display": "birth outcome?", "name": {"name": "birth outcome?"}, "names": [], "set": False},
+            "u-nb2": {"uuid": "u-nb2", "display": "Newborn 2 Information", "name": {"name": "Newborn 2 Information"}, "names": [], "set": True, "setMembers": []},
+            "u-nb3": {"uuid": "u-nb3", "display": "Newborn 3 Information", "name": {"name": "Newborn 3 Information"}, "names": [], "set": True, "setMembers": []},
+            "u-nb4": {"uuid": "u-nb4", "display": "Newborn 4 Information", "name": {"name": "Newborn 4 Information"}, "names": [], "set": True, "setMembers": []},
+            "u-hiv": {"uuid": "u-hiv", "display": "HIV Testing & Prophylaxis", "name": {"name": "HIV Testing & Prophylaxis"}, "names": [], "set": True, "setMembers": []},
+            "u-id-form": {
+                "uuid": "u-id-form",
+                "display": "Instrumental Delivery form",
+                "name": {"name": "Instrumental Delivery form"},
+                "names": [{"name": "Instrumental Delivery form", "conceptNameType": "FULLY_SPECIFIED"}],
+                "set": True,
+                "setMembers": ["u-id-date", "u-deliv1", "u-instr-used", "u-dd2"],
+            },
+            "u-id-date": {"uuid": "u-id-date", "display": "Instrumental Delivery event date", "name": {"name": "Instrumental Delivery event date"}, "names": [], "set": False},
+            "u-deliv1": {
+                "uuid": "u-deliv1",
+                "display": "Delivery set 1",
+                "name": {"name": "Delivery set 1"},
+                "names": [{"name": "Delivery set 1", "conceptNameType": "FULLY_SPECIFIED"}],
+                "set": True,
+                "setMembers": ["u-inst-q"],
+            },
+            "u-inst-q": {"uuid": "u-inst-q", "display": "Instrumental delivery?", "name": {"name": "Instrumental delivery?"}, "names": [], "set": False},
+            "u-instr-used": {"uuid": "u-instr-used", "display": "Instrument Used", "name": {"name": "Instrument Used"}, "names": [], "set": True, "setMembers": []},
+            "u-dd2": {"uuid": "u-dd2", "display": "Delivery Details set 2", "name": {"name": "Delivery Details set 2"}, "names": [], "set": True, "setMembers": []},
+        }
+        post_calls = []
+
+        def _hydrate(obj):
+            out = dict(obj)
+            if "setMembers" in obj:
+                out["setMembers"] = [
+                    {
+                        "uuid": mu,
+                        "display": store[mu]["display"],
+                        "name": store[mu]["name"],
+                        "names": store[mu].get("names", []),
+                        "set": store[mu].get("set", False),
+                    }
+                    for mu in obj["setMembers"]
+                ]
+            return out
+
+        class FakeResp:
+            def __init__(self, status, data):
+                self.status = status
+                self.data = data
+                self.text = json.dumps(data)
+
+        class FakeApiClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            def preflight(self):
+                return {"datatypes": {"n/a": "dt-na"}, "classes": {"misc": "cl-misc"}}
+
+            def get(self, path):
+                if path.startswith("/concept?q="):
+                    import urllib.parse
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+                    q = (qs.get("q") or [""])[0].lower()
+                    res = [_hydrate(v) for v in store.values() if q in v["display"].lower()]
+                    return FakeResp(200, {"results": res})
+                if path.startswith("/concept/"):
+                    u = path.split("/concept/", 1)[1].split("?", 1)[0]
+                    if u in store:
+                        return FakeResp(200, _hydrate(store[u]))
+                return FakeResp(404, {})
+
+            def post(self, path, payload):
+                post_calls.append((path, payload))
+                u = path.split("/concept/", 1)[1]
+                store[u]["setMembers"] = list(payload["setMembers"])
+                return FakeResp(200, _hydrate(store[u]))
+
+        skip_rules = [
+            {"logics": [{"trigger": "Number of Newborns", "value": "other.", "operator": "="}], "action": "show", "dependent": "Other Number of Newborns"},
+            {"logics": [{"trigger": "Number of Newborns", "orValues": ["Twin.", "Triplet", "other."], "operator": "OR"}], "action": "show", "dependent": "Newborn 2 Information"},
+            {"logics": [{"trigger": "Number of Newborns", "orValues": ["Triplet", "other."], "operator": "OR"}], "action": "show", "dependent": "Newborn 3 Information"},
+            {"logics": [{"trigger": "Number of Newborns", "value": "other.", "operator": "="}], "action": "show", "dependent": "Newborn 4 Information"},
+            {"logics": [{"trigger": "Instrumental delivery?", "value": "Yes", "operator": "="}], "action": "show", "dependent": "Instrument Used"},
+            {"logics": [{"trigger": "Instrumental delivery?", "value": "Yes", "operator": "="}], "action": "show", "dependent": "Delivery Details set 2"},
+        ]
+
+        with patch.object(B, "ApiClient", FakeApiClient):
+            res1 = B.ensure_cross_section_triggers_aligned_on_server(
+                base_url="https://192.168.10.5/openmrs",
+                username="superman",
+                password="pw",
+                cross_section_parents=parsed_cs,
+                skip_rules=skip_rules,
+            )
+            self.assertEqual(len(res1["aligned"]), 2)
+            self.assertEqual(res1["errors"], [])
+
+            # Delivery summary form: Number of Newborns & Other Number of Newborns right before Newborn Information!
+            self.assertEqual(
+                store["u-ds-form"]["setMembers"],
+                ["u-amtsl", "u-num-nb", "u-other-nb", "u-nb1", "u-nb2", "u-nb3", "u-nb4", "u-hiv"],
+            )
+            # Newborn Information retains all remaining Newborn 1 fields!
+            self.assertEqual(store["u-nb1"]["setMembers"], ["u-birth-out"])
+
+            # Instrumental Delivery form: 1-field wrapper Delivery set 1 replaced cleanly by Instrumental delivery?!
+            self.assertEqual(
+                store["u-id-form"]["setMembers"],
+                ["u-id-date", "u-inst-q", "u-instr-used", "u-dd2"],
+            )
+
+            # Second run is 100% idempotent (0 POST calls!)
+            post_calls.clear()
+            res2 = B.ensure_cross_section_triggers_aligned_on_server(
+                base_url="https://192.168.10.5/openmrs",
+                username="superman",
+                password="pw",
+                cross_section_parents=parsed_cs,
+                skip_rules=skip_rules,
+            )
+            self.assertEqual(res2["aligned"], [])
+            self.assertEqual(sorted(res2["already_aligned"]), ["Delivery summary form", "Instrumental Delivery form"])
+            self.assertEqual(post_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

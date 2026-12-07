@@ -2446,6 +2446,230 @@ def ensure_repeatable_section_wrappers_on_server(
     return result
 
 
+def _member_all_names_norm(member: Dict[str, Any]) -> Set[str]:
+    out: Set[str] = set()
+    if not isinstance(member, dict):
+        return out
+    disp = member.get("display")
+    if isinstance(disp, str) and disp.strip():
+        out.add(norm(disp))
+    nm = member.get("name")
+    if isinstance(nm, dict) and isinstance(nm.get("name"), str) and nm["name"].strip():
+        out.add(norm(nm["name"]))
+    elif isinstance(nm, str) and nm.strip():
+        out.add(norm(nm))
+    for item in (member.get("names") or []):
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+            out.add(norm(item["name"]))
+    return out
+
+
+def ensure_cross_section_triggers_aligned_on_server(
+    base_url: str,
+    username: str,
+    password: str,
+    cross_section_parents: Dict[str, str],
+    skip_rules: List[Dict[str, Any]],
+    insecure: bool = True,
+    delay_ms: int = 100,
+    log_fn: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Idempotently align IMNID cross-section trigger fields on OpenMRS 2.1 for Ethiopia MoH `skipLogicProcessor.js`.
+
+    In Bahmni's `<bahmni-observation>` template, changing a field nested inside a sub-section
+    (e.g. `Number of Newborns` inside `Newborn Information`, or `Instrumental delivery?` inside
+    `Delivery set 1`) passes that immediate sub-section as `rootObs` to `skipLogicProcessor.js`,
+    so sibling sections (`Newborn 2 / 3 / 4 Information`, `Instrument Used`, etc.) are outside
+    `rootObs.groupMembers` and remain permanently hidden.
+
+    Promoting those trigger field(s) (and any leaf field inside the sub-section that directly
+    depends on them, such as `Other Number of Newborns`) up one level directly onto the parent
+    IMNID form right above the sub-section places trigger and sibling sections under the same
+    `rootObs` (matching Ethiopia MoH's native `ANC Visit Number` -> `ANC First Visit` pattern).
+    Existing patient observations and existing hospital concepts are untouched.
+    """
+    def _log(m: str) -> None:
+        if log_fn:
+            log_fn(m)
+
+    result: Dict[str, Any] = {
+        "aligned": [],
+        "already_aligned": [],
+        "not_found": [],
+        "errors": [],
+    }
+    if not cross_section_parents or not skip_rules:
+        return result
+
+    api_url = base_url.rstrip("/")
+    if not api_url.endswith("/ws/rest/v1"):
+        if "/openmrs" in api_url:
+            api_url = api_url.split("/openmrs", 1)[0] + "/openmrs/ws/rest/v1"
+        else:
+            api_url = api_url + "/ws/rest/v1"
+
+    api = ApiClient(api_url, username, password, delay_ms=delay_ms, insecure=insecure)
+    api.preflight()
+
+    sec_custom = (
+        "custom:(uuid,display,name:(name),names:(name,conceptNameType),set,"
+        "setMembers:(uuid,display,name:(name),names:(name,conceptNameType),set))"
+    )
+
+    for section_name, form_name in sorted(cross_section_parents.items()):
+        actual_form_name = form_name
+        try:
+            form_obj = _find_live_set_by_name(api, form_name)
+            if not form_obj:
+                alt_name = form_name[:-5].strip() if form_name.lower().endswith(" form") else f"{form_name} form"
+                form_obj = _find_live_set_by_name(api, alt_name)
+                if form_obj:
+                    actual_form_name = alt_name
+            if not form_obj or not form_obj.get("uuid"):
+                result["not_found"].append(form_name)
+                continue
+
+            form_uuid = str(form_obj["uuid"]).strip()
+            # Re-fetch form with full member names so matching is 100% exact
+            f_resp = api.get("/concept/%s?v=%s" % (form_uuid, sec_custom))
+            if f_resp.status == 200 and isinstance(f_resp.data, dict):
+                form_obj = f_resp.data
+
+            form_members = [m for m in (form_obj.get("setMembers") or []) if isinstance(m, dict) and m.get("uuid")]
+            if not form_members:
+                result["not_found"].append(f"{actual_form_name} (no setMembers)")
+                continue
+
+            form_member_uuids = [str(m["uuid"]).strip() for m in form_members]
+            form_member_names_norm: Set[str] = set()
+            for m in form_members:
+                form_member_names_norm.update(_member_all_names_norm(m))
+
+            # Find all cross-section triggers whose dependent is a direct member of `form_name`
+            needed_triggers_norm: Set[str] = set()
+            for r in skip_rules:
+                if not isinstance(r, dict):
+                    continue
+                dep_n = norm(str(r.get("dependent") or ""))
+                if dep_n and dep_n in form_member_names_norm:
+                    for lg in (r.get("logics") or []):
+                        if isinstance(lg, dict) and lg.get("trigger"):
+                            needed_triggers_norm.add(norm(str(lg["trigger"])))
+
+            if not needed_triggers_norm:
+                result["already_aligned"].append(actual_form_name)
+                continue
+
+            # Locate the target sub-section inside `form_name`
+            sec_norm = norm(section_name)
+            sec_member = None
+            for m in form_members:
+                if sec_norm in _member_all_names_norm(m):
+                    sec_member = m
+                    break
+
+            if sec_member is None:
+                # If all needed triggers are already direct members of the form (e.g. 1-field wrapper
+                # `Delivery set 1` was already replaced on a previous run), report already_aligned.
+                if needed_triggers_norm.issubset(form_member_names_norm):
+                    result["already_aligned"].append(actual_form_name)
+                else:
+                    result["not_found"].append(f"{actual_form_name} -> {section_name}")
+                continue
+
+            sec_uuid = str(sec_member["uuid"]).strip()
+            s_resp = api.get("/concept/%s?v=%s" % (sec_uuid, sec_custom))
+            if s_resp.status != 200 or not isinstance(s_resp.data, dict):
+                result["errors"].append(f"{actual_form_name}: failed to read section '{section_name}' (HTTP {s_resp.status})")
+                continue
+
+            sec_members = [m for m in (s_resp.data.get("setMembers") or []) if isinstance(m, dict) and m.get("uuid")]
+            if not sec_members:
+                if needed_triggers_norm.issubset(form_member_names_norm):
+                    result["already_aligned"].append(actual_form_name)
+                else:
+                    result["not_found"].append(f"{actual_form_name} -> {section_name} (empty)")
+                continue
+
+            # Also promote leaf fields inside `section_name` that directly depend on the promoted trigger(s)
+            # (e.g. `Other Number of Newborns` depends on `Number of Newborns`, keeping them adjacent).
+            dep_of_promoted_norm: Set[str] = set()
+            for r in skip_rules:
+                if not isinstance(r, dict):
+                    continue
+                if any(
+                    isinstance(lg, dict) and norm(str(lg.get("trigger") or "")) in needed_triggers_norm
+                    for lg in (r.get("logics") or [])
+                ):
+                    dep_n = norm(str(r.get("dependent") or ""))
+                    if dep_n:
+                        dep_of_promoted_norm.add(dep_n)
+
+            promoted_uuids: List[str] = []
+            promoted_labels: List[str] = []
+            remaining_sec_uuids: List[str] = []
+            for sm in sec_members:
+                sm_u = str(sm["uuid"]).strip()
+                sm_names = _member_all_names_norm(sm)
+                is_trigger = bool(sm_names & needed_triggers_norm)
+                is_direct_leaf_dep = bool(sm_names & dep_of_promoted_norm) and (sm.get("set") is not True)
+                if is_trigger or is_direct_leaf_dep:
+                    promoted_uuids.append(sm_u)
+                    lbl = (sm.get("name") or {}).get("name") if isinstance(sm.get("name"), dict) else (sm.get("display") or sm_u)
+                    promoted_labels.append(str(lbl))
+                else:
+                    remaining_sec_uuids.append(sm_u)
+
+            if not promoted_uuids:
+                if needed_triggers_norm.issubset(form_member_names_norm):
+                    result["already_aligned"].append(actual_form_name)
+                else:
+                    result["not_found"].append(f"{actual_form_name} -> {section_name} (trigger not inside section)")
+                continue
+
+            # Insert promoted UUIDs directly onto `form_name` right before `section_name`.
+            # If `section_name` has 0 remaining members (e.g. 1-field `Delivery set 1`), replace it cleanly.
+            new_form_uuids: List[str] = []
+            seen_u: Set[str] = set()
+            for fu in form_member_uuids:
+                if fu == sec_uuid:
+                    for pu in promoted_uuids:
+                        if pu not in seen_u:
+                            new_form_uuids.append(pu)
+                            seen_u.add(pu)
+                    if remaining_sec_uuids and fu not in seen_u:
+                        new_form_uuids.append(fu)
+                        seen_u.add(fu)
+                else:
+                    if fu not in seen_u:
+                        new_form_uuids.append(fu)
+                        seen_u.add(fu)
+
+            upd_form = api.post("/concept/%s" % form_uuid, {"set": True, "setMembers": new_form_uuids})
+            if upd_form.status not in (200, 201):
+                result["errors"].append(
+                    f"{actual_form_name}: failed to update form setMembers (HTTP {upd_form.status}: {(upd_form.text or '')[:160]})"
+                )
+                continue
+
+            if remaining_sec_uuids:
+                upd_sec = api.post("/concept/%s" % sec_uuid, {"set": True, "setMembers": remaining_sec_uuids})
+                if upd_sec.status not in (200, 201):
+                    result["errors"].append(
+                        f"{actual_form_name}: promoted triggers onto form, but failed to update section '{section_name}' "
+                        f"(HTTP {upd_sec.status}: {(upd_sec.text or '')[:160]})"
+                    )
+                    continue
+
+            desc = f"{actual_form_name}: promoted {', '.join(promoted_labels)} out of '{section_name}'"
+            result["aligned"].append(desc)
+            _log(f"  Aligned cross-section form — {desc}")
+        except Exception as exc:  # noqa: BLE001
+            result["errors"].append(f"{actual_form_name}: {exc}")
+
+    return result
+
+
 # --------------------------------------------------------------------------
 # --check-only
 # --------------------------------------------------------------------------
@@ -2735,7 +2959,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                             base_url=args.url,
                             insecure=True,
                         )
-                        if m_res.merged_app_path or m_res.merged_fc_path:
+                        if (
+                            m_res.merged_app_path
+                            or m_res.merged_fc_path
+                            or getattr(m_res, "merged_skip_logics_path", None)
+                        ):
                             merge_summary = m_res.summary_line()
                             say(merge_summary)
                         for w_msg in m_res.warnings:

@@ -32,6 +32,11 @@ const Settings = () => {
   const rawTab = searchParams.get('tab');
   const initialTab = isAdmin && (rawTab === 'users' || rawTab === 'audit') ? rawTab : 'connections';
   const [activeTab, setActiveTabState] = useState(initialTab);
+
+  useEffect(() => {
+    const nextTab = isAdmin && (rawTab === 'users' || rawTab === 'audit') ? rawTab : 'connections';
+    setActiveTabState(nextTab);
+  }, [rawTab, isAdmin]);
   const [connections, setConnections] = useState([]);
   const [dirtySystems, setDirtySystems] = useState(() => new Set());
   const [loading, setLoading] = useState(true);

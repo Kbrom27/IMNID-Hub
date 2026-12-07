@@ -1393,6 +1393,392 @@ console.log('NODE_SKIP_RULES_OK:{case_name}');
                     any("skipLogics.json" in c and f"> {skip_host_path}" in c for c in state["priv_cmds"])
                 )
 
+    def test_cm13_e2e_three_platforms_centos_standard_docker_and_moh_docker(self):
+        """End-to-end CM-13 Bulk Concept Importer regression test across ALL 3 target platforms:
+        1) CentOS Bare-Metal (previously working — zero Docker, zero sudo probe for missing skipLogics,
+           zero skipLogics deployed, zero cross-section REST mutations, SELinux-safe deploy)
+        2) Standard Default Ubuntu Docker (non-MoH — no skipLogics.json, deploys app.json + formConditions.js,
+           flushes proxy cache, zero cross-section REST mutations)
+        3) Ethiopia MoH Customized Ubuntu Docker (CM-13 ALONE, no CM-16 needed — single-session SSH fetch of
+           app.json + formConditions.js + skipLogics.json, merges skipLogics.json preserving hospital rules,
+           automatically aligns Delivery summary cross-section trigger on OpenMRS REST, deploys all 3 files +
+           flushes proxy cache + verifies HTTP skipLogics.json=200 & IMNID live=True + zips artifacts)."""
+        import csv
+        import zipfile
+        from backend.core.jobs.engine import JobContext
+        from backend.modules.concepts import service as concepts_svc
+        from backend.modules.concepts import bahmni_concept_importer as bci
+
+        obs_tpl_uuid = "22222222-2222-4222-8222-222222222222"
+        existing_hospital_skip = json.dumps([
+            {"logics": [{"hiddenFields": ["Placeholder"]}], "action": "none", "dependent": "none", "logic_key": 0},
+            {"logics": [{"trigger": "Triage Chief Complaint", "value": "Other", "operator": "="}], "action": "show", "dependent": "Other", "logic_key": 6},
+            {"logics": [{"trigger": "ANC Visit Number", "value": "Visit 7", "operator": "="}], "conditionType": "either", "action": "show", "dependent": "ANC Seventh Visit", "logic_key": 59},
+        ], indent=2)
+        existing_hospital_app = json.dumps({
+            "id": "bahmni.clinical",
+            "config": {"conceptSetUI": {"Hospital Existing Form": {"allowAddMore": True}}},
+        }, indent=2)
+        existing_hospital_fc = (
+            "Bahmni.ConceptSet.FormConditions.rules = {\n"
+            "  'Hospital Trigger': function () { return { show: ['Hospital Target'] }; }\n"
+            "};\n"
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            # Shared server snapshot CSV + mini IMNID package containing Maternal History + Delivery summary
+            export_csv = td_path / "server_export.csv"
+            with open(export_csv, "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow([
+                    "EMR Concept Fully Specified Name", "EMR Concept short name",
+                    "EMR Concept UUID", "EMR Concept ID", "EMR concept Data Type",
+                    "EMR Options (Answers)", "EMR Form Name", "EMR Form UUID",
+                ])
+                w.writerow(["All Observation Templates", "", obs_tpl_uuid, "10", "N/A", "", "", ""])
+
+            pkg = td_path / "imnid_pkg"
+            mh_dir = pkg / "Maternal History"
+            ds_dir = pkg / "Delivery summary"
+            mh_dir.mkdir(parents=True)
+            ds_dir.mkdir(parents=True)
+
+            with open(mh_dir / "concepts.csv", "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow([
+                    "uuid", "name", "description", "class", "shortname", "datatype",
+                    "units", "High Normal", "Low Normal", "Allow Decimal", "locale", "synonym.1",
+                    "answer.1", "answer.2",
+                ])
+                w.writerow(["10000000-0000-4000-8000-000000000001", "Yes", "", "Misc", "Yes", "N/A", "", "", "", "", "en", "", "", ""])
+                w.writerow(["10000000-0000-4000-8000-000000000002", "No", "", "Misc", "No", "N/A", "", "", "", "", "en", "", "", ""])
+                w.writerow(["10000000-0000-4000-8000-000000000003", "LNMP known", "", "Question", "LNMP known", "Coded", "", "", "", "", "en", "", "Yes", "No"])
+                w.writerow(["10000000-0000-4000-8000-000000000004", "LNMP Date", "", "Question", "LNMP Date", "Date", "", "", "", "", "en", "", "", ""])
+                w.writerow(["10000000-0000-4000-8000-000000000005", "ANC Contact", "", "Question", "ANC Contact", "Coded", "", "", "", "", "en", "", "Yes", "No"])
+                w.writerow(["10000000-0000-4000-8000-000000000006", "Place of ANC Visit", "", "Question", "Place of ANC Visit", "Text", "", "", "", "", "en", "", "", ""])
+            with open(mh_dir / "concept_sets.csv", "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["uuid", "name", "description", "class", "shortname", "child.1", "child.2", "child.3", "child.4"])
+                w.writerow(["10000000-0000-4000-8000-000000000010", "Maternal History", "", "ConvSet", "Maternal History", "LNMP known", "LNMP Date", "ANC Contact", "Place of ANC Visit"])
+
+            with open(ds_dir / "concepts.csv", "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow([
+                    "uuid", "name", "description", "class", "shortname", "datatype",
+                    "units", "High Normal", "Low Normal", "Allow Decimal", "locale", "synonym.1",
+                    "answer.1", "answer.2", "answer.3", "answer.4",
+                ])
+                w.writerow(["20000000-0000-4000-8000-000000000001", "Single", "", "Misc", "Single", "N/A", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000002", "Twin", "", "Misc", "Twin", "N/A", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000003", "Triplet", "", "Misc", "Triplet", "N/A", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000004", "other", "", "Misc", "other", "N/A", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000005", "Number of Newborns", "", "Question", "Number of Newborns", "Coded", "", "", "", "", "en", "", "Single", "Twin", "Triplet", "other"])
+                w.writerow(["20000000-0000-4000-8000-000000000006", "Other Number of Newborns", "", "Question", "Other Number of Newborns", "Numeric", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000007", "birth outcome", "", "Question", "birth outcome", "Text", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000008", "birth outcome newborn 2", "", "Question", "birth outcome newborn 2", "Text", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000009", "birth outcome newborn 3", "", "Question", "birth outcome newborn 3", "Text", "", "", "", "", "en", "", "", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000010", "birth outcome newborn 4", "", "Question", "birth outcome newborn 4", "Text", "", "", "", "", "en", "", "", "", "", ""])
+            with open(ds_dir / "concept_sets.csv", "w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["uuid", "name", "description", "class", "shortname", "child.1", "child.2", "child.3", "child.4"])
+                w.writerow(["20000000-0000-4000-8000-000000000021", "Newborn Information", "", "ConvSet", "Newborn Information", "Number of Newborns", "Other Number of Newborns", "birth outcome", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000022", "Newborn 2 Information", "", "ConvSet", "Newborn 2 Information", "birth outcome newborn 2", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000023", "Newborn 3 Information", "", "ConvSet", "Newborn 3 Information", "birth outcome newborn 3", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000024", "Newborn 4 Information", "", "ConvSet", "Newborn 4 Information", "birth outcome newborn 4", "", "", ""])
+                w.writerow(["20000000-0000-4000-8000-000000000025", "Delivery summary", "", "ConvSet", "Delivery summary", "Newborn Information", "Newborn 2 Information", "Newborn 3 Information", "Newborn 4 Information"])
+
+            for scenario in ("centos", "docker_standard", "docker_moh"):
+                is_centos = (scenario == "centos")
+                has_moh_skip = (scenario == "docker_moh")
+                dep_type = "centos" if is_centos else "docker"
+
+                # In-memory OpenMRS concept store so CM-13 creates concepts AND cross-section alignment reads/updates them!
+                concept_store = {
+                    obs_tpl_uuid: {
+                        "uuid": obs_tpl_uuid,
+                        "display": "All Observation Templates",
+                        "name": {"name": "All Observation Templates"},
+                        "names": [{"name": "All Observation Templates", "conceptNameType": "FULLY_SPECIFIED"}],
+                        "set": True,
+                        "setMembers": [],
+                    }
+                }
+                rest_updates = []
+                ssh_execs = []
+                ssh_privs = []
+                uploaded_remote_files = {}
+
+                def _hydrate(cobj):
+                    out = dict(cobj)
+                    if cobj.get("setMembers"):
+                        out["setMembers"] = [
+                            {
+                                "uuid": mu,
+                                "display": concept_store[mu]["display"],
+                                "name": concept_store[mu]["name"],
+                                "names": concept_store[mu].get("names", []),
+                                "set": concept_store[mu].get("set", False),
+                            }
+                            for mu in cobj["setMembers"]
+                            if mu in concept_store
+                        ]
+                    return out
+
+                class FakeSession:
+                    def __init__(self):
+                        self.auth = None
+                        self.headers = {}
+                        self.verify = False
+
+                    def get(self, url, **kw):
+                        r = MagicMock()
+                        r.status_code = 200
+                        r.url = url
+                        r.headers = {}
+                        r.history = []
+                        r.text = "{}"
+                        r.json.return_value = {"authenticated": True}
+                        return r
+
+                    def request(self, method, url, json=None, **kw):
+                        import urllib.parse as _up
+                        r = MagicMock()
+                        r.status_code = 200
+                        r.url = url
+                        r.headers = {}
+                        r.history = []
+                        r.text = "{}"
+                        if method == "GET" and "/session" in url:
+                            r.json.return_value = {"authenticated": True}
+                        elif method == "GET" and "/conceptdatatype" in url:
+                            r.json.return_value = {
+                                "results": [
+                                    {"uuid": "dt-na", "name": "N/A"},
+                                    {"uuid": "dt-coded", "name": "Coded"},
+                                    {"uuid": "dt-date", "name": "Date"},
+                                    {"uuid": "dt-text", "name": "Text"},
+                                    {"uuid": "dt-num", "name": "Numeric"},
+                                ]
+                            }
+                        elif method == "GET" and "/conceptclass" in url:
+                            r.json.return_value = {
+                                "results": [
+                                    {"uuid": "cl-misc", "name": "Misc"},
+                                    {"uuid": "cl-q", "name": "Question"},
+                                    {"uuid": "cl-set", "name": "ConvSet"},
+                                ]
+                            }
+                        elif method == "GET" and "/concept?q=" in url:
+                            qs = _up.parse_qs(_up.urlparse(url).query)
+                            q = (qs.get("q") or [""])[0].lower()
+                            r.json.return_value = {
+                                "results": [_hydrate(v) for v in concept_store.values() if q in v["display"].lower()]
+                            }
+                        elif method == "GET" and "/concept/" in url:
+                            u = url.split("/concept/", 1)[1].split("?", 1)[0]
+                            if u in concept_store:
+                                r.json.return_value = _hydrate(concept_store[u])
+                            else:
+                                r.status_code = 404
+                                r.json.return_value = {}
+                        elif method == "POST" and "/concept/" in url:
+                            u = url.split("/concept/", 1)[1].split("?", 1)[0]
+                            rest_updates.append((u, concept_store.get(u, {}).get("display", ""), dict(json or {})))
+                            if u in concept_store and "setMembers" in (json or {}):
+                                concept_store[u]["setMembers"] = list(json["setMembers"])
+                            r.json.return_value = _hydrate(concept_store.get(u, {"uuid": u}))
+                        elif method == "POST" and "/concept" in url:
+                            r.status_code = 201
+                            body = json or {}
+                            u = body.get("uuid") or f"u-{len(concept_store)+1}"
+                            names = body.get("names") or []
+                            fsn = names[0]["name"] if names else u
+                            concept_store[u] = {
+                                "uuid": u,
+                                "display": fsn,
+                                "name": {"name": fsn},
+                                "names": names,
+                                "set": bool(body.get("set")),
+                                "setMembers": list(body.get("setMembers") or []),
+                            }
+                            r.json.return_value = {"uuid": u}
+                        else:
+                            r.json.return_value = {"results": []}
+                        return r
+
+                target_dir = Ssh.DEFAULT_CLINICAL_DIR if is_centos else "/opt/emr/config/openmrs/apps/clinical"
+                skip_path = Ssh._derive_skip_logics_path(target_dir)
+                mounts = [{"Type": "bind", "Source": "/opt/emr/config", "Destination": "/etc/bahmni_config", "RW": True}]
+
+                class FakePlatformSSH:
+                    def __init__(self, *a, **kw):
+                        pass
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *a):
+                        return False
+
+                    def read_file(self, path):
+                        if path == f"{target_dir}/app.json":
+                            return existing_hospital_app
+                        if path == f"{target_dir}/formConditions.js":
+                            return existing_hospital_fc
+                        if path == skip_path and has_moh_skip:
+                            return existing_hospital_skip
+                        return None
+
+                    def upload_file(self, lp, rp):
+                        uploaded_remote_files[rp] = Path(lp).read_text(encoding="utf-8")
+
+                    def exec(self, cmd, stdin_data=None, get_pty=False):
+                        ssh_execs.append(cmd)
+                        if "HAS_DOCKER=" in cmd:
+                            return 0, "HOST=ubuntu-bahmni\nUID_NUM=1000\nHAS_DOCKER=1\nDOCKER_OK=1\n", ""
+                        if "ERR_NO_DIR" in cmd:
+                            return 0, "UID_NUM=0\nCAN_WRITE=1\nBACKUP_DIR=/root/bahmni_config_backup_ts\n", ""
+                        if "BACKUP_DIR=" in cmd:
+                            return 0, "BACKUP_DIR=/home/bmh/bahmni_config_backup_ts\n", ""
+                        if "JSON_VALID=" in cmd:
+                            return 0, "JSON_VALID=1\nHTTP_APP=200\nHTTP_FC=200\nHTTP_FC_IMNID=1\nHTTP_IMPL_FC=404\nHTTP_IMPL_FC_OVERRIDES=0\n", ""
+                        return 0, "", ""
+
+                    def exec_privileged(self, script, use_sudo=False):
+                        ssh_privs.append((script, use_sudo))
+                        if script == "true" or "docker ps -q >/dev/null" in script:
+                            return 0, "", ""
+                        if "docker inspect --format" in script:
+                            return 0, (
+                                f"/bahmni-proxy\tbahmni/proxy:latest\t[]\n"
+                                f"/openmrs\tbahmni/openmrs:latest\t{json.dumps(mounts)}\n"
+                            ), ""
+                        if "HIT\\t" in script:
+                            if target_dir in script:
+                                return 0, f"HIT\t0\t{target_dir}\t2048\t512\t1\n", ""
+                            return 0, "", ""
+                        if "__IMNID_CACHE_OK__" in script:
+                            return 0, "CACHE_FLUSHED=bahmni-proxy\n", ""
+                        if "exit 44" in script:
+                            return 44, "", ""
+                        if "JSON_VALID=" in script:
+                            extra_skip = "SKIP_JSON_VALID=1\nHTTP_SKIP=200\nHTTP_SKIP_IMNID=1\n" if "SKIP_JSON_VALID=" in script else ""
+                            return 0, (
+                                f"JSON_VALID=1\n{extra_skip}HTTP_APP=200\nHTTP_FC=200\n"
+                                "HTTP_FC_IMNID=1\nHTTP_IMPL_FC=404\nHTTP_IMPL_FC_OVERRIDES=0\n"
+                            ), ""
+                        return 0, "", ""
+
+                ctx = JobContext(f"cm13_{scenario}", "concepts", "legacy21_bulk_import")
+                orig_api_init = bci.ApiClient.__init__
+
+                def _patched_api_init(self_api, *a, **kw):
+                    kw["session"] = FakeSession()
+                    kw["sleep"] = lambda _s: None
+                    orig_api_init(self_api, *a, **kw)
+
+                with (
+                    patch.object(concepts_svc, "get_server_connection", return_value=None),
+                    patch.object(bci.ApiClient, "__init__", _patched_api_init),
+                    patch.object(Ssh, "_SSHClient", FakePlatformSSH),
+                    patch("requests.get", side_effect=lambda *a, **kw: FakeSession().get(*a, **kw)),
+                    patch("backend.modules.concepts.bahmni_config_merger.fetch_live_bahmni_configs", return_value=(None, None, None, [])),
+                ):
+                    concepts_svc.run_legacy21_bulk_import_worker(
+                        ctx=ctx,
+                        export_file=str(export_csv),
+                        folder=str(pkg),
+                        mode="api",
+                        apply=True,
+                        deployment_type=dep_type,
+                        base_url="https://192.168.10.5/openmrs",
+                        username="superman",
+                        password="pw",
+                        delay_ms=0,
+                        batch_size=50,
+                        add_to_obs_templates=True,
+                        deploy_configs_ssh=True,
+                        ssh_host="192.168.10.5",
+                        ssh_user="root" if is_centos else "bmh",
+                        ssh_password="pw",
+                        ssh_remote_dir=Ssh.DEFAULT_CLINICAL_DIR if is_centos else "/auto",
+                    )
+
+                dep_art = ctx.artifacts.get("ssh_deployment") or {}
+                self.assertTrue(dep_art.get("ok"), msg=f"{scenario}: SSH deploy failed: {dep_art}")
+                self.assertIn("app.json", dep_art["deployed_files"])
+                self.assertIn("formConditions.js", dep_art["deployed_files"])
+                self.assertTrue(dep_art.get("http_fc_imnid_verified"))
+
+                # Non-obs-template setMembers updates (i.e. cross-section alignment writes)
+                cs_updates = [u for u in rest_updates if u[0] != obs_tpl_uuid]
+
+                if scenario == "centos":
+                    # CentOS: ZERO Docker commands, ZERO sudo probe for missing skipLogics, ZERO skipLogics deployed, ZERO cross-section REST mutations!
+                    self.assertEqual(dep_art["deployment_type"], "centos")
+                    self.assertNotIn("skipLogics.json", dep_art["deployed_files"])
+                    self.assertFalse(any("docker " in c for c in ssh_execs))
+                    self.assertFalse(any("docker " in s for s, _ in ssh_privs))
+                    self.assertFalse(any(use_s for _, use_s in ssh_privs), msg="CentOS root must never invoke sudo!")
+                    self.assertEqual(cs_updates, [], msg="Standard CentOS must not mutate cross-section sets")
+                    self.assertTrue(any("restorecon" in s for s, _ in ssh_privs))
+                elif scenario == "docker_standard":
+                    # Standard Ubuntu Docker (non-MoH): deploys app.json + formConditions.js, flushes proxy cache, ZERO skipLogics & ZERO cross-section REST mutations!
+                    self.assertEqual(dep_art["deployment_type"], "docker")
+                    self.assertNotIn("skipLogics.json", dep_art["deployed_files"])
+                    self.assertEqual(dep_art["proxy_cache_flushed"], ["bahmni-proxy"])
+                    self.assertEqual(cs_updates, [], msg="Standard Ubuntu Docker must not mutate cross-section sets")
+                else:
+                    # Ethiopia MoH Ubuntu Docker (CM-13 ALONE, no CM-16!):
+                    # 1. Deployed skipLogics.json + verified HTTP 200 & IMNID live=True + flushed proxy cache
+                    self.assertEqual(dep_art["deployment_type"], "docker")
+                    self.assertIn("skipLogics.json", dep_art["deployed_files"])
+                    self.assertEqual(dep_art["http_skip_status"], "200")
+                    self.assertTrue(dep_art["http_skip_imnid_verified"])
+                    self.assertEqual(dep_art["proxy_cache_flushed"], ["bahmni-proxy"])
+
+                    # 2. Merged skipLogics.json preserved existing hospital rules AND uses action:show for LNMP Date, Place of ANC Visit, Newborn 2/3/4
+                    skip_uploads = [v for k, v in uploaded_remote_files.items() if k.endswith("_skipLogics.json")]
+                    self.assertEqual(len(skip_uploads), 1)
+                    sl_data = json.loads(skip_uploads[0])
+                    self.assertEqual(sl_data[0]["logic_key"], 0)
+                    self.assertEqual(sl_data[1]["dependent"], "Other")
+                    self.assertEqual(sl_data[2]["dependent"], "ANC Seventh Visit")
+                    by_dep = {r["dependent"]: r for r in sl_data if r.get("imnid_managed")}
+                    self.assertEqual(by_dep["LNMP Date"]["action"], "show")
+                    self.assertEqual(by_dep["Place of ANC Visit"]["action"], "show")
+                    self.assertEqual(by_dep["Newborn 2 Information"]["action"], "show")
+                    self.assertEqual(by_dep["Newborn 3 Information"]["action"], "show")
+                    self.assertEqual(by_dep["Newborn 4 Information"]["action"], "show")
+                    self.assertEqual(by_dep["Other Number of Newborns"]["action"], "show")
+
+                    # 3. CM-13 automatically aligned Delivery summary on OpenMRS REST so Number of Newborns & Other Number of Newborns sit right above Newborn Information!
+                    ds_obj = next(v for v in concept_store.values() if v["display"] == "Delivery summary")
+                    nb1_obj = next(v for v in concept_store.values() if v["display"] == "Newborn Information")
+                    ds_member_names = [concept_store[u]["display"] for u in ds_obj["setMembers"]]
+                    nb1_member_names = [concept_store[u]["display"] for u in nb1_obj["setMembers"]]
+                    self.assertEqual(
+                        ds_member_names,
+                        [
+                            "Number of Newborns",
+                            "Other Number of Newborns",
+                            "Newborn Information",
+                            "Newborn 2 Information",
+                            "Newborn 3 Information",
+                            "Newborn 4 Information",
+                        ],
+                    )
+                    self.assertEqual(nb1_member_names, ["birth outcome"])
+
+                    # 4. Result ZIP includes config/merged/skipLogics.json & config/backup/skipLogics.json
+                    zpath = concepts_svc.settings.exports_dir / f"legacy21_import_result_cm13_{scenario}.zip"
+                    self.assertTrue(zpath.is_file())
+                    with zipfile.ZipFile(zpath) as zf:
+                        znames = set(zf.namelist())
+                    self.assertIn("config/merged/skipLogics.json", znames)
+                    self.assertIn("config/backup/skipLogics.json", znames)
+
 
 if __name__ == "__main__":
     unittest.main()

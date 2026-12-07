@@ -1727,6 +1727,50 @@ def run_legacy21_bulk_import_worker(
                                 )
 
                         if merged_app_p or merged_fc_p or merged_skip_p:
+                            # On Ethiopia MoH servers using skipLogics.json, idempotently align cross-section
+                            # triggers (e.g. `Number of Newborns` on Delivery summary form, `Instrumental delivery?`
+                            # on Instrumental Delivery form) directly onto the top-level IMNID form before flushing
+                            # Apache proxy cache so sibling sections (`Newborn 2/3/4 Information`, `Instrument Used`)
+                            # show/hide natively inside skipLogicProcessor.js.
+                            if merged_skip_p and new_fc_text:
+                                from backend.modules.concepts.bahmni_config_merger import (
+                                    extract_cross_section_parents,
+                                    generate_skip_logics_from_form_conditions,
+                                )
+                                from backend.modules.concepts.bahmni_concept_importer import (
+                                    ensure_cross_section_triggers_aligned_on_server,
+                                )
+
+                                cm13_cross = extract_cross_section_parents(new_fc_text)
+                                if cm13_cross and base_url and username and password:
+                                    try:
+                                        ctx.log(
+                                            f"Aligning {len(cm13_cross)} cross-section IMNID trigger(s) on OpenMRS ({base_url}) "
+                                            "so sibling sections (e.g. Newborn 2/3/4 Information) toggle natively in skipLogicProcessor.js..."
+                                        )
+                                        cs_res = ensure_cross_section_triggers_aligned_on_server(
+                                            base_url=base_url,
+                                            username=username,
+                                            password=password,
+                                            cross_section_parents=cm13_cross,
+                                            skip_rules=generate_skip_logics_from_form_conditions(new_fc_text),
+                                            insecure=True,
+                                            log_fn=ctx.log,
+                                        )
+                                        ctx.artifacts["cross_section_alignment"] = cs_res
+                                        ctx.log(
+                                            f"Cross-section form alignment on OpenMRS: aligned={len(cs_res['aligned'])}, "
+                                            f"already_aligned={len(cs_res['already_aligned'])}, "
+                                            f"not_found={len(cs_res['not_found'])}, errors={len(cs_res['errors'])}"
+                                        )
+                                        for cerr in cs_res["errors"]:
+                                            ctx.log(f"WARNING (cross-section align): {cerr}")
+                                    except Exception as cs_exc:  # noqa: BLE001
+                                        ctx.log(
+                                            f"WARNING: Could not align cross-section forms via OpenMRS REST ({cs_exc}); "
+                                            "continuing with clinical config SSH deploy."
+                                        )
+
                             ctx.update_progress(
                                 progress=92,
                                 message=f"Deploying merged clinical configs to {eff_ssh_host} via SSH ({platform_label})...",
@@ -2372,17 +2416,30 @@ def run_legacy21_config_merge_worker(
                 # (`// IMNID_REPEATABLE_SECTIONS: {...}`), idempotently wrap any already-imported
                 # repeatable forms on OpenMRS via REST before deploying `app.json` so `[+ Add Section]`
                 # appears on the top concept set inside each repeatable form.
-                from backend.modules.concepts.bahmni_config_merger import extract_repeatable_sections
+                # And on Ethiopia MoH `skipLogics.json` servers, also idempotently align cross-section
+                # triggers (`// IMNID_CROSS_SECTION_PARENTS: {...}`) onto their top-level IMNID form
+                # so sibling sections (`Newborn 2/3/4 Information`, `Instrument Used`) toggle natively.
+                from backend.modules.concepts.bahmni_config_merger import (
+                    extract_cross_section_parents,
+                    extract_repeatable_sections,
+                    generate_skip_logics_from_form_conditions,
+                )
 
                 rep_sections = extract_repeatable_sections(new_fc_text)
+                cross_sections = (
+                    extract_cross_section_parents(new_fc_text)
+                    if getattr(m_res, "merged_skip_logics_path", None)
+                    else {}
+                )
                 rest_conn_for_verify = (
                     get_server_connection(server_type or "bahmni")
                     or get_server_connection("bahmni")
                 )
                 saved_rest_url = (rest_conn_for_verify.get("base_url") if rest_conn_for_verify else "") or ""
 
-                if rep_sections:
+                if rep_sections or cross_sections:
                     from backend.modules.concepts.bahmni_concept_importer import (
+                        ensure_cross_section_triggers_aligned_on_server,
                         ensure_repeatable_section_wrappers_on_server,
                     )
 
@@ -2401,40 +2458,74 @@ def run_legacy21_config_merge_worker(
                         eff_rest_url = normalize_container_url(rest_url)
                         if is_docker_mode:
                             eff_rest_url = _resolve_docker_rest_url(eff_rest_url, rest_user, rest_pass, log_fn=ctx.log)
-                        ctx.update_progress(
-                            progress=70,
-                            message=f"Ensuring {len(rep_sections)} repeatable form section wrapper(s) on OpenMRS...",
-                        )
-                        ctx.log(
-                            f"Checking/wrapping {len(rep_sections)} repeatable IMNID form(s) on OpenMRS ({eff_rest_url}) "
-                            "so [+ Add Section] appears on the top concept set inside each form..."
-                        )
-                        try:
-                            wrap_res = ensure_repeatable_section_wrappers_on_server(
-                                base_url=eff_rest_url,
-                                username=rest_user,
-                                password=rest_pass,
-                                section_to_form=rep_sections,
-                                insecure=True,
-                                log_fn=ctx.log,
+                        if rep_sections:
+                            ctx.update_progress(
+                                progress=70,
+                                message=f"Ensuring {len(rep_sections)} repeatable form section wrapper(s) on OpenMRS...",
                             )
-                            ctx.artifacts["repeatable_wrappers"] = wrap_res
                             ctx.log(
-                                f"Repeatable form wrappers on OpenMRS: wrapped={len(wrap_res['wrapped'])}, "
-                                f"already_wrapped={len(wrap_res['already_wrapped'])}, "
-                                f"not_found={len(wrap_res['not_found'])}, errors={len(wrap_res['errors'])}"
+                                f"Checking/wrapping {len(rep_sections)} repeatable IMNID form(s) on OpenMRS ({eff_rest_url}) "
+                                "so [+ Add Section] appears on the top concept set inside each form..."
                             )
-                            for werr in wrap_res["errors"]:
-                                ctx.log(f"WARNING (repeatable wrapper): {werr}")
-                        except Exception as wrap_exc:  # noqa: BLE001
+                            try:
+                                wrap_res = ensure_repeatable_section_wrappers_on_server(
+                                    base_url=eff_rest_url,
+                                    username=rest_user,
+                                    password=rest_pass,
+                                    section_to_form=rep_sections,
+                                    insecure=True,
+                                    log_fn=ctx.log,
+                                )
+                                ctx.artifacts["repeatable_wrappers"] = wrap_res
+                                ctx.log(
+                                    f"Repeatable form wrappers on OpenMRS: wrapped={len(wrap_res['wrapped'])}, "
+                                    f"already_wrapped={len(wrap_res['already_wrapped'])}, "
+                                    f"not_found={len(wrap_res['not_found'])}, errors={len(wrap_res['errors'])}"
+                                )
+                                for werr in wrap_res["errors"]:
+                                    ctx.log(f"WARNING (repeatable wrapper): {werr}")
+                            except Exception as wrap_exc:  # noqa: BLE001
+                                ctx.log(
+                                    f"WARNING: Could not wrap repeatable forms via OpenMRS REST ({wrap_exc}); "
+                                    "continuing with clinical config SSH deploy."
+                                )
+                        if cross_sections:
+                            ctx.update_progress(
+                                progress=75,
+                                message=f"Aligning {len(cross_sections)} cross-section IMNID trigger(s) on OpenMRS...",
+                            )
                             ctx.log(
-                                f"WARNING: Could not wrap repeatable forms via OpenMRS REST ({wrap_exc}); "
-                                "continuing with clinical config SSH deploy."
+                                f"Aligning {len(cross_sections)} cross-section IMNID form(s) on OpenMRS ({eff_rest_url}) "
+                                "so sibling sections (e.g. Newborn 2/3/4 Information, Instrumental Delivery sections) "
+                                "show/hide natively in skipLogicProcessor.js..."
                             )
+                            try:
+                                cs_res = ensure_cross_section_triggers_aligned_on_server(
+                                    base_url=eff_rest_url,
+                                    username=rest_user,
+                                    password=rest_pass,
+                                    cross_section_parents=cross_sections,
+                                    skip_rules=generate_skip_logics_from_form_conditions(new_fc_text or ""),
+                                    insecure=True,
+                                    log_fn=ctx.log,
+                                )
+                                ctx.artifacts["cross_section_alignment"] = cs_res
+                                ctx.log(
+                                    f"Cross-section form alignment on OpenMRS: aligned={len(cs_res['aligned'])}, "
+                                    f"already_aligned={len(cs_res['already_aligned'])}, "
+                                    f"not_found={len(cs_res['not_found'])}, errors={len(cs_res['errors'])}"
+                                )
+                                for cerr in cs_res["errors"]:
+                                    ctx.log(f"WARNING (cross-section align): {cerr}")
+                            except Exception as cs_exc:  # noqa: BLE001
+                                ctx.log(
+                                    f"WARNING: Could not align cross-section forms via OpenMRS REST ({cs_exc}); "
+                                    "continuing with clinical config SSH deploy."
+                                )
                     else:
                         ctx.log(
                             "NOTE: OpenMRS REST credentials matching this SSH host were not found in Settings & Connections; "
-                            "skipped automatic repeatable-section wrapper migration on OpenMRS."
+                            "skipped automatic repeatable-section / cross-section form alignment on OpenMRS."
                         )
 
                 ctx.update_progress(progress=80, message=f"Backing up and deploying merged configs to {resolved_ssh_host} via SSH ({platform_label})...")

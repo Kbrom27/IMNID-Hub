@@ -3556,7 +3556,9 @@ def fetch_configs_via_ssh(
             warnings.append(f"formConditions.js not found at {rdir}/formConditions.js on {clean_host}")
         skip_p = _derive_skip_logics_path(rdir)
         if skip_p:
-            _set_fetched_skip_logics(_read_host_file_with_sudo_fallback(cli, skip_p, use_sudo=True))
+            # On CentOS bare-metal, probe optional Ethiopia MoH skipLogics.json via SFTP only
+            # (never invoke `sudo` on standard CentOS servers just to confirm this file is absent).
+            _set_fetched_skip_logics(_read_host_file_with_sudo_fallback(cli, skip_p, use_sudo=False))
     return app_text, fc_text, warnings
 
 

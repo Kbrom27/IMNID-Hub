@@ -33,7 +33,7 @@ const NAV_LABEL_KEYS = {
   'OpenMRS 3 Pipeline': 'nav.o3Pipeline',
   'Bahmni Pipeline': 'nav.bahmniPipeline',
   'Mediator Control': 'nav.mediatorControl',
-  'Value Mappings': 'nav.valueMappings',
+  'Sync Scheduler': 'nav.syncScheduler',
   'DHIS2 Direct Sync': 'nav.dhis2Sync',
   'DHIS2 Tracker Data Import': 'nav.csvImport',
   'Metadata Importer': 'nav.metadataImport',
@@ -102,8 +102,8 @@ const NAV_GROUPS = [
         subItems: [
           { label: 'OpenMRS 3 Pipeline', to: '/interop/o3' },
           { label: 'Bahmni Pipeline', to: '/interop/bahmni' },
+          { label: 'Sync Scheduler', to: '/interop/scheduler' },
           { label: 'Mediator Control', to: '/interop/mediator' },
-          { label: 'Value Mappings', to: '/interop/mappings' },
         ],
       },
     ],

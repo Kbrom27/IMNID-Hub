@@ -13,12 +13,17 @@ import {
   ArrowRight,
   X,
   Server,
+  Clock,
+  Users,
+  ShieldCheck,
 } from 'lucide-react';
 
 const SEARCH_ITEMS = [
   { label: 'Dashboard', desc: 'System overview & health status', to: '/', icon: LayoutDashboard, category: 'General' },
   { label: 'Job Monitor', desc: 'Execution history, statuses, and live logs', to: '/jobs', icon: History, category: 'General' },
   { label: 'Settings & Credentials', desc: 'Manage DHIS2, OpenMRS, and REDCap connections', to: '/settings', icon: Settings, category: 'General' },
+  { label: 'User Management & RBAC', desc: 'Manage accounts, roles, and facility access scopes', to: '/settings?tab=users', icon: Users, category: 'General' },
+  { label: 'Security Audit Trail', desc: 'Inspect logins, RBAC changes, and vault audit events', to: '/settings?tab=audit', icon: ShieldCheck, category: 'General' },
 
   { label: 'HMIS RMH Report (01.2)', desc: 'Reproductive & Maternal Health hospital aggregate', to: '/hmis/rmh-report', icon: FileSpreadsheet, category: 'Reporting' },
   { label: 'HMIS NCH Report (04.2)', desc: 'Neonatal & Child Health hospital aggregate', to: '/hmis/nch-report', icon: FileSpreadsheet, category: 'Reporting' },
@@ -38,8 +43,9 @@ const SEARCH_ITEMS = [
   { label: 'Mother-Neonate Linker', desc: 'Probabilistic and rule-based record linker', to: '/data-management/mother-neonate-linker', icon: Database, category: 'Data Management' },
 
   { label: 'OpenMRS 3 Pipeline', desc: 'FHIR/REST extraction to DHIS2 Tracker', to: '/interop/o3', icon: ArrowLeftRight, category: 'Interoperability' },
-  { label: 'Bahmni Pipeline', desc: 'Legacy Bahmni SQL to DHIS2 sync', to: '/interop/bahmni', icon: ArrowLeftRight, category: 'Interoperability' },
-  { label: 'Mediator Control', desc: 'FastAPI sync microservice management', to: '/interop/mediator', icon: Server, category: 'Interoperability' },
+  { label: 'Bahmni Pipeline', desc: 'Bahmni REST extraction & DHIS2 Tracker sync', to: '/interop/bahmni', icon: ArrowLeftRight, category: 'Interoperability' },
+  { label: 'Sync Scheduler', desc: 'Automated cron scheduling for Bahmni & OpenMRS 3 syncs', to: '/interop/scheduler', icon: Clock, category: 'Interoperability' },
+  { label: 'Mediator Control', desc: 'FastAPI sync microservice, checkpoints, and eHIE governance', to: '/interop/mediator', icon: Server, category: 'Interoperability' },
 
   { label: 'SmartCare to OpenMRS 3', desc: 'Demographics and clinical migration pipeline', to: '/smartcare', icon: Zap, category: 'Migration' },
   { label: 'OpenMRS 3.x Schema Tools', desc: 'Forms, schemas, and concept set exporters', to: '/concepts/3x', icon: Boxes, category: 'Concepts' },
