@@ -916,6 +916,23 @@ def rewrite_form_conditions(
         ])
         rewritten_p_region = rewritten_p_region.replace(_rf_marker, bridge_js, 1)
 
+    # Identify pre-existing hospital concepts that were REUSED (so skipLogics.json never emits
+    # global `action: "show"` on concepts shared with existing hospital forms) and targets
+    # that were NOT_IN_IMPORT (so skipLogics.json never emits rules for unimported forms).
+    reused_final_names: Set[str] = set()
+    for r in index.plan.recs:
+        c = index.plan.canon(r)
+        if c.action == "REUSE" and c.final_name:
+            reused_final_names.add(c.final_name)
+    reused_targets: Set[str] = set()
+    not_in_import_targets: Set[str] = set()
+    for e in entries:
+        if e.file == "formConditions.js" and e.section == "show_hide_target":
+            if e.status == "NOT_IN_IMPORT":
+                not_in_import_targets.add(e.final_name)
+            elif e.final_name in reused_final_names:
+                reused_targets.add(e.final_name)
+
     header_prefix = template_text[:c_match.start()]
     banner = (
         f"// Adapted for target Bahmni server by bahmni_concept_importer (Legacy 2.1): "
@@ -927,6 +944,10 @@ def rewrite_form_conditions(
         banner += f"// IMNID_CROSS_SECTION_PARENTS: {json.dumps(dict(sorted(cross_section_parents.items())), ensure_ascii=False)}\n"
     if repeatable_sections:
         banner += f"// IMNID_REPEATABLE_SECTIONS: {json.dumps(repeatable_sections, ensure_ascii=False)}\n"
+    if reused_targets:
+        banner += f"// IMNID_REUSED_TARGETS: {json.dumps(sorted(reused_targets), ensure_ascii=False)}\n"
+    if not_in_import_targets:
+        banner += f"// IMNID_NOT_IN_IMPORT_TARGETS: {json.dumps(sorted(not_in_import_targets), ensure_ascii=False)}\n"
     return banner + header_prefix + c_match.group(1) + formatted_c + c_match.group(3) + rewritten_p_region + rewritten_ret_section
 
 

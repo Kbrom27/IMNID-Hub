@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -1137,6 +1138,7 @@ _PROXY_CACHE_CONTAINER_KEYWORDS: Tuple[str, ...] = (
     "nginx",
 )
 _IMNID_FC_MARKER = "IMNID_FORM_CONDITIONS_START"
+_IMNID_SKIP_MARKER = "imnid_managed"
 
 
 def _file_has_imnid_fc_marker(path: Optional[str]) -> bool:
@@ -1148,6 +1150,40 @@ def _file_has_imnid_fc_marker(path: Optional[str]) -> bool:
             return _IMNID_FC_MARKER in fh.read()
     except OSError:
         return False
+
+
+def _file_has_imnid_skip_marker(path: Optional[str]) -> bool:
+    """Return True if a local `skipLogics.json` file contains IMNID-managed rules."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
+            return _IMNID_SKIP_MARKER in fh.read()
+    except OSError:
+        return False
+
+
+def _derive_skip_logics_path(clinical_dir: Optional[str]) -> Optional[str]:
+    """Derive Ethiopia MoH `../logicsAndConditions/skipLogics.json` from a `.../openmrs/apps/clinical` path.
+
+    Works for POSIX paths (`/opt/emr/config/openmrs/apps/clinical`) and Windows paths
+    (`C:\\bahmni\\openmrs\\apps\\clinical`). Returns `None` if `clinical_dir` is empty or root.
+    """
+    raw = (clinical_dir or "").strip()
+    if not raw:
+        return None
+    is_win = ("\\" in raw) and ("/" not in raw)
+    sep = "\\" if is_win else "/"
+    cleaned = raw.rstrip("\\/")
+    if not cleaned or cleaned in ("/", "\\"):
+        return None
+    idx = cleaned.rfind(sep)
+    if idx < 0:
+        return None
+    parent = cleaned[:idx]
+    if not parent:
+        return None
+    return f"{parent}{sep}logicsAndConditions{sep}skipLogics.json"
 
 
 def _match_proxy_cache_containers(containers_seen: List[str]) -> List[str]:
@@ -1259,26 +1295,37 @@ def _sync_shadow_docker_web_containers(
                 continue
             cdir = chit["path"].rstrip("/")
             qc = shlex.quote(cname)
-            # Only sync if this container's formConditions.js is genuinely stale (lacks our marker)
-            check_cmd = (
-                f"docker exec {qc} sh -c "
-                + shlex.quote(f"grep -q {_IMNID_FC_MARKER} {shlex.quote(cdir + '/formConditions.js')} 2>/dev/null && echo HAS_IMNID=1 || echo HAS_IMNID=0")
-            )
-            _, chk_out, _ = cli.exec_privileged(check_cmd, use_sudo=use_sudo_docker)
-            if "HAS_IMNID=1" in (chk_out or ""):
-                continue
+            # Only sync if this container's clinical formConditions.js or skipLogics.json is genuinely stale
+            skip_cpath = _derive_skip_logics_path(cdir)
+            check_parts = []
+            if "formConditions.js" in staged:
+                check_parts.append(
+                    f"grep -q {_IMNID_FC_MARKER} {shlex.quote(cdir + '/formConditions.js')} 2>/dev/null && echo HAS_IMNID=1 || echo HAS_IMNID=0"
+                )
+            if "skipLogics.json" in staged and skip_cpath:
+                check_parts.append(
+                    f"grep -q {_IMNID_SKIP_MARKER} {shlex.quote(skip_cpath)} 2>/dev/null && echo HAS_SKIP_IMNID=1 || echo HAS_SKIP_IMNID=0"
+                )
+            if check_parts:
+                check_cmd = f"docker exec {qc} sh -c " + shlex.quote("; ".join(check_parts))
+                _, chk_out, _ = cli.exec_privileged(check_cmd, use_sudo=use_sudo_docker)
+                fc_ok = ("formConditions.js" not in staged) or ("HAS_IMNID=1" in (chk_out or ""))
+                skip_ok = ("skipLogics.json" not in staged) or ("HAS_SKIP_IMNID=1" in (chk_out or ""))
+                if fc_ok and skip_ok:
+                    continue
 
             sub_bdir = f"{remote_backup_dir}/web_{re.sub(r'[^A-Za-z0-9_.-]+', '_', cname)}"
             qsub = shlex.quote(sub_bdir)
             bk_cmds = [f"mkdir -p {qsub}"]
             cp_cmds: List[str] = []
             for fn, tp in staged.items():
-                bk_cmds.append(f"docker cp {shlex.quote(f'{cname}:{cdir}/{fn}')} {qsub}/{shlex.quote(fn)} 2>/dev/null || true")
+                dest_cpath = skip_cpath if (fn == "skipLogics.json" and skip_cpath) else f"{cdir}/{fn}"
+                bk_cmds.append(f"docker cp {shlex.quote(f'{cname}:{dest_cpath}')} {qsub}/{shlex.quote(fn)} 2>/dev/null || true")
                 cp_cmds.append(
                     f"chmod 0644 {shlex.quote(tp)} 2>/dev/null || true; "
-                    f"docker cp {shlex.quote(tp)} {shlex.quote(f'{cname}:{cdir}/{fn}')} "
-                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null "
-                    f"|| docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/{fn}')} 2>/dev/null || true)"
+                    f"docker cp {shlex.quote(tp)} {shlex.quote(f'{cname}:{dest_cpath}')} "
+                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(dest_cpath)} 2>/dev/null "
+                    f"|| docker exec {qc} chmod 0644 {shlex.quote(dest_cpath)} 2>/dev/null || true)"
                 )
             cli.exec_privileged("; ".join(bk_cmds), use_sudo=use_sudo_docker)
             rc_cp, _, _ = cli.exec_privileged(" && ".join(cp_cmds), use_sudo=use_sudo_docker)
@@ -1297,10 +1344,11 @@ def _build_docker_verify_curl_cmd(
     verify_base_url: Optional[str] = None,
     include_dashboard: bool = False,
     check_imnid_marker: bool = False,
+    check_skip_logics: bool = False,
 ) -> str:
     """Build a shell snippet checking HTTP(S) reachability of `app.json`, `formConditions.js`,
-    and optionally `dashboard.json` and live IMNID marker / implementation_config override status
-    on CentOS or Ubuntu Docker."""
+    and optionally `dashboard.json`, `logicsAndConditions/skipLogics.json`, and live IMNID marker /
+    implementation_config override status on CentOS or Ubuntu Docker."""
     candidate_bases: List[str] = []
     if verify_base_url:
         raw = verify_base_url.strip()
@@ -1330,7 +1378,19 @@ def _build_docker_verify_curl_cmd(
     dash_set = "HTTP_DASH=$C3; " if include_dashboard else ""
     dash_echo = "echo HTTP_DASH=$HTTP_DASH; " if include_dashboard else ""
 
-    if not check_imnid_marker:
+    skip_init = "HTTP_SKIP=000; HTTP_SKIP_IMNID=0; SKIP_TMP=/tmp/imnid_http_skip_$$.json; " if check_skip_logics else ""
+    skip_probe = (
+        "SB=\"${B%/clinical}/logicsAndConditions/skipLogics.json\"; "
+        "C5=$(curl -sk --max-time 5 -o \"$SKIP_TMP\" -w '%{http_code}' \"$SB\" 2>/dev/null || echo 000); "
+        "HTTP_SKIP=$C5; "
+        f"if [ \"$C5\" = \"200\" ] && grep -q '{_IMNID_SKIP_MARKER}' \"$SKIP_TMP\" 2>/dev/null; then HTTP_SKIP_IMNID=1; fi; "
+        if check_skip_logics
+        else ""
+    )
+    skip_rm = "rm -f \"$SKIP_TMP\"; " if check_skip_logics else ""
+    skip_echo = "echo HTTP_SKIP=$HTTP_SKIP; echo HTTP_SKIP_IMNID=$HTTP_SKIP_IMNID; " if check_skip_logics else ""
+
+    if not check_imnid_marker and not check_skip_logics:
         return (
             "if command -v curl >/dev/null 2>&1; then "
             f"HTTP_APP=000; HTTP_FC=000; {dash_init}"
@@ -1347,7 +1407,7 @@ def _build_docker_verify_curl_cmd(
 
     return (
         "if command -v curl >/dev/null 2>&1; then "
-        f"HTTP_APP=000; HTTP_FC=000; HTTP_FC_IMNID=0; HTTP_IMPL_FC=000; HTTP_IMPL_FC_OVERRIDES=0; {dash_init}"
+        f"HTTP_APP=000; HTTP_FC=000; HTTP_FC_IMNID=0; HTTP_IMPL_FC=000; HTTP_IMPL_FC_OVERRIDES=0; {dash_init}{skip_init}"
         "FC_TMP=/tmp/imnid_http_fc_$$.js; IMPL_TMP=/tmp/imnid_http_impl_$$.js; "
         f"for B in {bases_list}; do "
         "C1=$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \"$B/app.json\" 2>/dev/null || echo 000); "
@@ -1361,12 +1421,13 @@ def _build_docker_verify_curl_cmd(
         "HTTP_IMPL_FC=$C4; "
         "if [ \"$C4\" = \"200\" ] && grep -Eq 'FormConditions\\.rules[[:space:]]*=' \"$IMPL_TMP\" 2>/dev/null "
         f"&& ! grep -q '{_IMNID_FC_MARKER}' \"$IMPL_TMP\" 2>/dev/null; then HTTP_IMPL_FC_OVERRIDES=1; fi; "
+        f"{skip_probe}"
         "break; fi; "
         f"if [ \"$HTTP_APP\" = \"000\" ] && [ \"$C1\" != \"000\" ]; then HTTP_APP=$C1; HTTP_FC=$C2; {dash_set}fi; "
         "done; "
-        "rm -f \"$FC_TMP\" \"$IMPL_TMP\"; "
+        f"rm -f \"$FC_TMP\" \"$IMPL_TMP\"; {skip_rm}"
         f"echo HTTP_APP=$HTTP_APP; echo HTTP_FC=$HTTP_FC; echo HTTP_FC_IMNID=$HTTP_FC_IMNID; "
-        f"echo HTTP_IMPL_FC=$HTTP_IMPL_FC; echo HTTP_IMPL_FC_OVERRIDES=$HTTP_IMPL_FC_OVERRIDES; {dash_echo}"
+        f"echo HTTP_IMPL_FC=$HTTP_IMPL_FC; echo HTTP_IMPL_FC_OVERRIDES=$HTTP_IMPL_FC_OVERRIDES; {dash_echo}{skip_echo}"
         "fi"
     )
 
@@ -1387,16 +1448,19 @@ def _posix_host_rollback(
     backup_dir: str,
     files: List[str],
     use_sudo: bool,
+    extra_file_targets: Optional[Dict[str, str]] = None,
 ) -> bool:
     """Restore backed-up files on a Linux host (CentOS or Ubuntu bind-mount/volume) after deploy/verify failure."""
     qdir = shlex.quote(target_dir)
     qbdir = shlex.quote(backup_dir)
+    extra = extra_file_targets or {}
     cmds = []
     for fn in files:
         qfn = shlex.quote(fn)
+        qdest = shlex.quote(extra[fn]) if fn in extra else f"{qdir}/{qfn}"
         cmds.append(
-            f"if [ -f {qbdir}/{qfn} ]; then cat {qbdir}/{qfn} > {qdir}/{qfn}; "
-            f"elif [ -f {qdir}/{qfn} ]; then rm -f {qdir}/{qfn}; fi"
+            f"if [ -f {qbdir}/{qfn} ]; then cat {qbdir}/{qfn} > {qdest}; "
+            f"elif [ -f {qdest} ]; then rm -f {qdest}; fi"
         )
     if not cmds:
         return False
@@ -1414,21 +1478,24 @@ def _posix_container_rollback(
     backup_dir: str,
     files: List[str],
     use_sudo_docker: bool,
+    extra_file_targets: Optional[Dict[str, str]] = None,
 ) -> bool:
     """Restore backed-up files into a Docker container after deploy/verify failure."""
     qc = shlex.quote(container)
     qbdir = shlex.quote(backup_dir)
+    extra = extra_file_targets or {}
     cmds = []
     for fn in files:
         qfn = shlex.quote(fn)
-        cpath = f"{container}:{container_dir}/{fn}"
+        dest_in_c = extra[fn] if fn in extra else f"{container_dir}/{fn}"
+        cpath = f"{container}:{dest_in_c}"
         cmds.append(
             f"if [ -f {qbdir}/{qfn} ]; then "
             f"chmod 0644 {qbdir}/{qfn} 2>/dev/null || true; "
             f"docker cp {qbdir}/{qfn} {shlex.quote(cpath)} >/dev/null 2>&1 && "
-            f"(docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{container_dir}/{fn}')} 2>/dev/null || "
-            f"docker exec {qc} chmod 0644 {shlex.quote(f'{container_dir}/{fn}')} 2>/dev/null || true); "
-            f"else docker exec -u 0 {qc} rm -f {shlex.quote(f'{container_dir}/{fn}')} 2>/dev/null || true; fi"
+            f"(docker exec -u 0 {qc} chmod 0644 {shlex.quote(dest_in_c)} 2>/dev/null || "
+            f"docker exec {qc} chmod 0644 {shlex.quote(dest_in_c)} 2>/dev/null || true); "
+            f"else docker exec -u 0 {qc} rm -f {shlex.quote(dest_in_c)} 2>/dev/null || true; fi"
         )
     if not cmds:
         return False
@@ -1531,6 +1598,20 @@ def _test_ssh_connection_docker(
     }
 
 
+_LAST_FETCHED_SKIP_LOGICS = threading.local()
+
+
+def pop_fetched_skip_logics() -> Optional[str]:
+    """Return and clear any Ethiopia MoH `skipLogics.json` read during the most recent `fetch_configs_via_ssh` call."""
+    val = getattr(_LAST_FETCHED_SKIP_LOGICS, "text", None)
+    _LAST_FETCHED_SKIP_LOGICS.text = None
+    return val
+
+
+def _set_fetched_skip_logics(text: Optional[str]) -> None:
+    _LAST_FETCHED_SKIP_LOGICS.text = _validate_skip_logics_text(text)
+
+
 def _fetch_configs_via_ssh_docker(
     host: str,
     username: str,
@@ -1542,6 +1623,7 @@ def _fetch_configs_via_ssh_docker(
 ) -> Tuple[Optional[str], Optional[str], List[str]]:
     clean_host = parse_ssh_host(host)
     warnings: List[str] = []
+    _set_fetched_skip_logics(None)
 
     with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
         tgt = _discover_docker_target(
@@ -1567,6 +1649,9 @@ def _fetch_configs_via_ssh_docker(
             fc_text = _read_host_file_with_sudo_fallback(cli, f"{hdir}/formConditions.js", use_sudo=use_sudo)
             if fc_text is None:
                 warnings.append(f"formConditions.js not found at {hdir}/formConditions.js on {clean_host}")
+            skip_p = _derive_skip_logics_path(hdir)
+            if skip_p:
+                _set_fetched_skip_logics(_read_host_file_with_sudo_fallback(cli, skip_p, use_sudo=use_sudo))
             return app_text, fc_text, warnings
 
         cname = tgt["container"]
@@ -1578,6 +1663,9 @@ def _fetch_configs_via_ssh_docker(
         fc_text = _read_container_file(cli, cname, f"{cdir}/formConditions.js", use_sudo_docker=tgt["use_sudo_docker"])
         if fc_text is None:
             warnings.append(f"formConditions.js not found at {cname}:{cdir}/formConditions.js on {clean_host}")
+        skip_p = _derive_skip_logics_path(cdir)
+        if skip_p:
+            _set_fetched_skip_logics(_read_container_file(cli, cname, skip_p, use_sudo_docker=tgt["use_sudo_docker"]))
         return app_text, fc_text, warnings
 
 
@@ -1592,18 +1680,20 @@ def _deploy_configs_via_ssh_docker(
     docker_container: Optional[str] = None,
     verify_base_url: Optional[str] = None,
     timeout: int = 30,
+    merged_skip_logics_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Back up existing Ubuntu Docker Bahmni configs, deploy merged files safely, and verify."""
     clean_host = parse_ssh_host(host)
     if not clean_host:
         raise ValueError("SSH host/IP is required.")
-    if not merged_app_path and not merged_fc_path:
+    if not merged_app_path and not merged_fc_path and not merged_skip_logics_path:
         raise ValueError("No merged config files to deploy.")
 
-    # Pre-validate local merged app.json & formConditions.js before touching remote server
+    # Pre-validate local merged app.json, formConditions.js & optional skipLogics.json before touching remote server
     _validate_local_deploy_files({
         "app.json": merged_app_path,
         "formConditions.js": merged_fc_path,
+        "skipLogics.json": merged_skip_logics_path,
     })
 
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1637,34 +1727,49 @@ def _deploy_configs_via_ssh_docker(
 
         tmp_app = f"/tmp/imnid_deploy_{token}_app.json"
         tmp_fc = f"/tmp/imnid_deploy_{token}_formConditions.js"
+        tmp_skip = f"/tmp/imnid_deploy_{token}_skipLogics.json"
         if merged_app_path and os.path.isfile(merged_app_path):
             cli.upload_file(merged_app_path, tmp_app)
             deployed_files.append("app.json")
         if merged_fc_path and os.path.isfile(merged_fc_path):
             cli.upload_file(merged_fc_path, tmp_fc)
             deployed_files.append("formConditions.js")
+        if merged_skip_logics_path and os.path.isfile(merged_skip_logics_path):
+            cli.upload_file(merged_skip_logics_path, tmp_skip)
+            deployed_files.append("skipLogics.json")
 
         used_sudo = False
         persistence_warning = ""
         fc_has_imnid_marker = _file_has_imnid_fc_marker(merged_fc_path)
+        skip_has_imnid_marker = _file_has_imnid_skip_marker(merged_skip_logics_path)
         verify_curl = _build_docker_verify_curl_cmd(
             verify_base_url,
             check_imnid_marker=fc_has_imnid_marker,
+            check_skip_logics=("skipLogics.json" in deployed_files),
         )
         proxy_cache_flushed: List[str] = []
         synced_web_containers: List[str] = []
+        rm_tmps_cmd = (
+            f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}"
+            + (f" {shlex.quote(tmp_skip)}" if "skipLogics.json" in deployed_files else "")
+        )
 
         if tgt["host_dir"]:
             # Host bind-mount or Docker named volume: backup + in-place write preserves inode for mounts!
             hdir = tgt["host_dir"]
             qhdir = shlex.quote(hdir)
             used_sudo = (not tgt["is_root"]) and (not tgt["can_write_direct"])
+            skip_host_path = _derive_skip_logics_path(hdir) if "skipLogics.json" in deployed_files else None
+            extra_rb = {"skipLogics.json": skip_host_path} if skip_host_path else None
 
-            backup_script = (
-                f"[ -f {qhdir}/app.json ] && cp -p {qhdir}/app.json {qbdir}/app.json 2>/dev/null || true; "
-                f"[ -f {qhdir}/formConditions.js ] && cp -p {qhdir}/formConditions.js {qbdir}/formConditions.js 2>/dev/null || true"
-            )
-            cli.exec_privileged(backup_script, use_sudo=used_sudo)
+            backup_parts = [
+                f"[ -f {qhdir}/app.json ] && cp -p {qhdir}/app.json {qbdir}/app.json 2>/dev/null || true",
+                f"[ -f {qhdir}/formConditions.js ] && cp -p {qhdir}/formConditions.js {qbdir}/formConditions.js 2>/dev/null || true",
+            ]
+            if skip_host_path:
+                qskip = shlex.quote(skip_host_path)
+                backup_parts.append(f"[ -f {qskip} ] && cp -p {qskip} {qbdir}/skipLogics.json 2>/dev/null || true")
+            cli.exec_privileged("; ".join(backup_parts), use_sudo=used_sudo)
 
             install_cmds: List[str] = []
             if "app.json" in deployed_files:
@@ -1678,12 +1783,22 @@ def _deploy_configs_via_ssh_docker(
                     f"else cp {shlex.quote(tmp_fc)} {qhdir}/formConditions.js && chmod 0644 {qhdir}/formConditions.js && "
                     f"(chown --reference={qhdir}/app.json {qhdir}/formConditions.js 2>/dev/null || chown --reference={qhdir} {qhdir}/formConditions.js 2>/dev/null || true); fi"
                 )
-            install_cmds.append(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+            if skip_host_path:
+                qskip = shlex.quote(skip_host_path)
+                qskip_dir = shlex.quote(os.path.dirname(skip_host_path))
+                install_cmds.append(
+                    f"if [ -f {qskip} ]; then cat {shlex.quote(tmp_skip)} > {qskip}; "
+                    f"else mkdir -p {qskip_dir} && cp {shlex.quote(tmp_skip)} {qskip} && chmod 0644 {qskip} && "
+                    f"(chown --reference={qhdir}/app.json {qskip} 2>/dev/null || chown --reference={qhdir} {qskip} 2>/dev/null || true); fi"
+                )
+            install_cmds.append(rm_tmps_cmd)
             rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
             if rc_inst != 0:
-                rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                rolled = _posix_host_rollback(
+                    cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+                )
                 try:
-                    cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+                    cli.exec(rm_tmps_cmd)
                 except Exception:
                     pass
                 hint = (
@@ -1697,7 +1812,7 @@ def _deploy_configs_via_ssh_docker(
                 )
 
             # Clear Apache mod_cache_disk (/var/cache/mod_proxy) inside proxy/web containers so browsers
-            # immediately receive the updated formConditions.js & app.json instead of stale cached copies.
+            # immediately receive the updated configs instead of stale cached copies.
             proxy_cache_flushed = _flush_docker_proxy_caches(
                 cli, tgt.get("containers_seen") or [], use_sudo_docker=bool(tgt.get("use_sudo_docker"))
             )
@@ -1705,18 +1820,34 @@ def _deploy_configs_via_ssh_docker(
             verify_cmds = [
                 f"ls -la {qhdir}/app.json {qhdir}/formConditions.js 2>/dev/null || true",
                 f"{_posix_json_check_cmd(f'{qhdir}/app.json')} && echo JSON_VALID=1 || echo JSON_VALID=0",
-                verify_curl,
             ]
+            if skip_host_path:
+                qskip = shlex.quote(skip_host_path)
+                verify_cmds.append(f"{_posix_json_check_cmd(qskip)} && echo SKIP_JSON_VALID=1 || echo SKIP_JSON_VALID=0")
+            verify_cmds.append(verify_curl)
             rc2, out2, err2 = cli.exec_privileged("; ".join(verify_cmds), use_sudo=used_sudo)
             if rc2 != 0 and "JSON_VALID=" not in out2:
-                rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                rolled = _posix_host_rollback(
+                    cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+                )
                 rb_note = " Automatic rollback restored original files." if rolled else ""
                 raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
             if "app.json" in deployed_files and "JSON_VALID=1" not in out2:
-                rolled = _posix_host_rollback(cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+                rolled = _posix_host_rollback(
+                    cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+                )
                 rb_note = " Automatic rollback restored original files." if rolled else ""
                 raise RuntimeError(
                     f"Deployed app.json failed JSON validation on {clean_host}. "
+                    f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
+                )
+            if skip_host_path and "SKIP_JSON_VALID=1" not in out2:
+                rolled = _posix_host_rollback(
+                    cli, hdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+                )
+                rb_note = " Automatic rollback restored original files." if rolled else ""
+                raise RuntimeError(
+                    f"Deployed skipLogics.json failed JSON validation on {clean_host}. "
                     f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
                 )
             effective_dir = hdir
@@ -1727,12 +1858,18 @@ def _deploy_configs_via_ssh_docker(
             assert cname and cdir
             used_sudo = bool(tgt["use_sudo_docker"])
             qc = shlex.quote(cname)
+            skip_cpath = _derive_skip_logics_path(cdir) if "skipLogics.json" in deployed_files else None
+            extra_rb = {"skipLogics.json": skip_cpath} if skip_cpath else None
 
-            backup_script = (
-                f"docker cp {shlex.quote(f'{cname}:{cdir}/app.json')} {qbdir}/app.json 2>/dev/null || true; "
-                f"docker cp {shlex.quote(f'{cname}:{cdir}/formConditions.js')} {qbdir}/formConditions.js 2>/dev/null || true"
-            )
-            cli.exec_privileged(backup_script, use_sudo=used_sudo)
+            backup_parts = [
+                f"docker cp {shlex.quote(f'{cname}:{cdir}/app.json')} {qbdir}/app.json 2>/dev/null || true",
+                f"docker cp {shlex.quote(f'{cname}:{cdir}/formConditions.js')} {qbdir}/formConditions.js 2>/dev/null || true",
+            ]
+            if skip_cpath:
+                backup_parts.append(
+                    f"docker cp {shlex.quote(f'{cname}:{skip_cpath}')} {qbdir}/skipLogics.json 2>/dev/null || true"
+                )
+            cli.exec_privileged("; ".join(backup_parts), use_sudo=used_sudo)
 
             install_cmds = []
             if "app.json" in deployed_files:
@@ -1749,12 +1886,21 @@ def _deploy_configs_via_ssh_docker(
                     f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null "
                     f"|| docker exec {qc} chmod 0644 {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null || true)"
                 )
-            install_cmds.append(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+            if skip_cpath:
+                install_cmds.append(
+                    f"chmod 0644 {shlex.quote(tmp_skip)} 2>/dev/null || true; "
+                    f"docker cp {shlex.quote(tmp_skip)} {shlex.quote(f'{cname}:{skip_cpath}')} "
+                    f"&& (docker exec -u 0 {qc} chmod 0644 {shlex.quote(skip_cpath)} 2>/dev/null "
+                    f"|| docker exec {qc} chmod 0644 {shlex.quote(skip_cpath)} 2>/dev/null || true)"
+                )
+            install_cmds.append(rm_tmps_cmd)
             rc_inst, out_inst, err_inst = cli.exec_privileged(" && ".join(install_cmds), use_sudo=used_sudo)
             if rc_inst != 0:
-                rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                rolled = _posix_container_rollback(
+                    cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo, extra_file_targets=extra_rb
+                )
                 try:
-                    cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+                    cli.exec(rm_tmps_cmd)
                 except Exception:
                     pass
                 rb_note = " Automatic rollback restored original files." if rolled else ""
@@ -1768,6 +1914,7 @@ def _deploy_configs_via_ssh_docker(
 
             # Verify JSON inside host by reading back from container into /tmp check
             vtmp = f"/tmp/imnid_verify_{token}_app.json"
+            vtmp_skip = f"/tmp/imnid_verify_{token}_skipLogics.json"
             verify_cmds = [
                 f"docker exec {qc} ls -la {shlex.quote(f'{cdir}/app.json')} {shlex.quote(f'{cdir}/formConditions.js')} 2>/dev/null || true",
                 (
@@ -1775,18 +1922,37 @@ def _deploy_configs_via_ssh_docker(
                     f"{_posix_json_check_cmd(shlex.quote(vtmp))} "
                     f"&& echo JSON_VALID=1 || echo JSON_VALID=0; rm -f {shlex.quote(vtmp)}; else echo JSON_VALID=0; fi"
                 ),
-                verify_curl,
             ]
+            if skip_cpath:
+                verify_cmds.append(
+                    f"if docker cp {shlex.quote(f'{cname}:{skip_cpath}')} {shlex.quote(vtmp_skip)} >/dev/null 2>&1; then "
+                    f"{_posix_json_check_cmd(shlex.quote(vtmp_skip))} "
+                    f"&& echo SKIP_JSON_VALID=1 || echo SKIP_JSON_VALID=0; rm -f {shlex.quote(vtmp_skip)}; else echo SKIP_JSON_VALID=0; fi"
+                )
+            verify_cmds.append(verify_curl)
             rc2, out2, err2 = cli.exec_privileged("; ".join(verify_cmds), use_sudo=used_sudo)
             if rc2 != 0 and "JSON_VALID=" not in out2:
-                rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                rolled = _posix_container_rollback(
+                    cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo, extra_file_targets=extra_rb
+                )
                 rb_note = " Automatic rollback restored original files." if rolled else ""
                 raise RuntimeError(f"Docker container verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
             if "app.json" in deployed_files and "JSON_VALID=1" not in out2:
-                rolled = _posix_container_rollback(cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo)
+                rolled = _posix_container_rollback(
+                    cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo, extra_file_targets=extra_rb
+                )
                 rb_note = " Automatic rollback restored original files." if rolled else ""
                 raise RuntimeError(
                     f"Deployed app.json failed JSON validation on {clean_host}. "
+                    f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
+                )
+            if skip_cpath and "SKIP_JSON_VALID=1" not in out2:
+                rolled = _posix_container_rollback(
+                    cli, cname, cdir, remote_backup_dir, deployed_files, use_sudo_docker=used_sudo, extra_file_targets=extra_rb
+                )
+                rb_note = " Automatic rollback restored original files." if rolled else ""
+                raise RuntimeError(
+                    f"Deployed skipLogics.json failed JSON validation on {clean_host}. "
                     f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
                 )
             effective_dir = f"docker:{cname}:{cdir}"
@@ -1796,20 +1962,20 @@ def _deploy_configs_via_ssh_docker(
                     "was detected. Changes take effect immediately, but recreating this container without a volume would reset them."
                 )
 
-        # Self-healing check: if live HTTP /bahmni_config/.../formConditions.js returned 200
-        # WITHOUT IMNID_FORM_CONDITIONS_START even after flushing proxy caches, the web container
+        # Self-healing check: if live HTTP formConditions.js or skipLogics.json returned 200
+        # WITHOUT its IMNID marker even after flushing proxy caches, the web container
         # (e.g. bahmni-web) is serving a separate/baked-in copy instead of the discovered host mount.
         # Sync our merged files into that web container, re-flush proxy cache, and re-verify HTTP.
-        if (
-            fc_has_imnid_marker
-            and "HTTP_FC=200" in out2
-            and "HTTP_FC_IMNID=0" in out2
-        ):
+        fc_stale = fc_has_imnid_marker and "HTTP_FC=200" in out2 and "HTTP_FC_IMNID=0" in out2
+        skip_stale = skip_has_imnid_marker and "HTTP_SKIP=200" in out2 and "HTTP_SKIP_IMNID=0" in out2
+        if fc_stale or skip_stale:
             local_sync_map: Dict[str, str] = {}
             if merged_app_path and os.path.isfile(merged_app_path):
                 local_sync_map["app.json"] = merged_app_path
             if merged_fc_path and os.path.isfile(merged_fc_path):
                 local_sync_map["formConditions.js"] = merged_fc_path
+            if merged_skip_logics_path and os.path.isfile(merged_skip_logics_path):
+                local_sync_map["skipLogics.json"] = merged_skip_logics_path
             synced_web_containers = _sync_shadow_docker_web_containers(
                 cli, tgt, local_sync_map, remote_backup_dir, token
             )
@@ -1829,9 +1995,12 @@ def _deploy_configs_via_ssh_docker(
     for ln in out2.splitlines():
         if ln.startswith((
             "JSON_VALID=",
+            "SKIP_JSON_VALID=",
             "HTTP_APP=",
             "HTTP_FC=",
             "HTTP_FC_IMNID=",
+            "HTTP_SKIP=",
+            "HTTP_SKIP_IMNID=",
             "HTTP_IMPL_FC=",
             "HTTP_IMPL_FC_OVERRIDES=",
         )):
@@ -1840,16 +2009,24 @@ def _deploy_configs_via_ssh_docker(
         elif ln.strip():
             ls_lines.append(ln.strip())
 
-    json_valid = kv.get("JSON_VALID") == "1"
-    if "app.json" in deployed_files and not json_valid:
+    json_valid = (kv.get("JSON_VALID") == "1") if "app.json" in deployed_files else (kv.get("SKIP_JSON_VALID") == "1")
+    if "app.json" in deployed_files and kv.get("JSON_VALID") != "1":
         raise RuntimeError(
             f"Deployed app.json failed JSON validation on {clean_host}. "
+            f"Original backup is preserved at {remote_backup_dir}."
+        )
+    if "skipLogics.json" in deployed_files and kv.get("SKIP_JSON_VALID") != "1":
+        raise RuntimeError(
+            f"Deployed skipLogics.json failed JSON validation on {clean_host}. "
             f"Original backup is preserved at {remote_backup_dir}."
         )
 
     http_fc_imnid_verified: Optional[bool] = None
     if "HTTP_FC_IMNID" in kv:
         http_fc_imnid_verified = kv.get("HTTP_FC_IMNID") == "1"
+    http_skip_imnid_verified: Optional[bool] = None
+    if "HTTP_SKIP_IMNID" in kv:
+        http_skip_imnid_verified = kv.get("HTTP_SKIP_IMNID") == "1"
 
     fc_warnings: List[str] = []
     if fc_has_imnid_marker and kv.get("HTTP_FC") == "200" and http_fc_imnid_verified is False:
@@ -1857,6 +2034,12 @@ def _deploy_configs_via_ssh_docker(
             "Live HTTP /bahmni_config/openmrs/apps/clinical/formConditions.js returned HTTP 200 "
             "but did NOT contain IMNID_FORM_CONDITIONS_START. Another container, volume, or reverse-proxy "
             "cache may still be serving an older copy of formConditions.js."
+        )
+    if skip_has_imnid_marker and kv.get("HTTP_SKIP") == "200" and http_skip_imnid_verified is False:
+        fc_warnings.append(
+            "Live HTTP /bahmni_config/openmrs/apps/logicsAndConditions/skipLogics.json returned HTTP 200 "
+            "but did NOT contain IMNID-managed rules. Another container, volume, or reverse-proxy "
+            "cache may still be serving an older copy of skipLogics.json."
         )
     if kv.get("HTTP_IMPL_FC_OVERRIDES") == "1":
         fc_warnings.append(
@@ -1884,6 +2067,8 @@ def _deploy_configs_via_ssh_docker(
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),
         "http_fc_imnid_verified": http_fc_imnid_verified,
+        "http_skip_status": kv.get("HTTP_SKIP", ""),
+        "http_skip_imnid_verified": http_skip_imnid_verified,
         "proxy_cache_flushed": proxy_cache_flushed,
         "synced_web_containers": synced_web_containers,
         "fc_verification_warning": fc_verification_warning,
@@ -1973,7 +2158,10 @@ def _validate_local_deploy_files(files_map: Dict[str, Optional[str]]) -> None:
             try:
                 with open(local_path, "r", encoding="utf-8-sig") as fh:
                     parsed = json.load(fh)
-                if not isinstance(parsed, dict):
+                if low.endswith("skiplogics.json"):
+                    if not isinstance(parsed, list):
+                        raise ValueError("root JSON value must be an array")
+                elif not isinstance(parsed, dict):
                     raise ValueError("root JSON value must be an object")
             except Exception as exc:
                 raise ValueError(f"Merged {fname} failed local JSON validation (server not modified): {exc}")
@@ -2806,6 +2994,9 @@ def _fetch_configs_via_ssh_windows_docker(
                 hdir = tgt["host_dir"].rstrip("\\")
                 app_text = _win_read_b64_file(cli, f"{hdir}\\app.json")
                 fc_text = _win_read_b64_file(cli, f"{hdir}\\formConditions.js")
+                skip_p = _derive_skip_logics_path(hdir)
+                if skip_p:
+                    _set_fetched_skip_logics(_win_read_b64_file(cli, skip_p))
                 if app_text is None:
                     warnings.append(f"app.json not found at {hdir}\\app.json on {clean_host}")
                 if fc_text is None:
@@ -2816,6 +3007,9 @@ def _fetch_configs_via_ssh_windows_docker(
             cdir = (tgt["container_dir"] or "").rstrip("/")
             app_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/app.json")
             fc_text = _win_read_docker_cp_file(cli, cname, f"{cdir}/formConditions.js")
+            skip_p = _derive_skip_logics_path(cdir)
+            if skip_p:
+                _set_fetched_skip_logics(_win_read_docker_cp_file(cli, cname, skip_p))
             if app_text is None:
                 warnings.append(f"app.json not found in Windows Docker container {cname}:{cdir}/app.json")
             if fc_text is None:
@@ -2903,13 +3097,14 @@ def _deploy_configs_via_ssh_windows_docker(
     docker_container: Optional[str] = None,
     verify_base_url: Optional[str] = None,
     timeout: int = 30,
+    merged_skip_logics_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Back up existing configs on Windows host, deploy merged files into Windows bind mount
     or Docker Desktop volume/container, verify JSON + HTTP serving, and auto-rollback on error."""
     clean_host = parse_ssh_host(host)
     if not clean_host:
         raise ValueError("SSH host/IP is required.")
-    if not merged_app_path and not merged_fc_path:
+    if not merged_app_path and not merged_fc_path and not merged_skip_logics_path:
         raise ValueError("No merged config files to deploy.")
     local_mode = is_local_windows_docker(clean_host, "windows_docker")
     if not local_mode and not password:
@@ -2918,6 +3113,7 @@ def _deploy_configs_via_ssh_windows_docker(
     _validate_local_deploy_files({
         "app.json": merged_app_path,
         "formConditions.js": merged_fc_path,
+        "skipLogics.json": merged_skip_logics_path,
     })
 
     eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
@@ -2945,6 +3141,7 @@ def _deploy_configs_via_ssh_windows_docker(
 
             stage_app_name = f"imnid_deploy_{token}_app.json"
             stage_fc_name = f"imnid_deploy_{token}_formConditions.js"
+            stage_skip_name = f"imnid_deploy_{token}_skipLogics.json"
 
             if merged_app_path and os.path.isfile(merged_app_path):
                 cli.upload_file(merged_app_path, stage_app_name)
@@ -2952,6 +3149,9 @@ def _deploy_configs_via_ssh_windows_docker(
             if merged_fc_path and os.path.isfile(merged_fc_path):
                 cli.upload_file(merged_fc_path, stage_fc_name)
                 deployed_files.append("formConditions.js")
+            if merged_skip_logics_path and os.path.isfile(merged_skip_logics_path):
+                cli.upload_file(merged_skip_logics_path, stage_skip_name)
+                deployed_files.append("skipLogics.json")
 
             if not deployed_files:
                 raise ValueError("No readable merged config files found to deploy.")
@@ -2960,6 +3160,7 @@ def _deploy_configs_via_ssh_windows_docker(
 
             if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
                 hdir = tgt["host_dir"].rstrip("\\")
+                skip_win_path = _derive_skip_logics_path(hdir) if "skipLogics.json" in deployed_files else None
                 write_steps = []
                 if "app.json" in deployed_files:
                     write_steps.append(
@@ -2975,6 +3176,31 @@ def _deploy_configs_via_ssh_windows_docker(
                         "  [IO.File]::WriteAllBytes((Join-Path $hdir 'formConditions.js'), [IO.File]::ReadAllBytes($stFc))\n"
                         "  $written += 'formConditions.js'\n"
                     )
+                if skip_win_path:
+                    skip_win_dir = skip_win_path.rsplit("\\", 1)[0]
+                    write_steps.append(
+                        f"  $stSkip = Resolve-ImnidStage {_ps_quote(stage_skip_name)}\n"
+                        "  $stList += $stSkip\n"
+                        f"  if (!(Test-Path -LiteralPath {_ps_quote(skip_win_dir)})) {{ New-Item -ItemType Directory -Force -Path {_ps_quote(skip_win_dir)} | Out-Null }}\n"
+                        f"  [IO.File]::WriteAllBytes({_ps_quote(skip_win_path)}, [IO.File]::ReadAllBytes($stSkip))\n"
+                        "  $written += 'skipLogics.json'\n"
+                    )
+                skip_backup_ps = (
+                    f"$skipSrc = {_ps_quote(skip_win_path)}\n"
+                    "if (Test-Path -LiteralPath $skipSrc -PathType Leaf) { Copy-Item -LiteralPath $skipSrc -Destination (Join-Path $bdir 'skipLogics.json') -Force; $backed['skipLogics.json'] = $true }\n"
+                    if skip_win_path
+                    else ""
+                )
+                skip_validate_ps = (
+                    f"  if (-not (Test-ImnidJson {_ps_quote(skip_win_path)})) {{ $jsonValid = '0'; throw 'Deployed skipLogics.json failed JSON validation.' }}\n"
+                    if skip_win_path
+                    else ""
+                )
+                skip_dst_expr = (
+                    f"if ($wf -eq 'skipLogics.json') {{ $dst = {_ps_quote(skip_win_path)} }} else {{ $dst = Join-Path $hdir $wf }}"
+                    if skip_win_path
+                    else "$dst = Join-Path $hdir $wf"
+                )
                 deploy_ps = (
                     "$ErrorActionPreference = 'Stop'\n"
                     + _ps_json_validator_fn() + "\n"
@@ -2987,7 +3213,8 @@ def _deploy_configs_via_ssh_windows_docker(
                     "  $src = Join-Path $hdir $f\n"
                     "  if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $bdir $f) -Force; $backed[$f] = $true }\n"
                     "}\n"
-                    "$jsonValid = '1'\n"
+                    + skip_backup_ps
+                    + "$jsonValid = '1'\n"
                     "try {\n"
                     + "".join(write_steps)
                     + (
@@ -2995,9 +3222,10 @@ def _deploy_configs_via_ssh_windows_docker(
                         if "app.json" in deployed_files
                         else ""
                     )
+                    + skip_validate_ps
                     + "} catch {\n"
                     "  foreach ($wf in $written) {\n"
-                    "    $dst = Join-Path $hdir $wf; $bk = Join-Path $bdir $wf\n"
+                    f"    {skip_dst_expr}; $bk = Join-Path $bdir $wf\n"
                     "    try {\n"
                     "      if ($backed.ContainsKey($wf) -and (Test-Path -LiteralPath $bk -PathType Leaf)) { [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($bk)) }\n"
                     "      elseif (-not $backed.ContainsKey($wf)) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }\n"
@@ -3026,11 +3254,14 @@ def _deploy_configs_via_ssh_windows_docker(
             else:
                 cname = tgt["container"]
                 cdir = (tgt["container_dir"] or "").rstrip("/")
+                skip_cpath = _derive_skip_logics_path(cdir) if "skipLogics.json" in deployed_files else None
                 staged_pairs = []
                 if "app.json" in deployed_files:
                     staged_pairs.append(f"@('app.json',{_ps_quote(stage_app_name)})")
                 if "formConditions.js" in deployed_files:
                     staged_pairs.append(f"@('formConditions.js',{_ps_quote(stage_fc_name)})")
+                if skip_cpath:
+                    staged_pairs.append(f"@('skipLogics.json',{_ps_quote(stage_skip_name)},{_ps_quote(skip_cpath)})")
                 verify_json_step = (
                     f"$vt=Join-Path $env:TEMP 'imnid_v_{token}.json';"
                     "$null=DCp \"${cname}:${cdir}/app.json\" $vt;"
@@ -3038,6 +3269,30 @@ def _deploy_configs_via_ssh_windows_docker(
                     if "app.json" in deployed_files
                     else ""
                 )
+                skip_bk_c = (
+                    f"$ds=Join-Path $bdir 'skipLogics.json';$null=DCp \"${{cname}}:{skip_cpath}\" $ds;"
+                    "if(!$LASTEXITCODE -and(Test-Path -Lit $ds -PathType Leaf)){$bk['skipLogics.json']=1}\n"
+                    if skip_cpath
+                    else ""
+                )
+                if skip_cpath:
+                    loop_body = (
+                        "$fn=$pr[0];$sp=Resolve-ImnidStage $pr[1];$dp=if($pr.Length -gt 2){$pr[2]}else{\"${cdir}/$fn\"};$st+=$sp;$co=DCp $sp \"${cname}:$dp\";"
+                        "if($LASTEXITCODE){throw \"docker cp $fn failed: $co\"};$wr+=,@($fn,$dp);"
+                        "$null=DEx -u 0 $cname chmod 0644 $dp;if($LASTEXITCODE){$null=DEx $cname chmod 0644 $dp}"
+                    )
+                    rb_body = (
+                        "foreach($w in $wr){$wfn=$w[0];$wdp=$w[1];$bf=Join-Path $bdir $wfn;if($bk[$wfn]){$null=DCp $bf \"${cname}:$wdp\";$null=DEx -u 0 $cname chmod 0644 $wdp}else{$null=DEx -u 0 $cname rm -f $wdp}};"
+                    )
+                else:
+                    loop_body = (
+                        "$fn=$pr[0];$sp=Resolve-ImnidStage $pr[1];$st+=$sp;$co=DCp $sp \"${cname}:${cdir}/$fn\";"
+                        "if($LASTEXITCODE){throw \"docker cp $fn failed: $co\"};$wr+=$fn;"
+                        "$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$fn\";if($LASTEXITCODE){$null=DEx $cname chmod 0644 \"${cdir}/$fn\"}"
+                    )
+                    rb_body = (
+                        "foreach($w in $wr){$bf=Join-Path $bdir $w;if($bk[$w]){$null=DCp $bf \"${cname}:${cdir}/$w\";$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$w\"}else{$null=DEx -u 0 $cname rm -f \"${cdir}/$w\"}};"
+                    )
                 deploy_ps = (
                     "$ErrorActionPreference='Stop'\n"
                     + _windows_find_docker_ps_snippet() + "\n"
@@ -3049,15 +3304,15 @@ def _deploy_configs_via_ssh_windows_docker(
                     f"$bdir=Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}';$null=mkdir -Force $bdir\n"
                     f"$cname={_ps_quote(cname)};$cdir={_ps_quote(cdir)};$bk=@{{}};$wr=@();$st=@();$vt=$null;$jv='1'\n"
                     "foreach($f in @('app.json','formConditions.js')){$d=Join-Path $bdir $f;$null=DCp \"${cname}:${cdir}/$f\" $d;if(!$LASTEXITCODE -and(Test-Path -Lit $d -PathType Leaf)){$bk[$f]=1}}\n"
-                    "try{\n"
+                    + skip_bk_c
+                    + "try{\n"
                     f"foreach($pr in @({','.join(staged_pairs)})){{"
-                    "$fn=$pr[0];$sp=Resolve-ImnidStage $pr[1];$st+=$sp;$co=DCp $sp \"${cname}:${cdir}/$fn\";"
-                    "if($LASTEXITCODE){throw \"docker cp $fn failed: $co\"};$wr+=$fn;"
-                    "$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$fn\";if($LASTEXITCODE){$null=DEx $cname chmod 0644 \"${cdir}/$fn\"}}\n"
+                    + loop_body
+                    + "}\n"
                     + verify_json_step
                     + "}catch{"
-                    "foreach($w in $wr){$bf=Join-Path $bdir $w;if($bk[$w]){$null=DCp $bf \"${cname}:${cdir}/$w\";$null=DEx -u 0 $cname chmod 0644 \"${cdir}/$w\"}else{$null=DEx -u 0 $cname rm -f \"${cdir}/$w\"}};"
-                    "echo ROLLED_BACK=1;echo \"BACKUP_DIR=$bdir\";throw}"
+                    + rb_body
+                    + "echo ROLLED_BACK=1;echo \"BACKUP_DIR=$bdir\";throw}"
                     "finally{foreach($s in $st){ri -Lit $s -Force -EA SilentlyContinue};if($vt){ri -Lit $vt -Force -EA SilentlyContinue}}\n"
                     "echo \"BACKUP_DIR=$bdir\";echo \"JSON_VALID=$jv\"\n"
                 )
@@ -3093,6 +3348,7 @@ def _deploy_configs_via_ssh_windows_docker(
             docker_container=docker_container,
             verify_base_url=verify_base_url,
             timeout=timeout,
+            merged_skip_logics_path=merged_skip_logics_path,
         )
         res["deployment_type"] = "windows_docker"
         return res
@@ -3264,6 +3520,7 @@ def fetch_configs_via_ssh(
     docker_container: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str], List[str]]:
     """Read existing `app.json` and `formConditions.js` from the Bahmni server over SSH/SFTP."""
+    _set_fetched_skip_logics(None)
     mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
     if mode == "windows_docker":
         return _fetch_configs_via_ssh_windows_docker(
@@ -3297,7 +3554,99 @@ def fetch_configs_via_ssh(
         fc_text = _read_host_file_with_sudo_fallback(cli, f"{rdir}/formConditions.js", use_sudo=True)
         if fc_text is None:
             warnings.append(f"formConditions.js not found at {rdir}/formConditions.js on {clean_host}")
+        skip_p = _derive_skip_logics_path(rdir)
+        if skip_p:
+            _set_fetched_skip_logics(_read_host_file_with_sudo_fallback(cli, skip_p, use_sudo=True))
     return app_text, fc_text, warnings
+
+
+def _validate_skip_logics_text(text: Optional[str]) -> Optional[str]:
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text.lstrip("\ufeff"))
+        return text if isinstance(parsed, list) else None
+    except ValueError:
+        return None
+
+
+def fetch_skip_logics_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    port: int = 22,
+    remote_clinical_dir: str = DEFAULT_CLINICAL_DIR,
+    timeout: int = 20,
+    deployment_type: Optional[str] = None,
+    docker_container: Optional[str] = None,
+) -> Optional[str]:
+    """Optionally read Ethiopia MoH `../logicsAndConditions/skipLogics.json` over SSH/SFTP.
+
+    Returns the raw JSON array text only when the file exists and parses as a JSON list.
+    Silently returns `None` on standard Bahmni servers (no `logicsAndConditions/skipLogics.json`).
+    """
+    mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    clean_host = parse_ssh_host(host)
+    if not clean_host:
+        return None
+
+    if mode == "windows_docker":
+        local_mode = is_local_windows_docker(clean_host, "windows_docker")
+        eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        linux_fallback = False
+        with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 25), local_mode=local_mode) as cli:
+            tgt = _discover_windows_docker_target(
+                cli,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+            )
+            if tgt.get("linux_fallback"):
+                linux_fallback = True
+            elif tgt.get("found"):
+                if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                    sp = _derive_skip_logics_path(tgt["host_dir"])
+                    return _validate_skip_logics_text(_win_read_b64_file(cli, sp)) if sp else None
+                cname = tgt.get("container")
+                cdir = (tgt.get("container_dir") or "").rstrip("/")
+                sp = _derive_skip_logics_path(cdir)
+                if cname and sp:
+                    return _validate_skip_logics_text(_win_read_docker_cp_file(cli, cname, sp))
+                return None
+        if not linux_fallback:
+            return None
+        mode = "docker"
+
+    if mode == "docker":
+        with _SSHClient(clean_host, username.strip(), password, port=port, timeout=max(timeout, 25)) as cli:
+            tgt = _discover_docker_target(
+                cli,
+                clean_host,
+                remote_clinical_dir=remote_clinical_dir,
+                docker_container=docker_container,
+            )
+            if not tgt.get("found"):
+                return None
+            if tgt.get("host_dir"):
+                sp = _derive_skip_logics_path(tgt["host_dir"])
+                if not sp:
+                    return None
+                use_sudo = bool(tgt["use_sudo_fs"] or (not tgt["is_root"] and tgt["can_sudo"]))
+                return _validate_skip_logics_text(_read_host_file_with_sudo_fallback(cli, sp, use_sudo=use_sudo))
+            cname = tgt.get("container")
+            cdir = tgt.get("container_dir")
+            sp = _derive_skip_logics_path(cdir)
+            if cname and sp:
+                return _validate_skip_logics_text(
+                    _read_container_file(cli, cname, sp, use_sudo_docker=bool(tgt.get("use_sudo_docker")))
+                )
+            return None
+
+    rdir = _clean_remote_dir(remote_clinical_dir)
+    sp = _derive_skip_logics_path(rdir)
+    if not sp:
+        return None
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        return _validate_skip_logics_text(_read_host_file_with_sudo_fallback(cli, sp, use_sudo=True))
 
 
 def deploy_configs_via_ssh(
@@ -3312,6 +3661,7 @@ def deploy_configs_via_ssh(
     deployment_type: Optional[str] = None,
     docker_container: Optional[str] = None,
     verify_base_url: Optional[str] = None,
+    merged_skip_logics_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Back up existing Bahmni configs, deploy merged files safely, and verify."""
     mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
@@ -3327,6 +3677,7 @@ def deploy_configs_via_ssh(
             docker_container=docker_container,
             verify_base_url=verify_base_url,
             timeout=max(timeout, 35),
+            merged_skip_logics_path=merged_skip_logics_path,
         )
     if mode == "docker":
         return _deploy_configs_via_ssh_docker(
@@ -3340,21 +3691,25 @@ def deploy_configs_via_ssh(
             docker_container=docker_container,
             verify_base_url=verify_base_url,
             timeout=max(timeout, 30),
+            merged_skip_logics_path=merged_skip_logics_path,
         )
 
     clean_host = parse_ssh_host(host)
     if not clean_host:
         raise ValueError("SSH host/IP is required.")
-    if not merged_app_path and not merged_fc_path:
+    if not merged_app_path and not merged_fc_path and not merged_skip_logics_path:
         raise ValueError("No merged config files to deploy.")
 
     _validate_local_deploy_files({
         "app.json": merged_app_path,
         "formConditions.js": merged_fc_path,
+        "skipLogics.json": merged_skip_logics_path,
     })
 
     rdir = _clean_remote_dir(remote_clinical_dir)
     qdir = shlex.quote(rdir)
+    skip_rpath = _derive_skip_logics_path(rdir) if (merged_skip_logics_path and os.path.isfile(merged_skip_logics_path)) else None
+    extra_rb = {"skipLogics.json": skip_rpath} if skip_rpath else None
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     token = uuid.uuid4().hex[:8]
     backup_dir_expr = f"$HOME/bahmni_config_backup_{ts}"
@@ -3364,6 +3719,11 @@ def deploy_configs_via_ssh(
 
     with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
         # 1. Verify target directory, detect whether sudo is needed, & create timestamped backup
+        skip_bk_part = (
+            f"[ -f {shlex.quote(skip_rpath)} ] && cp -p {shlex.quote(skip_rpath)} \"$BDIR/skipLogics.json\" 2>/dev/null || true; "
+            if skip_rpath
+            else ""
+        )
         b_cmd = (
             f"if [ ! -d {qdir} ]; then echo ERR_NO_DIR; exit 1; fi; "
             f"echo UID_NUM=$(id -u); "
@@ -3372,6 +3732,7 @@ def deploy_configs_via_ssh(
             f"BDIR={backup_dir_expr}; mkdir -p \"$BDIR\"; "
             f"[ -f {qdir}/app.json ] && cp -p {qdir}/app.json \"$BDIR/\" 2>/dev/null || true; "
             f"[ -f {qdir}/formConditions.js ] && cp -p {qdir}/formConditions.js \"$BDIR/\" 2>/dev/null || true; "
+            f"{skip_bk_part}"
             f"echo BACKUP_DIR=$BDIR"
         )
         rc, out, err = cli.exec(b_cmd)
@@ -3396,13 +3757,20 @@ def deploy_configs_via_ssh(
         # so even non-world-readable (0600) hospital files are backed up before any modification.
         tmp_app = f"/tmp/imnid_deploy_{token}_app.json"
         tmp_fc = f"/tmp/imnid_deploy_{token}_formConditions.js"
+        tmp_skip = f"/tmp/imnid_deploy_{token}_skipLogics.json"
         install_cmds: List[str] = []
         if used_sudo:
             qbdir = shlex.quote(remote_backup_dir)
-            install_cmds.append(
-                f"([ -f {qdir}/app.json ] && [ ! -f {qbdir}/app.json ] && cp -p {qdir}/app.json {qbdir}/app.json 2>/dev/null || true); "
-                f"([ -f {qdir}/formConditions.js ] && [ ! -f {qbdir}/formConditions.js ] && cp -p {qdir}/formConditions.js {qbdir}/formConditions.js 2>/dev/null || true)"
-            )
+            sudo_bk_parts = [
+                f"([ -f {qdir}/app.json ] && [ ! -f {qbdir}/app.json ] && cp -p {qdir}/app.json {qbdir}/app.json 2>/dev/null || true)",
+                f"([ -f {qdir}/formConditions.js ] && [ ! -f {qbdir}/formConditions.js ] && cp -p {qdir}/formConditions.js {qbdir}/formConditions.js 2>/dev/null || true)",
+            ]
+            if skip_rpath:
+                qskip = shlex.quote(skip_rpath)
+                sudo_bk_parts.append(
+                    f"([ -f {qskip} ] && [ ! -f {qbdir}/skipLogics.json ] && cp -p {qskip} {qbdir}/skipLogics.json 2>/dev/null || true)"
+                )
+            install_cmds.append("; ".join(sudo_bk_parts))
 
         if merged_app_path and os.path.isfile(merged_app_path):
             cli.upload_file(merged_app_path, tmp_app)
@@ -3424,14 +3792,32 @@ def deploy_configs_via_ssh(
             )
             deployed_files.append("formConditions.js")
 
-        install_cmds.append(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+        if skip_rpath and merged_skip_logics_path and os.path.isfile(merged_skip_logics_path):
+            cli.upload_file(merged_skip_logics_path, tmp_skip)
+            qskip = shlex.quote(skip_rpath)
+            qskip_dir = shlex.quote(os.path.dirname(skip_rpath))
+            install_cmds.append(
+                f"if [ -f {qskip} ]; then cat {shlex.quote(tmp_skip)} > {qskip}; "
+                f"else mkdir -p {qskip_dir} && cp {shlex.quote(tmp_skip)} {qskip} && chmod 0644 {qskip} && "
+                f"(chown --reference={qdir}/app.json {qskip} 2>/dev/null || chown --reference={qdir} {qskip} 2>/dev/null || true) && "
+                f"(command -v restorecon >/dev/null 2>&1 && restorecon {qskip} || true); fi"
+            )
+            deployed_files.append("skipLogics.json")
+
+        rm_tmps_cmd = (
+            f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}"
+            + (f" {shlex.quote(tmp_skip)}" if "skipLogics.json" in deployed_files else "")
+        )
+        install_cmds.append(rm_tmps_cmd)
         install_script = " && ".join(install_cmds)
 
         rc_inst, out_inst, err_inst = cli.exec_privileged(install_script, use_sudo=used_sudo)
         if rc_inst != 0:
-            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rolled = _posix_host_rollback(
+                cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+            )
             try:
-                cli.exec(f"rm -f {shlex.quote(tmp_app)} {shlex.quote(tmp_fc)}")
+                cli.exec(rm_tmps_cmd)
             except Exception:
                 pass
             hint = (
@@ -3446,16 +3832,20 @@ def deploy_configs_via_ssh(
 
         # 3. Clear Apache mod_cache_disk if present & verify JSON syntax + live HTTP serving
         fc_has_imnid_marker = _file_has_imnid_fc_marker(merged_fc_path)
+        skip_has_imnid_marker = _file_has_imnid_skip_marker(merged_skip_logics_path)
         verify_curl = _build_docker_verify_curl_cmd(
             verify_base_url,
             check_imnid_marker=fc_has_imnid_marker,
+            check_skip_logics=("skipLogics.json" in deployed_files),
         )
         verify_cmds = [
             _build_centos_cache_flush_cmd(),
             f"ls -laZ {qdir}/app.json {qdir}/formConditions.js 2>/dev/null || ls -la {qdir}/app.json {qdir}/formConditions.js 2>/dev/null || true",
             f"{_posix_json_check_cmd(f'{qdir}/app.json')} && echo JSON_VALID=1 || echo JSON_VALID=0",
-            verify_curl,
         ]
+        if skip_rpath:
+            verify_cmds.append(f"{_posix_json_check_cmd(shlex.quote(skip_rpath))} && echo SKIP_JSON_VALID=1 || echo SKIP_JSON_VALID=0")
+        verify_cmds.append(verify_curl)
         rc2, out2, err2 = cli.exec("; ".join(verify_cmds))
         if used_sudo and "app.json" in deployed_files and "JSON_VALID=1" not in out2:
             # Retry read-check via sudo if existing app.json kept 0600 permissions on in-place overwrite
@@ -3463,14 +3853,27 @@ def deploy_configs_via_ssh(
             if "JSON_VALID=" in out2_s:
                 rc2, out2, err2 = rc2_s, out2_s, err2_s
         if rc2 != 0 and "JSON_VALID=" not in out2:
-            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rolled = _posix_host_rollback(
+                cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+            )
             rb_note = " Automatic rollback restored original files." if rolled else ""
             raise RuntimeError(f"Remote verification failed (exit {rc2}): {(err2 or out2).strip()}.{rb_note}")
         if "app.json" in deployed_files and "JSON_VALID=1" not in out2:
-            rolled = _posix_host_rollback(cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo)
+            rolled = _posix_host_rollback(
+                cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+            )
             rb_note = " Automatic rollback restored original files." if rolled else ""
             raise RuntimeError(
                 f"Deployed app.json failed JSON validation on {clean_host}. "
+                f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
+            )
+        if skip_rpath and "SKIP_JSON_VALID=1" not in out2:
+            rolled = _posix_host_rollback(
+                cli, rdir, remote_backup_dir, deployed_files, use_sudo=used_sudo, extra_file_targets=extra_rb
+            )
+            rb_note = " Automatic rollback restored original files." if rolled else ""
+            raise RuntimeError(
+                f"Deployed skipLogics.json failed JSON validation on {clean_host}. "
                 f"Original backup is preserved at {remote_backup_dir}.{rb_note}"
             )
 
@@ -3484,9 +3887,12 @@ def deploy_configs_via_ssh(
                 proxy_cache_flushed.append(cname)
         elif ln.startswith((
             "JSON_VALID=",
+            "SKIP_JSON_VALID=",
             "HTTP_APP=",
             "HTTP_FC=",
             "HTTP_FC_IMNID=",
+            "HTTP_SKIP=",
+            "HTTP_SKIP_IMNID=",
             "HTTP_IMPL_FC=",
             "HTTP_IMPL_FC_OVERRIDES=",
         )):
@@ -3495,21 +3901,34 @@ def deploy_configs_via_ssh(
         elif ln.strip():
             ls_lines.append(ln.strip())
 
-    json_valid = kv.get("JSON_VALID") == "1"
-    if "app.json" in deployed_files and not json_valid:
+    json_valid = (kv.get("JSON_VALID") == "1") if "app.json" in deployed_files else (kv.get("SKIP_JSON_VALID") == "1")
+    if "app.json" in deployed_files and kv.get("JSON_VALID") != "1":
         raise RuntimeError(
             f"Deployed app.json failed JSON validation on {clean_host}. "
+            f"Original backup is preserved at {remote_backup_dir}."
+        )
+    if "skipLogics.json" in deployed_files and kv.get("SKIP_JSON_VALID") != "1":
+        raise RuntimeError(
+            f"Deployed skipLogics.json failed JSON validation on {clean_host}. "
             f"Original backup is preserved at {remote_backup_dir}."
         )
 
     http_fc_imnid_verified: Optional[bool] = None
     if "HTTP_FC_IMNID" in kv:
         http_fc_imnid_verified = kv.get("HTTP_FC_IMNID") == "1"
+    http_skip_imnid_verified: Optional[bool] = None
+    if "HTTP_SKIP_IMNID" in kv:
+        http_skip_imnid_verified = kv.get("HTTP_SKIP_IMNID") == "1"
     fc_warnings: List[str] = []
     if fc_has_imnid_marker and kv.get("HTTP_FC") == "200" and http_fc_imnid_verified is False:
         fc_warnings.append(
             "Live HTTP /bahmni_config/openmrs/apps/clinical/formConditions.js returned HTTP 200 "
             "but did NOT contain IMNID_FORM_CONDITIONS_START."
+        )
+    if skip_has_imnid_marker and kv.get("HTTP_SKIP") == "200" and http_skip_imnid_verified is False:
+        fc_warnings.append(
+            "Live HTTP /bahmni_config/openmrs/apps/logicsAndConditions/skipLogics.json returned HTTP 200 "
+            "but did NOT contain IMNID-managed rules."
         )
     if kv.get("HTTP_IMPL_FC_OVERRIDES") == "1":
         fc_warnings.append(
@@ -3530,6 +3949,8 @@ def deploy_configs_via_ssh(
         "http_app_status": kv.get("HTTP_APP", ""),
         "http_fc_status": kv.get("HTTP_FC", ""),
         "http_fc_imnid_verified": http_fc_imnid_verified,
+        "http_skip_status": kv.get("HTTP_SKIP", ""),
+        "http_skip_imnid_verified": http_skip_imnid_verified,
         "proxy_cache_flushed": proxy_cache_flushed,
         "synced_web_containers": [],
         "fc_verification_warning": " ".join(fc_warnings),

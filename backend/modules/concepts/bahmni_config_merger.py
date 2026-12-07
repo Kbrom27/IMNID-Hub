@@ -74,9 +74,12 @@ def resolve_user_output_dir(
 
 IMNID_START_MARKER = "// === IMNID_FORM_CONDITIONS_START ==="
 IMNID_END_MARKER = "// === IMNID_FORM_CONDITIONS_END ==="
+IMNID_SKIP_LOGIC_TAG = "imnid_managed"
 _IMNID_FORM_NAMES_RE = re.compile(r"^//\s*IMNID_FORM_NAMES:\s*(\[.*?\])\s*$", re.M)
 _IMNID_CROSS_SECTION_RE = re.compile(r"^//\s*IMNID_CROSS_SECTION_PARENTS:\s*(\{.*?\})\s*$", re.M)
 _IMNID_REPEATABLE_SECTIONS_RE = re.compile(r"^//\s*IMNID_REPEATABLE_SECTIONS:\s*(\{.*?\})\s*$", re.M)
+_IMNID_REUSED_TARGETS_RE = re.compile(r"^//\s*IMNID_REUSED_TARGETS:\s*(\[.*?\])\s*$", re.M)
+_IMNID_NOT_IN_IMPORT_TARGETS_RE = re.compile(r"^//\s*IMNID_NOT_IN_IMPORT_TARGETS:\s*(\[.*?\])\s*$", re.M)
 _OLD_AP_FN_RE = re.compile(
     r"function\s+ap\s*\(\s*c\s*,\s*fn\s*,\s*f\s*,\s*name\s*,\s*pred\s*\)\s*\{\s*if\s*\(\s*pred\s*\(\s*f\s*,\s*fn\s*\)\s*\)"
 )
@@ -180,8 +183,10 @@ class MergeResult:
     output_dir: str
     merged_app_path: Optional[str] = None
     merged_fc_path: Optional[str] = None
+    merged_skip_logics_path: Optional[str] = None
     backup_app_path: Optional[str] = None
     backup_fc_path: Optional[str] = None
+    backup_skip_logics_path: Optional[str] = None
     report_path: Optional[str] = None
     summary_path: Optional[str] = None
     source_description: str = ""
@@ -196,6 +201,9 @@ class MergeResult:
     rules_imnid_count: int = 0
     rules_chained_count: int = 0
     previous_imnid_replaced: bool = False
+    skip_existing_count: int = 0
+    skip_imnid_count: int = 0
+    skip_previous_replaced: bool = False
 
     def summary_line(self) -> str:
         parts = []
@@ -209,6 +217,11 @@ class MergeResult:
             parts.append(
                 f"formConditions.js ({self.rules_existing_count} existing + {self.rules_imnid_count} IMNID rules, "
                 f"chained_collisions={self.rules_chained_count}{repl})"
+            )
+        if self.merged_skip_logics_path:
+            srepl = ", replaced previous IMNID rules" if self.skip_previous_replaced else ""
+            parts.append(
+                f"skipLogics.json ({self.skip_existing_count} existing + {self.skip_imnid_count} IMNID rules{srepl})"
             )
         return f"Merged Bahmni clinical configs written to {self.output_dir}: " + "; ".join(parts)
 
@@ -355,6 +368,60 @@ def fetch_live_bahmni_configs(
 
     warnings.extend(last_errors or [f"Unable to reach Bahmni clinical configs from {base_url}"])
     return None, None, None, warnings
+
+
+def derive_skip_logics_urls(base_url: str) -> List[str]:
+    """Derive candidate Ethiopia MoH `logicsAndConditions/skipLogics.json` URLs from a Bahmni server URL."""
+    clinical_urls = derive_bahmni_config_urls(base_url)
+    for c_url in list(clinical_urls):
+        if c_url.lower().startswith("https://"):
+            p_c = urllib.parse.urlparse(c_url)
+            if p_c.port is None:
+                http_alt = urllib.parse.urlunparse(("http", p_c.netloc, p_c.path, "", "", ""))
+                if http_alt not in clinical_urls:
+                    clinical_urls.append(http_alt)
+    out: List[str] = []
+    for c_url in clinical_urls:
+        clean = c_url.rstrip("/")
+        if clean.lower().endswith("/clinical"):
+            cand = clean[: -len("/clinical")] + "/logicsAndConditions/skipLogics.json"
+        else:
+            cand = clean + "/../logicsAndConditions/skipLogics.json"
+        if cand not in out:
+            out.append(cand)
+    return out
+
+
+def fetch_live_skip_logics_json(
+    base_url: str,
+    timeout: int = 10,
+    insecure: bool = True,
+) -> Optional[str]:
+    """Optionally fetch Ethiopia MoH `openmrs/apps/logicsAndConditions/skipLogics.json` over HTTP(S).
+
+    Returns the raw JSON text only when the endpoint responds HTTP 200 with a valid JSON array.
+    Silently returns `None` on standard Bahmni servers (HTTP 404 or non-list body).
+    """
+    raw = (base_url or "").strip().rstrip("/")
+    if not raw:
+        return None
+    # When given an already-resolved clinical config URL (e.g. https://host/bahmni_config/openmrs/apps/clinical),
+    # probe ONLY that exact working scheme/host instead of retrying alternate schemes.
+    if "/bahmni_config/" in raw and raw.lower().endswith("/clinical"):
+        urls = [raw[: -len("/clinical")] + "/logicsAndConditions/skipLogics.json"]
+    else:
+        urls = derive_skip_logics_urls(raw)
+    for sl_url in urls:
+        text, _ = _http_get_text(sl_url, timeout=timeout, insecure=insecure)
+        if text is None or _looks_like_html(text):
+            continue
+        try:
+            parsed = json.loads(text.lstrip("\ufeff"))
+            if isinstance(parsed, list):
+                return text
+        except ValueError:
+            continue
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -569,8 +636,11 @@ def _extract_imnid_rules_expr(new_fc_text: str) -> Tuple[str, str]:
                     ln for ln in inner.splitlines()
                     if ln.lstrip().startswith((
                         "// IMNID_FORM_NAMES:",
+                        "// IMNID_CROSS_SECTION_PARENTS:",
                         "// IMNID_CROSS_SECTIONS:",
                         "// IMNID_REPEATABLE_SECTIONS:",
+                        "// IMNID_REUSED_TARGETS:",
+                        "// IMNID_NOT_IN_IMPORT_TARGETS:",
                     ))
                 ]
                 hdr = "\n".join(meta_lines) if meta_lines else "// Extracted IMNID rules block"
@@ -926,6 +996,452 @@ def validate_js_syntax(js_path: str) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# Translating IMNID `formConditions.js` -> Ethiopia MoH `skipLogics.json`
+# ---------------------------------------------------------------------------
+_SKIP_PRED_RE = re.compile(
+    r'P\[(\"(?:[^"\\]|\\.)*\")\]\s*=\s*function\s*\([^)]*\)\s*\{(.*?)\};',
+    re.S,
+)
+_SKIP_FORM_GUARD_RE = re.compile(
+    r'^if\s*\(\s*fn\s*===\s*(\"(?:[^"\\]|\\.)*\")\s*\)\s*return\s*(.*?);\s*return\s+false;\s*$',
+    re.S,
+)
+_SKIP_NUM_EQ_RE = re.compile(
+    r'^\(?\s*gv\s*\(\s*f\s*,\s*(\"(?:[^"\\]|\\.)*\")\s*\)\s*==\s*\"?(-?\d+(?:\.\d+)?)\"?\s*\)?$'
+)
+_SKIP_NOT_VP_RE = re.compile(
+    r'!vp\s*\(\s*gv\s*\(\s*f\s*,\s*(\"(?:[^"\\]|\\.)*\")\s*\)\s*,\s*\"\.\*\\\\b([^"\\]+)\\\\b\.\*\"\s*\)'
+)
+_SKIP_NEQ_TERM_RE = re.compile(
+    r'gv\s*\(\s*f\s*,\s*(\"(?:[^"\\]|\\.)*\")\s*\)\s*!=\s*\"?([^"\s)&|]+)\"?'
+)
+_SKIP_TRAILING_NOT_HV_RE = re.compile(
+    r'\s*\|\|\s*!hv\s*\(\s*gv\s*\(\s*f\s*,\s*\"(?:[^"\\]|\\.)*\"\s*\)\s*\)\s*'
+)
+
+
+def _extract_imnid_c_table(js_text: str) -> Dict[str, Any]:
+    """Extract the `var C = { ... };` coded-answer lookup map from IMNID formConditions.js."""
+    m = re.search(r"\bvar\s+C\s*=\s*\{", js_text)
+    if not m:
+        return {}
+    brace_pos = js_text.find("{", m.start())
+    if brace_pos < 0:
+        return {}
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(js_text, brace_pos)
+        return obj if isinstance(obj, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _resolve_skip_code_value(c_table: Dict[str, Any], trigger: str, code_str: str) -> Any:
+    meta = c_table.get(trigger)
+    if not isinstance(meta, dict):
+        return None
+    names = meta.get("names")
+    if isinstance(names, dict) and code_str in names:
+        return names[code_str]
+    if meta.get("t") == "b":
+        low = code_str.strip().lower()
+        if low in ("1", "true", "yes"):
+            return True
+        if low in ("0", "false", "no"):
+            return False
+    return None
+
+
+def _resolve_skip_complement_values(c_table: Dict[str, Any], trigger: str, excluded_codes: Set[str]) -> List[Any]:
+    """Return the known answer value(s) of `trigger` NOT in `excluded_codes` (for safe `action: 'hide'`)."""
+    meta = c_table.get(trigger)
+    if not isinstance(meta, dict):
+        return []
+    names = meta.get("names")
+    out: List[Any] = []
+    if isinstance(names, dict) and names:
+        for k, v in names.items():
+            if str(k) not in excluded_codes and v not in out:
+                out.append(v)
+        return out
+    if meta.get("t") == "b":
+        ex_low = {c.strip().lower() for c in excluded_codes}
+        if ex_low & {"1", "true", "yes"}:
+            return [False]
+        if ex_low & {"0", "false", "no"}:
+            return [True]
+    return []
+
+
+# Standard CIEL / Bahmni / Ethiopia MoH hospital clinical & laboratory concept names
+# that frequently exist on pre-existing hospital forms (Vitals, ANC, OPD, Lab, OB-GYN).
+# In Ethiopia MoH's skipLogicProcessor.js, `applySkipLogicForConfig()` hides `action: "show"`
+# dependents globally without checking `hasTriggerInForm`, so these shared concepts must NEVER
+# receive `action: "show"` (they safely use `action: "hide"` on complement / "None" / "Not Done"
+# answers, or are skipped if no safe hide rule exists).
+_SHARED_HOSPITAL_CONCEPTS_LOWER: Set[str] = {
+    "alp",
+    "alt",
+    "apgar score 1st min",
+    "apgar score 5th min",
+    "apgar score 10th min",
+    "appointment date",
+    "ast",
+    "bacteria",
+    "blood film",
+    "bun",
+    "creatinine",
+    "delivery details",
+    "granulocyte",
+    "hbsag",
+    "hemoglobin",
+    "hiv result",
+    "if other specify:",
+    "indication",
+    "inr",
+    "ketone",
+    "last culture date",
+    "ldh",
+    "leucocyte esterase",
+    "lnmp date",
+    "nitrate",
+    "number of previous abortions",
+    "on haart",
+    "parity",
+    "peripheral morphology",
+    "platelet",
+    "protein",
+    "pt",
+    "ptt",
+    "rbs level",
+    "sensitivity",
+    "stool exam",
+    "sugar",
+    "temperature",
+    "wbc",
+    "wbc urinalysis",
+}
+
+
+def _extract_json_str_list_header(pattern: re.Pattern, text: str) -> Set[str]:
+    m = pattern.search(text or "")
+    if not m:
+        return set()
+    try:
+        parsed = json.loads(m.group(1))
+        if isinstance(parsed, list):
+            return {str(x).strip() for x in parsed if isinstance(x, str) and x.strip()}
+    except ValueError:
+        pass
+    return set()
+
+
+def _find_negative_multiselect_option(c_table: Dict[str, Any], trigger: str) -> Optional[str]:
+    """Return an exact 'None' / 'Not Done' answer name for a multi-select trigger, if any."""
+    meta = c_table.get(trigger)
+    if not isinstance(meta, dict):
+        return None
+    names = meta.get("names")
+    if not isinstance(names, dict):
+        return None
+    for v in names.values():
+        if isinstance(v, str) and v.strip().lower() in ("none", "not done", "no", "normal"):
+            return v
+    return None
+
+
+def generate_skip_logics_from_form_conditions(fc_text: str) -> List[Dict[str, Any]]:
+    """Translate IMNID `formConditions.js` predicates into Ethiopia MoH `skipLogics.json` rules.
+
+    Accepts either a standalone IMNID `formConditions.js` or a merged hospital+IMNID file.
+    Rules are returned without `logic_key` (assigned during `merge_skip_logics_json`) and
+    tagged with `imnid_managed: true` for 100% idempotent re-merges.
+
+    Hospital-safety guarantees (zero impact on existing hospital forms):
+    - Targets listed in `// IMNID_NOT_IN_IMPORT_TARGETS: [...]` (from forms not imported into
+      this hospital) are omitted completely.
+    - Form-guarded predicates (`if (fn === "...")`), targets listed in `// IMNID_REUSED_TARGETS`,
+      and well-known shared hospital/CIEL clinical & lab concepts (`Temperature`, `Parity`,
+      `Number of previous abortions`, `Hemoglobin`, `WBC`, `ALP`, `Blood film`, `Bacteria`, etc.)
+      NEVER receive `action: "show"`, because Ethiopia MoH's `skipLogicProcessor.js`
+      `applySkipLogicForConfig()` unconditionally hides `action: "show"` dependents on initial
+      load without checking `hasTriggerInForm`. Instead they use `action: "hide"` on complement /
+      `"None"` / `"Not Done"` answers (which `skipLogicProcessor.js` scopes via `hasTriggerInForm`),
+      or are omitted when no safe hospital-isolated hide rule exists.
+    """
+    text = (fc_text or "").lstrip("\ufeff")
+    if IMNID_START_MARKER in text and IMNID_END_MARKER in text:
+        m_blk = _MARKER_BLOCK_RE.search(text)
+        if m_blk:
+            text = m_blk.group(0)
+
+    reused_targets_lower = {s.lower() for s in _extract_json_str_list_header(_IMNID_REUSED_TARGETS_RE, text)}
+    not_in_import_lower = {s.lower() for s in _extract_json_str_list_header(_IMNID_NOT_IN_IMPORT_TARGETS_RE, text)}
+
+    c_table = _extract_imnid_c_table(text)
+    rules: List[Dict[str, Any]] = []
+    seen_targets: Set[str] = set()
+
+    for m_pred in _SKIP_PRED_RE.finditer(text):
+        try:
+            target = json.loads(m_pred.group(1))
+        except ValueError:
+            continue
+        if not isinstance(target, str) or not target.strip() or target in seen_targets:
+            continue
+
+        t_low = target.strip().lower()
+        if t_low in not_in_import_lower:
+            continue
+
+        body = m_pred.group(2).strip()
+        is_form_guarded = False
+        m_fg = _SKIP_FORM_GUARD_RE.match(body)
+        if m_fg:
+            is_form_guarded = True
+            expr = m_fg.group(2).strip()
+        else:
+            if not body.startswith("return "):
+                continue
+            expr = body[len("return "):].strip()
+            if expr.endswith(";"):
+                expr = expr[:-1].strip()
+
+        is_shared_hospital_concept = (
+            t_low in reused_targets_lower or t_low in _SHARED_HOSPITAL_CONCEPTS_LOWER
+        )
+        must_use_safe_hide = is_form_guarded or is_shared_hospital_concept
+
+        rule: Optional[Dict[str, Any]] = None
+
+        # 1. Numeric equality hide: (gv(f,"Gravida")==1)
+        m_num = _SKIP_NUM_EQ_RE.match(expr)
+        if m_num:
+            # Never hide a shared hospital concept (e.g. Parity on existing hospital ANC forms
+            # that also collect Gravida = 1, Parity = 0).
+            if not is_shared_hospital_concept:
+                trigger = json.loads(m_num.group(1))
+                raw_num = m_num.group(2)
+                num_val: Any = float(raw_num) if "." in raw_num else int(raw_num)
+                rule = {
+                    "logics": [{"trigger": trigger, "value": num_val, "operator": "="}],
+                    "action": "hide",
+                    "dependent": target,
+                    IMNID_SKIP_LOGIC_TAG: True,
+                }
+
+        # 2. Multi-select option: (!vp(gv(f,Q),".*\\bCODE\\b.*")) [|| none-conflict guard]
+        elif "!vp(" in expr:
+            pairs: List[Tuple[str, str]] = []
+            for m_vp in _SKIP_NOT_VP_RE.finditer(expr):
+                tr = json.loads(m_vp.group(1))
+                code = m_vp.group(2)
+                if (tr, code) not in pairs:
+                    pairs.append((tr, code))
+            triggers = {tr for tr, _ in pairs}
+            if len(triggers) == 1:
+                trigger = next(iter(triggers))
+                if must_use_safe_hide:
+                    # Never emit `action: "show"` for a form-guarded or shared hospital concept
+                    # (would hide the concept on unrelated hospital forms via applySkipLogicForConfig).
+                    # Only hide when the IMNID trigger explicitly selects "None" / "Not Done".
+                    neg_val = _find_negative_multiselect_option(c_table, trigger)
+                    if neg_val is not None:
+                        rule = {
+                            "logics": [{"trigger": trigger, "value": neg_val, "operator": "="}],
+                            "action": "hide",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+                else:
+                    vals: List[Any] = []
+                    for _, code in pairs:
+                        val = _resolve_skip_code_value(c_table, trigger, code)
+                        if val is not None and val not in vals:
+                            vals.append(val)
+                    if len(vals) == 1:
+                        rule = {
+                            "logics": [{"trigger": trigger, "value": vals[0], "operator": "="}],
+                            "action": "show",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+                    elif len(vals) > 1:
+                        rule = {
+                            "logics": [{"trigger": trigger, "orValues": vals, "operator": "OR"}],
+                            "action": "show",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+
+        # 3. Single-choice equality or multi-value OR:
+        #    (gv(f,Q)!="1") [|| !hv(gv(f,Q))]  OR  (gv(f,Q)!="1" && gv(f,Q)!="2" ...)
+        elif "gv(" in expr and "!=" in expr:
+            cleaned = _SKIP_TRAILING_NOT_HV_RE.sub("", expr).strip()
+            while cleaned.startswith("(") and cleaned.endswith(")"):
+                inner = cleaned[1:-1].strip()
+                depth = 0
+                balanced = True
+                for ch in inner:
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth < 0:
+                            balanced = False
+                            break
+                if balanced and depth == 0:
+                    cleaned = inner
+                else:
+                    break
+            parts = [p.strip() for p in cleaned.split("&&")]
+            neq_pairs: List[Tuple[str, str]] = []
+            all_valid = bool(parts)
+            for part in parts:
+                p_strip = part.strip("() ").strip()
+                m_neq = _SKIP_NEQ_TERM_RE.fullmatch(p_strip)
+                if not m_neq:
+                    all_valid = False
+                    break
+                neq_pairs.append((json.loads(m_neq.group(1)), m_neq.group(2)))
+            triggers = {tr for tr, _ in neq_pairs}
+            if all_valid and len(triggers) == 1:
+                trigger = next(iter(triggers))
+                codes = [c for _, c in neq_pairs]
+                if must_use_safe_hide:
+                    comp_vals = _resolve_skip_complement_values(c_table, trigger, set(codes))
+                    if len(comp_vals) == 1:
+                        rule = {
+                            "logics": [{"trigger": trigger, "value": comp_vals[0], "operator": "="}],
+                            "action": "hide",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+                    elif len(comp_vals) > 1:
+                        rule = {
+                            "logics": [{"trigger": trigger, "orValues": comp_vals, "operator": "OR"}],
+                            "action": "hide",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+                else:
+                    vals = []
+                    for code in codes:
+                        val = _resolve_skip_code_value(c_table, trigger, code)
+                        if val is not None and val not in vals:
+                            vals.append(val)
+                    if len(vals) == 1:
+                        rule = {
+                            "logics": [{"trigger": trigger, "value": vals[0], "operator": "="}],
+                            "action": "show",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+                    elif len(vals) > 1:
+                        rule = {
+                            "logics": [{"trigger": trigger, "orValues": vals, "operator": "OR"}],
+                            "action": "show",
+                            "dependent": target,
+                            IMNID_SKIP_LOGIC_TAG: True,
+                        }
+
+        if rule is not None:
+            seen_targets.add(target)
+            rules.append(rule)
+
+    return rules
+
+
+def merge_skip_logics_json(
+    existing_skip_text: str,
+    new_fc_text: Optional[str] = None,
+    new_rules: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[MergeEntry], Dict[str, Any]]:
+    """Idempotently merge IMNID skip rules into an Ethiopia MoH `skipLogics.json` array.
+
+    - Preserves `configs[0]` (initial `hiddenFields` entry) and ALL existing hospital rules
+      verbatim with their original `logic_key`s.
+    - Strips any previously merged `imnid_managed: true` entries so re-running is 100% idempotent.
+    - Appends fresh IMNID rules numbered sequentially from `max(existing logic_key) + 1`.
+    """
+    raw_list = json.loads((existing_skip_text or "").lstrip("\ufeff"))
+    if not isinstance(raw_list, list):
+        raise ValueError("Existing skipLogics.json must be a JSON array.")
+
+    kept: List[Any] = []
+    prev_imnid_removed = 0
+    existing_dependents: Set[str] = set()
+    max_key = 0
+
+    for item in raw_list:
+        if isinstance(item, dict) and item.get(IMNID_SKIP_LOGIC_TAG) is True:
+            prev_imnid_removed += 1
+            continue
+        kept.append(item)
+        if isinstance(item, dict):
+            lk = item.get("logic_key")
+            if isinstance(lk, int) and not isinstance(lk, bool) and lk > max_key:
+                max_key = lk
+            dep = item.get("dependent")
+            if isinstance(dep, str) and dep.strip() and dep.strip().lower() != "none":
+                existing_dependents.add(dep.strip())
+
+    imnid_rules = (
+        list(new_rules)
+        if new_rules is not None
+        else generate_skip_logics_from_form_conditions(new_fc_text or "")
+    )
+
+    merged: List[Any] = list(kept)
+    entries: List[MergeEntry] = []
+    next_key = max_key + 1
+
+    for r in imnid_rules:
+        if not isinstance(r, dict):
+            continue
+        dep = str(r.get("dependent") or "").strip()
+        if not dep:
+            continue
+        # Never override or interfere with an existing hospital skip rule for the same dependent!
+        if dep in existing_dependents:
+            entries.append(MergeEntry(
+                file="skipLogics.json",
+                key=dep,
+                action="SKIPPED_EXISTING_HOSPITAL_RULE",
+                detail="Preserved existing hospital skipLogics.json rule without overriding dependent",
+            ))
+            continue
+        rule_copy = dict(r)
+        rule_copy["logic_key"] = next_key
+        rule_copy[IMNID_SKIP_LOGIC_TAG] = True
+        next_key += 1
+        merged.append(rule_copy)
+
+        trig_desc = ", ".join(
+            f"{l.get('trigger')} {l.get('operator')} {l.get('value', l.get('orValues'))}"
+            for l in (rule_copy.get("logics") or [])
+            if isinstance(l, dict)
+        )
+        entries.append(MergeEntry(
+            file="skipLogics.json",
+            key=dep,
+            action="ADDED",
+            detail=f"logic_key={rule_copy['logic_key']} action={rule_copy.get('action')} when {trig_desc}",
+        ))
+
+    out_text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+    json.loads(out_text)
+
+    stats = {
+        "existing_count": len(kept),
+        "imnid_count": len(merged) - len(kept),
+        "final_total": len(merged),
+        "replaced_previous": prev_imnid_removed > 0,
+        "previous_imnid_removed": prev_imnid_removed,
+    }
+    return out_text, entries, stats
+
+
+# ---------------------------------------------------------------------------
 # End-to-end orchestration & writing outputs
 # ---------------------------------------------------------------------------
 def write_merged_configs(
@@ -938,6 +1454,7 @@ def write_merged_configs(
     insecure: bool = True,
     timeout: int = 15,
     deployment_type: str = "centos",
+    existing_skip_logics_text: Optional[str] = None,
 ) -> MergeResult:
     """Fetch existing hospital configs (when not supplied directly) and write merged + backup files."""
     os.makedirs(out_dir, exist_ok=True)
@@ -949,12 +1466,14 @@ def write_merged_configs(
     # Fetch missing existing files over HTTPS if base_url is provided
     need_app = bool(new_ui_text) and existing_app_text is None
     need_fc = bool(new_fc_text) and existing_fc_text is None
+    resolved_live_url: Optional[str] = None
     if base_url and (need_app or need_fc):
         fetched_app, fetched_fc, resolved_url, fetch_warns = fetch_live_bahmni_configs(
             base_url, timeout=timeout, insecure=insecure
         )
         res.warnings.extend(fetch_warns)
         if resolved_url:
+            resolved_live_url = resolved_url
             res.source_description = f"Fetched live over HTTP(S) from {resolved_url}"
         if need_app and fetched_app is not None:
             existing_app_text = fetched_app
@@ -975,8 +1494,17 @@ def write_merged_configs(
                 "Server confirmed no existing formConditions.js (HTTP 404); initialized a fresh empty "
                 "rules stub so IMNID skip patterns can be merged safely."
             )
-    elif existing_app_text is not None or existing_fc_text is not None:
+    elif existing_app_text is not None or existing_fc_text is not None or existing_skip_logics_text is not None:
         res.source_description = "Loaded from uploaded/local existing hospital config file(s)"
+
+    # Optional Ethiopia MoH Bahmni Docker skipLogics.json live fetch: only probe the exact
+    # already-reachable `resolved_live_url` (never hang probing an unreachable host!).
+    if resolved_live_url and new_fc_text and existing_skip_logics_text is None:
+        fetched_skip = fetch_live_skip_logics_json(
+            resolved_live_url, timeout=min(timeout, 5), insecure=insecure
+        )
+        if fetched_skip is not None:
+            existing_skip_logics_text = fetched_skip
 
     all_entries: List[MergeEntry] = []
 
@@ -1045,9 +1573,28 @@ def write_merged_configs(
                 "Existing hospital formConditions.js was not available; skipped merging formConditions.js."
             )
 
+    # 2b. Optionally merge Ethiopia MoH `logicsAndConditions/skipLogics.json`
+    #     (ONLY when the target server actually has `skipLogics.json`; standard Bahmni servers untouched)
+    if new_fc_text is not None and existing_skip_logics_text is not None:
+        backup_skip = os.path.join(backup_dir, "skipLogics.json")
+        _atomic_write_text(backup_skip, existing_skip_logics_text)
+        res.backup_skip_logics_path = backup_skip
+
+        merged_skip_text, skip_entries, skip_stats = merge_skip_logics_json(
+            existing_skip_logics_text, new_fc_text=new_fc_text
+        )
+        merged_skip = os.path.join(merged_dir, "skipLogics.json")
+        _atomic_write_text(merged_skip, merged_skip_text)
+        res.merged_skip_logics_path = merged_skip
+        res.skip_existing_count = skip_stats["existing_count"]
+        res.skip_imnid_count = skip_stats["imnid_count"]
+        res.skip_previous_replaced = skip_stats["replaced_previous"]
+        all_entries.extend(skip_entries)
+
     # 3. Write merge_report.csv (conflicts/merges first)
     action_rank = {
         "CHAINED_EXISTING_RULE": 0,
+        "SKIPPED_EXISTING_HOSPITAL_RULE": 0,
         "MERGED_EXISTING": 1,
         "ADDED": 2,
         "UNCHANGED": 3,
@@ -1083,6 +1630,12 @@ def write_merged_configs(
             f"formConditions.js: {res.rules_existing_count} existing hospital rules + "
             f"{res.rules_imnid_count} IMNID rules (chained_collisions={res.rules_chained_count}, "
             f"replaced_previous_imnid_block={res.previous_imnid_replaced})"
+        )
+    if res.merged_skip_logics_path:
+        summary_lines.append(
+            f"skipLogics.json: {res.skip_existing_count} existing hospital rules + "
+            f"{res.skip_imnid_count} IMNID rules "
+            f"(replaced_previous_imnid_rules={res.skip_previous_replaced})"
         )
     if res.warnings:
         summary_lines.append("")

@@ -2532,8 +2532,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--batch-pause-s", type=float, default=5, help="pause after each batch (default 5)")
     p.add_argument("--max-latency-ms", type=int, default=0,
                    help="rolling average latency above which the delay doubles (0 = auto-scaled by dictionary size: 2500/4000/5000ms)")
-    p.add_argument("--max-live-reads", type=int, default=1000,
-                   help="cap on single-concept reads from the live server; -1 = unlimited (default 1000)")
+    p.add_argument("--max-live-reads", type=int, default=5000,
+                   help="cap on single-concept reads from the live server; -1 = unlimited (default 5000)")
     p.add_argument("--run-window", help="only send requests between HH:MM-HH:MM (local time)")
     p.add_argument("--export-max-age-days", type=int, default=3,
                    help="warn when the export file is older than this (default 3)")

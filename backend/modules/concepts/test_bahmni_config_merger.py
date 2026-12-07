@@ -721,6 +721,162 @@ class BahmniConfigMergerTests(unittest.TestCase):
             self.assertEqual(p_abs, Path(abs_target))
             self.assertTrue(p_abs.is_dir())
 
+    def test_generate_and_merge_ethiopia_moh_skip_logics_json(self):
+        """Translate bundled IMNID formConditions.js -> Ethiopia MoH skipLogics.json and verify idempotent merge."""
+        bundled_fc = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "bahmni_config",
+            "formConditions.js",
+        )
+        with open(bundled_fc, "r", encoding="utf-8") as fh:
+            fc_text = fh.read()
+
+        rules = M.generate_skip_logics_from_form_conditions(fc_text)
+        self.assertGreaterEqual(len(rules), 380)
+
+        by_dep = {r["dependent"]: r for r in rules}
+        # 1. Single-choice equality -> action: show, operator: =
+        self.assertEqual(by_dep["Place of ANC Visit"]["action"], "show")
+        self.assertEqual(
+            by_dep["Place of ANC Visit"]["logics"],
+            [{"trigger": "ANC Contact", "value": "Yes", "operator": "="}],
+        )
+        # 2. Multi-value OR -> action: show, operator: OR
+        self.assertEqual(by_dep["Newborn 2 Information"]["action"], "show")
+        self.assertEqual(by_dep["Newborn 2 Information"]["logics"][0]["operator"], "OR")
+        self.assertEqual(
+            by_dep["Newborn 2 Information"]["logics"][0]["orValues"],
+            ["Twin", "Triplet", "other"],
+        )
+        # 3. Multi-select option -> IMNID-only concept uses action: show; shared hospital lab concept uses safe action: hide
+        self.assertEqual(by_dep["Abdomen n"]["action"], "show")
+        self.assertEqual(
+            by_dep["Abdomen n"]["logics"],
+            [{"trigger": "Any abnormality from System Examination", "value": "Abdomen", "operator": "="}],
+        )
+        self.assertEqual(by_dep["Hemoglobin"]["action"], "hide")
+        self.assertEqual(
+            by_dep["Hemoglobin"]["logics"],
+            [{"trigger": "CBC", "value": "Not Done", "operator": "="}],
+        )
+        # 4. Numeric equality hide (Gravida == 1) -> IMNID-only targets hidden; shared hospital Parity skipped!
+        self.assertNotIn("Parity", by_dep)
+        self.assertEqual(by_dep["Number of Operative vaginal delivery"]["action"], "hide")
+        self.assertEqual(
+            by_dep["Number of Operative vaginal delivery"]["logics"],
+            [{"trigger": "Gravida", "value": 1, "operator": "="}],
+        )
+        # 5. Boolean trigger -> native JSON boolean True
+        self.assertEqual(by_dep["What method was used to measure gestational age"]["action"], "show")
+        self.assertEqual(
+            by_dep["What method was used to measure gestational age"]["logics"],
+            [{"trigger": "Is the method used to calculate gestational age known?", "value": True, "operator": "="}],
+        )
+        # 6. Form-guarded & shared hospital concepts -> action: hide on complement answer (never hides Vitals/ANC/Lab!)
+        self.assertEqual(by_dep["Temperature"]["action"], "hide")
+        self.assertEqual(by_dep["Temperature"]["logics"][0]["value"], "°F")
+        self.assertEqual(by_dep["Apgar Score 1st min"]["action"], "hide")
+        self.assertEqual(by_dep["Apgar Score 1st min"]["logics"][0]["value"], "No")
+        self.assertEqual(by_dep["Delivery Details"]["action"], "hide")
+        self.assertEqual(by_dep["Delivery Details"]["logics"][0]["value"], "No")
+        self.assertEqual(by_dep["Number of Previous Abortions"]["action"], "hide")
+        self.assertEqual(by_dep["Number of Previous Abortions"]["logics"][0]["value"], "No")
+
+        # Verify IMNID_NOT_IN_IMPORT_TARGETS and IMNID_REUSED_TARGETS headers are honored
+        hdr_fc = (
+            '// IMNID_NOT_IN_IMPORT_TARGETS: ["Place of ANC Visit"]\n'
+            '// IMNID_REUSED_TARGETS: ["Number of ANC contacts"]\n'
+            + fc_text
+        )
+        hdr_rules = {r["dependent"]: r for r in M.generate_skip_logics_from_form_conditions(hdr_fc)}
+        self.assertNotIn("Place of ANC Visit", hdr_rules)
+        self.assertEqual(hdr_rules["Number of ANC contacts"]["action"], "hide")
+        self.assertEqual(hdr_rules["Number of ANC contacts"]["logics"][0]["value"], "No")
+
+        # Verify merge skips any dependent already controlled by an existing hospital rule
+        existing_with_collision = [
+            {"logics": [{"hiddenFields": []}], "action": "none", "dependent": "none", "logic_key": 0},
+            {"logics": [{"trigger": "Hospital Trigger", "value": "Yes", "operator": "="}], "action": "show", "dependent": "Place of ANC Visit", "logic_key": 5},
+        ]
+        m_col, e_col, s_col = M.merge_skip_logics_json(json.dumps(existing_with_collision), new_fc_text=fc_text)
+        col_parsed = json.loads(m_col)
+        self.assertEqual([r for r in col_parsed if r.get("dependent") == "Place of ANC Visit"], [existing_with_collision[1]])
+        self.assertTrue(any(e.key == "Place of ANC Visit" and e.action == "SKIPPED_EXISTING_HOSPITAL_RULE" for e in e_col))
+
+        # Every rule has valid skipLogicProcessor operator and imnid_managed tag
+        for r in rules:
+            self.assertTrue(r.get("imnid_managed"))
+            self.assertIn(r["action"], ("show", "hide"))
+            for lg in r["logics"]:
+                self.assertIn(lg["operator"], ("=", "OR"))
+
+        # Idempotent merge preserving existing Ethiopia MoH hospital rules (logic_key 0..59)
+        existing_hospital = [
+            {
+                "logics": [{"hiddenFields": ["Placeholder"]}],
+                "action": "none",
+                "dependent": "none",
+                "logic_key": 0,
+            },
+            {
+                "logics": [{"trigger": "Triage Chief Complaint", "value": "Other", "operator": "="}],
+                "action": "show",
+                "dependent": "Other",
+                "logic_key": 6,
+            },
+            {
+                "logics": [{"trigger": "ANC Visit Number", "value": "Visit 7", "operator": "="}],
+                "conditionType": "either",
+                "action": "show",
+                "dependent": "ANC Seventh Visit",
+                "logic_key": 59,
+            },
+        ]
+        existing_text = json.dumps(existing_hospital, indent=2)
+
+        merged1, entries1, stats1 = M.merge_skip_logics_json(existing_text, new_fc_text=fc_text)
+        self.assertEqual(stats1["existing_count"], 3)
+        self.assertEqual(stats1["imnid_count"], len(rules))
+        self.assertFalse(stats1["replaced_previous"])
+
+        parsed1 = json.loads(merged1)
+        self.assertEqual(parsed1[:3], existing_hospital)
+        self.assertEqual(parsed1[3]["logic_key"], 60)
+        self.assertEqual(parsed1[-1]["logic_key"], 59 + len(rules))
+
+        # Second merge is byte-for-byte identical (100% idempotent)
+        merged2, _, stats2 = M.merge_skip_logics_json(merged1, new_fc_text=fc_text)
+        self.assertEqual(merged1, merged2)
+        self.assertTrue(stats2["replaced_previous"])
+        self.assertEqual(stats2["previous_imnid_removed"], len(rules))
+
+        # write_merged_configs writes skipLogics.json ONLY when existing_skip_logics_text is provided
+        with tempfile.TemporaryDirectory() as td:
+            res_std = M.write_merged_configs(
+                out_dir=os.path.join(td, "std"),
+                new_ui_text="{}",
+                new_fc_text=fc_text,
+                existing_app_text='{"id":"bahmni.clinical","config":{"conceptSetUI":{}}}',
+                existing_fc_text="Bahmni.ConceptSet.FormConditions.rules = {};\n",
+            )
+            self.assertIsNone(res_std.merged_skip_logics_path)
+            self.assertFalse(os.path.exists(os.path.join(td, "std", "merged", "skipLogics.json")))
+
+            res_eth = M.write_merged_configs(
+                out_dir=os.path.join(td, "eth"),
+                new_ui_text="{}",
+                new_fc_text=fc_text,
+                existing_app_text='{"id":"bahmni.clinical","config":{"conceptSetUI":{}}}',
+                existing_fc_text="Bahmni.ConceptSet.FormConditions.rules = {};\n",
+                existing_skip_logics_text=existing_text,
+            )
+            self.assertIsNotNone(res_eth.merged_skip_logics_path)
+            self.assertTrue(os.path.isfile(res_eth.merged_skip_logics_path))
+            self.assertTrue(os.path.isfile(res_eth.backup_skip_logics_path))
+            self.assertIn("skipLogics.json", res_eth.summary_line())
+            self.assertEqual(res_eth.skip_existing_count, 3)
+            self.assertEqual(res_eth.skip_imnid_count, len(rules))
+
 
 if __name__ == "__main__":
     unittest.main()

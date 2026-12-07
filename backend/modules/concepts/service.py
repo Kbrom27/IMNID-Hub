@@ -1583,6 +1583,7 @@ def run_legacy21_bulk_import_worker(
                     is_local_windows_docker,
                     parse_ssh_host,
                     parse_ssh_target,
+                    pop_fetched_skip_logics,
                     sanitize_remote_dir_for_mode,
                 )
 
@@ -1649,6 +1650,7 @@ def run_legacy21_bulk_import_worker(
                             f"({eff_ssh_remote_dir}{f', container={docker_container}' if docker_container else ''}) "
                             "to merge and deploy Bahmni clinical configs..."
                         )
+                        pop_fetched_skip_logics()
                         ex_app_text, ex_fc_text, ssh_warns = fetch_configs_via_ssh(
                             host=eff_ssh_host,
                             username=eff_ssh_user,
@@ -1658,12 +1660,22 @@ def run_legacy21_bulk_import_worker(
                             deployment_type=deploy_mode,
                             docker_container=docker_container,
                         )
+                        ex_skip_text = pop_fetched_skip_logics()
                         for w_msg in ssh_warns:
                             ctx.log(f"WARNING (SSH fetch): {w_msg}")
 
                         new_ui_text = gen_ui.read_text(encoding="utf-8-sig") if gen_ui.is_file() else None
                         new_fc_text = gen_fc.read_text(encoding="utf-8-sig") if gen_fc.is_file() else None
 
+                        if not new_fc_text:
+                            ex_skip_text = None
+                        if ex_skip_text is not None:
+                            ctx.log(
+                                "Detected Ethiopia MoH logicsAndConditions/skipLogics.json on server — "
+                                "translating and merging IMNID skip rules natively."
+                            )
+
+                        merged_skip_p: Optional[str] = None
                         if ex_app_text is not None or ex_fc_text is not None:
                             eff_existing_fc = ex_fc_text
                             # Works across ALL platforms (CentOS, Ubuntu Docker, Windows Docker):
@@ -1675,6 +1687,9 @@ def run_legacy21_bulk_import_worker(
                                     f"No existing formConditions.js on {platform_label} server — "
                                     "creating an IMNID-managed formConditions.js with all skip rules."
                                 )
+                            merge_kwargs: Dict[str, Any] = {}
+                            if ex_skip_text is not None:
+                                merge_kwargs["existing_skip_logics_text"] = ex_skip_text
                             m_res = write_merged_configs(
                                 out_dir=str(config_dir),
                                 new_ui_text=new_ui_text,
@@ -1684,6 +1699,7 @@ def run_legacy21_bulk_import_worker(
                                 base_url=None,
                                 insecure=True,
                                 deployment_type=deploy_mode,
+                                **merge_kwargs,
                             )
                             m_res.source_description = (
                                 f"Fetched via SSH [{platform_label}] from {eff_ssh_user}@{eff_ssh_host}:{eff_ssh_remote_dir}"
@@ -1693,25 +1709,31 @@ def run_legacy21_bulk_import_worker(
                             ctx.log(m_res.summary_line())
                             merged_app_p = m_res.merged_app_path
                             merged_fc_p = m_res.merged_fc_path
+                            merged_skip_p = getattr(m_res, "merged_skip_logics_path", None)
                         else:
                             # SAFETY: Never deploy raw unmerged standalone config/formConditions.js over
                             # a live hospital server when SSH fetch failed (could overwrite hospital rules).
                             # Only deploy files that were already safely merged via live HTTP(S) fetch.
                             cand_app = config_dir / "merged" / "app.json"
                             cand_fc = config_dir / "merged" / "formConditions.js"
+                            cand_skip = config_dir / "merged" / "skipLogics.json"
                             merged_app_p = str(cand_app) if cand_app.is_file() else None
                             merged_fc_p = str(cand_fc) if cand_fc.is_file() else None
-                            if not merged_app_p and not merged_fc_p:
+                            merged_skip_p = str(cand_skip) if cand_skip.is_file() else None
+                            if not merged_app_p and not merged_fc_p and not merged_skip_p:
                                 ctx.log(
                                     "WARNING: Skipping SSH deploy because existing hospital configs could not be "
                                     "read (refusing to overwrite live server with unmerged files)."
                                 )
 
-                        if merged_app_p or merged_fc_p:
+                        if merged_app_p or merged_fc_p or merged_skip_p:
                             ctx.update_progress(
                                 progress=92,
                                 message=f"Deploying merged clinical configs to {eff_ssh_host} via SSH ({platform_label})...",
                             )
+                            dep_kwargs: Dict[str, Any] = {}
+                            if merged_skip_p:
+                                dep_kwargs["merged_skip_logics_path"] = merged_skip_p
                             dep = deploy_configs_via_ssh(
                                 host=eff_ssh_host,
                                 username=eff_ssh_user,
@@ -1723,6 +1745,7 @@ def run_legacy21_bulk_import_worker(
                                 deployment_type=deploy_mode,
                                 docker_container=docker_container,
                                 verify_base_url=base_url,
+                                **dep_kwargs,
                             )
                             ctx.artifacts["ssh_deployment"] = dep
                             cache_note = (
@@ -1735,6 +1758,12 @@ def run_legacy21_bulk_import_worker(
                                 if dep.get("http_fc_imnid_verified") is not None
                                 else ""
                             )
+                            skip_live_note = (
+                                f" | skipLogics.json={dep['http_skip_status'] or 'n/a'} "
+                                f"(IMNID live={dep.get('http_skip_imnid_verified')})"
+                                if dep.get("http_skip_status") or dep.get("http_skip_imnid_verified") is not None
+                                else ""
+                            )
                             sync_note = (
                                 f" | synced web container(s): {', '.join(dep['synced_web_containers'])}"
                                 if dep.get("synced_web_containers")
@@ -1744,7 +1773,7 @@ def run_legacy21_bulk_import_worker(
                                 f"SSH clinical config deploy [{platform_label}] succeeded on {dep['host']}:{dep['remote_clinical_dir']} "
                                 f"({', '.join(dep['deployed_files'])}) | remote backup: {dep['remote_backup_dir']} | "
                                 f"JSON valid={dep['json_valid']} | HTTP app.json={dep['http_app_status'] or 'n/a'}, "
-                                f"formConditions.js={dep['http_fc_status'] or 'n/a'}{imnid_live_note}{cache_note}{sync_note}"
+                                f"formConditions.js={dep['http_fc_status'] or 'n/a'}{imnid_live_note}{skip_live_note}{cache_note}{sync_note}"
                             )
                             ctx.log(dep_line)
                             _append_summary_line(job_dest_dir / "summary.txt", dep_line)
@@ -2036,6 +2065,7 @@ def run_legacy21_config_merge_worker(
         is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
+        pop_fetched_skip_logics,
         sanitize_remote_dir_for_mode,
     )
 
@@ -2093,6 +2123,7 @@ def run_legacy21_config_merge_worker(
 
         existing_app_text: Optional[str] = None
         existing_fc_text: Optional[str] = None
+        existing_skip_text: Optional[str] = None
         resolved_base_url: Optional[str] = None
         resolved_ssh_host = ""
         resolved_ssh_port = 22
@@ -2168,6 +2199,7 @@ def run_legacy21_config_merge_worker(
                 f"Connecting via SSH [{platform_label}] to {resolved_ssh_user}@{resolved_ssh_host}:{resolved_ssh_port} "
                 f"({resolved_remote_dir}{f', container={docker_container}' if docker_container else ''})..."
             )
+            pop_fetched_skip_logics()
             existing_app_text, existing_fc_text, ssh_warns = fetch_configs_via_ssh(
                 host=resolved_ssh_host,
                 username=resolved_ssh_user,
@@ -2177,6 +2209,7 @@ def run_legacy21_config_merge_worker(
                 deployment_type=deploy_mode,
                 docker_container=docker_container,
             )
+            existing_skip_text = pop_fetched_skip_logics() if new_fc_text else None
             for w_msg in ssh_warns:
                 ctx.log(f"WARNING: {w_msg}")
             if existing_app_text is None and existing_fc_text is None:
@@ -2188,6 +2221,11 @@ def run_legacy21_config_merge_worker(
                 ctx.log(
                     f"No existing formConditions.js on {platform_label} server — "
                     "creating an IMNID-managed formConditions.js with all skip rules."
+                )
+            if existing_skip_text is not None:
+                ctx.log(
+                    "Detected Ethiopia MoH logicsAndConditions/skipLogics.json on server — "
+                    "translating and merging IMNID skip rules natively."
                 )
         else:
             raw_url = (base_url or "").strip()
@@ -2203,6 +2241,9 @@ def run_legacy21_config_merge_worker(
             ctx.log(f"Fetching existing hospital configs over HTTP(S) from: {resolved_base_url}")
 
         ctx.update_progress(progress=55, message="Merging hospital and IMNID clinical configs...")
+        cm16_merge_kwargs: Dict[str, Any] = {}
+        if existing_skip_text is not None:
+            cm16_merge_kwargs["existing_skip_logics_text"] = existing_skip_text
         m_res = write_merged_configs(
             out_dir=str(job_dest_dir),
             new_ui_text=new_ui_text,
@@ -2212,6 +2253,7 @@ def run_legacy21_config_merge_worker(
             base_url=resolved_base_url,
             insecure=True,
             deployment_type=deploy_mode,
+            **cm16_merge_kwargs,
         )
         # Live mode HTTP fallback if HTTPS failed (works for Docker & HTTP-only servers)
         if (
@@ -2232,6 +2274,7 @@ def run_legacy21_config_merge_worker(
                 base_url=http_alt,
                 insecure=True,
                 deployment_type=deploy_mode,
+                **cm16_merge_kwargs,
             )
             if m_res.merged_app_path or m_res.merged_fc_path:
                 resolved_base_url = http_alt
@@ -2256,6 +2299,14 @@ def run_legacy21_config_merge_worker(
                 if m_res.backup_app_path and os.path.isfile(m_res.backup_app_path)
                 else existing_app_text
             )
+            ex_skip_from_backup = (
+                Path(m_res.backup_skip_logics_path).read_text(encoding="utf-8-sig")
+                if getattr(m_res, "backup_skip_logics_path", None) and os.path.isfile(m_res.backup_skip_logics_path)
+                else existing_skip_text
+            )
+            retry_kwargs: Dict[str, Any] = {}
+            if ex_skip_from_backup is not None:
+                retry_kwargs["existing_skip_logics_text"] = ex_skip_from_backup
             m_res = write_merged_configs(
                 out_dir=str(job_dest_dir),
                 new_ui_text=new_ui_text,
@@ -2265,6 +2316,7 @@ def run_legacy21_config_merge_worker(
                 base_url=None,
                 insecure=True,
                 deployment_type=deploy_mode,
+                **retry_kwargs,
             )
             if prev_source_desc:
                 m_res.source_description = prev_source_desc
@@ -2390,6 +2442,9 @@ def run_legacy21_config_merge_worker(
                     f"Deploying merged configs [{platform_label}] to {resolved_ssh_host}:{resolved_remote_dir} "
                     f"(with remote backup)..."
                 )
+                cm16_dep_kwargs: Dict[str, Any] = {}
+                if getattr(m_res, "merged_skip_logics_path", None):
+                    cm16_dep_kwargs["merged_skip_logics_path"] = m_res.merged_skip_logics_path
                 dep = deploy_configs_via_ssh(
                     host=resolved_ssh_host,
                     username=resolved_ssh_user,
@@ -2401,6 +2456,7 @@ def run_legacy21_config_merge_worker(
                     deployment_type=deploy_mode,
                     docker_container=docker_container,
                     verify_base_url=resolved_base_url or base_url or saved_rest_url or None,
+                    **cm16_dep_kwargs,
                 )
                 ctx.artifacts["ssh_deployment"] = dep
                 cache_note = (
@@ -2413,6 +2469,12 @@ def run_legacy21_config_merge_worker(
                     if dep.get("http_fc_imnid_verified") is not None
                     else ""
                 )
+                skip_live_note = (
+                    f" | skipLogics.json={dep['http_skip_status'] or 'n/a'} "
+                    f"(IMNID live={dep.get('http_skip_imnid_verified')})"
+                    if dep.get("http_skip_status") or dep.get("http_skip_imnid_verified") is not None
+                    else ""
+                )
                 sync_note = (
                     f" | synced web container(s): {', '.join(dep['synced_web_containers'])}"
                     if dep.get("synced_web_containers")
@@ -2423,7 +2485,7 @@ def run_legacy21_config_merge_worker(
                     f"deployed {', '.join(dep['deployed_files'])} | "
                     f"remote backup: {dep['remote_backup_dir']} | JSON valid={dep['json_valid']} | "
                     f"HTTP app.json={dep['http_app_status'] or 'n/a'}, formConditions.js={dep['http_fc_status'] or 'n/a'}"
-                    f"{imnid_live_note}{cache_note}{sync_note}"
+                    f"{imnid_live_note}{skip_live_note}{cache_note}{sync_note}"
                 )
                 if dep.get("persistence_warning"):
                     ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
@@ -2446,6 +2508,12 @@ def run_legacy21_config_merge_worker(
                 "path": f"legacy21_config_merge_{ctx.job_id}/merged/formConditions.js",
             })
             output_files.append({"rel": "merged/formConditions.js", "path": f"legacy21_config_merge_{ctx.job_id}/merged/formConditions.js"})
+        if getattr(m_res, "merged_skip_logics_path", None):
+            merged_items.append({
+                "name": "skipLogics.json",
+                "path": f"legacy21_config_merge_{ctx.job_id}/merged/skipLogics.json",
+            })
+            output_files.append({"rel": "merged/skipLogics.json", "path": f"legacy21_config_merge_{ctx.job_id}/merged/skipLogics.json"})
         if m_res.report_path:
             merged_items.append({
                 "name": "merge_report.csv",
@@ -2472,6 +2540,12 @@ def run_legacy21_config_merge_worker(
                 "path": f"legacy21_config_merge_{ctx.job_id}/backup/formConditions.js",
             })
             output_files.append({"rel": "backup/formConditions.js", "path": f"legacy21_config_merge_{ctx.job_id}/backup/formConditions.js"})
+        if getattr(m_res, "backup_skip_logics_path", None):
+            backup_items.append({
+                "name": "skipLogics.json",
+                "path": f"legacy21_config_merge_{ctx.job_id}/backup/skipLogics.json",
+            })
+            output_files.append({"rel": "backup/skipLogics.json", "path": f"legacy21_config_merge_{ctx.job_id}/backup/skipLogics.json"})
 
         ctx.artifacts["merged_config_files"] = merged_items
         ctx.artifacts["backup_config_files"] = backup_items

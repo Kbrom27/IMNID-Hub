@@ -1222,6 +1222,177 @@ console.log('NODE_SKIP_RULES_OK:{case_name}');
         self.assertIn("/implementation_config/openmrs/apps/clinical/formConditions.js", dep["fc_verification_warning"])
         self.assertTrue(any("/var/cache/mod_proxy" in c for c in priv_cmds))
 
+    def test_docker_skip_logics_fetch_deploy_rollback_and_default_live_reads(self):
+        """Verify Ethiopia MoH skipLogics.json SSH fetch/deploy/rollback and CM-13 default max_live_reads=5000."""
+        from backend.modules.concepts import bahmni_concept_importer as B
+
+        self.assertEqual(B.build_parser().parse_args(["--export", "e.csv"]).max_live_reads, 5000)
+
+        # Path derivation across POSIX & Windows
+        self.assertEqual(
+            Ssh._derive_skip_logics_path("/opt/emr/config/openmrs/apps/clinical"),
+            "/opt/emr/config/openmrs/apps/logicsAndConditions/skipLogics.json",
+        )
+        self.assertEqual(
+            Ssh._derive_skip_logics_path(r"C:\bahmni\openmrs\apps\clinical"),
+            r"C:\bahmni\openmrs\apps\logicsAndConditions\skipLogics.json",
+        )
+
+        mounts = [
+            {
+                "Type": "bind",
+                "Source": "/opt/emr/config",
+                "Destination": "/etc/bahmni_config",
+                "RW": True,
+            }
+        ]
+        target_host_dir = "/opt/emr/config/openmrs/apps/clinical"
+        skip_host_path = "/opt/emr/config/openmrs/apps/logicsAndConditions/skipLogics.json"
+
+        state = {"has_skip": True, "fail_skip_json": False, "priv_cmds": []}
+
+        class EthiopiaDockerSSH:
+            def __init__(self, *a, **kw):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read_file(self, path):
+                if path == skip_host_path and state["has_skip"]:
+                    return json.dumps([{"logics": [{"hiddenFields": []}], "action": "none", "dependent": "none", "logic_key": 0}])
+                return None
+
+            def upload_file(self, lp, rp):
+                pass
+
+            def exec(self, cmd, stdin_data=None, get_pty=False):
+                if "HAS_DOCKER=" in cmd:
+                    return 0, "HOST=boru-emr\nUID_NUM=1000\nHAS_DOCKER=1\nDOCKER_OK=1\n", ""
+                if "BACKUP_DIR=" in cmd:
+                    return 0, "BACKUP_DIR=/home/bmh/bahmni_config_backup_20261207\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, script, use_sudo=False):
+                state["priv_cmds"].append(script)
+                if script == "true" or "docker ps -q >/dev/null" in script:
+                    return 0, "", ""
+                if "docker inspect --format" in script:
+                    return 0, (
+                        f"/bahmni-proxy\tbahmni/proxy:latest\t[]\n"
+                        f"/openmrs\tbahmni/openmrs:latest\t{json.dumps(mounts)}\n"
+                    ), ""
+                if "HIT\\t" in script:
+                    if target_host_dir in script:
+                        return 0, f"HIT\t0\t{target_host_dir}\t21547\t27268\t1\n", ""
+                    return 0, "", ""
+                if "__IMNID_CACHE_OK__" in script:
+                    return 0, "CACHE_FLUSHED=bahmni-proxy\n", ""
+                if "SKIP_JSON_VALID=" in script:
+                    sval = "0" if state["fail_skip_json"] else "1"
+                    return 0, (
+                        f"JSON_VALID=1\nSKIP_JSON_VALID={sval}\nHTTP_APP=200\nHTTP_FC=200\n"
+                        "HTTP_FC_IMNID=1\nHTTP_SKIP=200\nHTTP_SKIP_IMNID=1\n"
+                        "HTTP_IMPL_FC=404\nHTTP_IMPL_FC_OVERRIDES=0\n"
+                    ), ""
+                if "exit 44" in script:
+                    return 44, "", ""
+                return 0, "", ""
+
+        with patch.object(Ssh, "_SSHClient", EthiopiaDockerSSH):
+            # 1. Fetch succeeds on Ethiopia MoH server (both standalone helper AND single-session fetch_configs_via_ssh)
+            fetched = Ssh.fetch_skip_logics_via_ssh("192.168.10.5", "bmh", "pw", deployment_type="docker")
+            self.assertIsNotNone(fetched)
+            self.assertIsInstance(json.loads(fetched), list)
+
+            Ssh.pop_fetched_skip_logics()
+            Ssh.fetch_configs_via_ssh("192.168.10.5", "bmh", "pw", deployment_type="docker")
+            single_session_skip = Ssh.pop_fetched_skip_logics()
+            self.assertIsNotNone(single_session_skip)
+            self.assertIsInstance(json.loads(single_session_skip), list)
+            self.assertIsNone(Ssh.pop_fetched_skip_logics())
+
+            # 2. Fetch cleanly returns None on standard Bahmni server without skipLogics.json
+            state["has_skip"] = False
+            self.assertIsNone(
+                Ssh.fetch_skip_logics_via_ssh("192.168.10.5", "bmh", "pw", deployment_type="docker")
+            )
+            Ssh.fetch_configs_via_ssh("192.168.10.5", "bmh", "pw", deployment_type="docker")
+            self.assertIsNone(Ssh.pop_fetched_skip_logics())
+            state["has_skip"] = True
+
+            with tempfile.TemporaryDirectory() as td:
+                app_p = os.path.join(td, "app.json")
+                fc_p = os.path.join(td, "formConditions.js")
+                skip_p = os.path.join(td, "skipLogics.json")
+                bad_skip_p = os.path.join(td, "bad_skipLogics.json")
+                Path(app_p).write_text('{"id":"bahmni.clinical","config":{"conceptSetUI":{}}}', encoding="utf-8")
+                Path(fc_p).write_text(
+                    "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+                    "// === IMNID_FORM_CONDITIONS_START ===\n"
+                    "// === IMNID_FORM_CONDITIONS_END ===\n",
+                    encoding="utf-8",
+                )
+                Path(skip_p).write_text(
+                    json.dumps([
+                        {"logics": [{"hiddenFields": []}], "action": "none", "dependent": "none", "logic_key": 0},
+                        {"logics": [{"trigger": "ANC Contact", "value": "Yes", "operator": "="}], "action": "show", "dependent": "Place of ANC Visit", "logic_key": 1, "imnid_managed": True},
+                    ]),
+                    encoding="utf-8",
+                )
+                Path(bad_skip_p).write_text('{"not":"a list"}', encoding="utf-8")
+
+                # 3. Rejects non-array skipLogics.json locally before touching remote server
+                with self.assertRaises(ValueError):
+                    Ssh.deploy_configs_via_ssh(
+                        "192.168.10.5",
+                        "bmh",
+                        "pw",
+                        merged_app_path=app_p,
+                        merged_skip_logics_path=bad_skip_p,
+                        deployment_type="docker",
+                    )
+
+                # 4. Full deploy backs up, writes in-place, validates JSON & HTTP imnid_managed
+                state["priv_cmds"].clear()
+                dep = Ssh.deploy_configs_via_ssh(
+                    "192.168.10.5",
+                    "bmh",
+                    "pw",
+                    merged_app_path=app_p,
+                    merged_fc_path=fc_p,
+                    merged_skip_logics_path=skip_p,
+                    deployment_type="docker",
+                    verify_base_url="https://192.168.10.5/openmrs",
+                )
+                self.assertTrue(dep["ok"])
+                self.assertIn("skipLogics.json", dep["deployed_files"])
+                self.assertEqual(dep["http_skip_status"], "200")
+                self.assertTrue(dep["http_skip_imnid_verified"])
+                self.assertTrue(any(skip_host_path in c and "cp -p" in c for c in state["priv_cmds"]))
+                self.assertTrue(any(skip_host_path in c and "cat " in c for c in state["priv_cmds"]))
+
+                # 5. Remote SKIP_JSON_VALID=0 triggers automatic rollback of skipLogics.json
+                state["fail_skip_json"] = True
+                state["priv_cmds"].clear()
+                with self.assertRaises(RuntimeError) as ctx:
+                    Ssh.deploy_configs_via_ssh(
+                        "192.168.10.5",
+                        "bmh",
+                        "pw",
+                        merged_app_path=app_p,
+                        merged_fc_path=fc_p,
+                        merged_skip_logics_path=skip_p,
+                        deployment_type="docker",
+                    )
+                self.assertIn("Automatic rollback restored original files", str(ctx.exception))
+                self.assertTrue(
+                    any("skipLogics.json" in c and f"> {skip_host_path}" in c for c in state["priv_cmds"])
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
