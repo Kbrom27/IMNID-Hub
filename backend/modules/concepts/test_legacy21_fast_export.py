@@ -604,6 +604,137 @@ class TestLegacy21FastConceptExport(unittest.TestCase):
         fake_sess.delete.assert_called_once()
         fake_sess.close.assert_called_once()
 
+    def test_paramiko_exec_waits_for_eof_after_early_exit_status_and_sftp_binary_db_export(self):
+        """Regression test for multi-MB base64 truncation (3,286,801 chars):
+        1) Paramiko _SSHClient.exec() must wait for chan.eof_received even if exit_status_ready()
+           becomes True while final TCP chunks are still in flight.
+        2) Ubuntu Docker & CentOS Fast DB export must transfer raw binary gzip via SFTP when
+           Paramiko is active (zero base64 overhead/corruption) and remove the remote temp file.
+        3) Truncated base64 stream without end marker raises a clear RuntimeError.
+        """
+        from backend.modules.concepts import bahmni_ssh_deployer as Ssh
+
+        # 1. Verify raw_binary_gzip POSIX scripts pass /bin/sh -n
+        sql_b64 = base64.b64encode(DbExp.READONLY_EXPORT_SQL.encode("utf-8")).decode("ascii")
+        for sh_src in (
+            DbExp._build_in_container_mysql_runner_sh(sql_b64, raw_binary_gzip=True),
+            DbExp._build_centos_mysql_runner_sh(sql_b64, raw_binary_gzip=True),
+        ):
+            proc = subprocess.run(["/bin/sh", "-n"], input=sh_src, text=True, capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertNotIn(_MARK_B64 := DbExp._MARK_GZIP_B64_BEGIN, sh_src)
+            self.assertIn("gzip -1", sh_src)
+
+        # 2. Truncated stream without end marker raises clear diagnostic error
+        with self.assertRaises(RuntimeError) as ctx_trunc:
+            DbExp._decode_stream_payload(f"{DbExp._MARK_GZIP_B64_BEGIN}\nABCDE")
+        self.assertIn("truncated before end marker", str(ctx_trunc.exception))
+
+        # 3. Paramiko early exit-status before EOF must NOT truncate trailing stdout chunks
+        full_payload = _make_sample_tsv(wrap_gzip_b64=True, many_answers=50).encode("utf-8")
+        split_at = len(full_payload) // 2
+
+        class DelayedEofChannel:
+            def __init__(self):
+                self.eof_received = 0
+                self.closed = False
+                self._polls = 0
+                self._queue = [full_payload[:split_at]]
+
+            def settimeout(self, t):
+                pass
+
+            def recv_ready(self):
+                # Deliver second half + EOF 3 ticks AFTER exit_status_ready() is already True!
+                if not self._queue and not self.eof_received:
+                    self._polls += 1
+                    if self._polls == 3:
+                        self._queue.append(full_payload[split_at:])
+                    elif self._polls >= 4:
+                        self.eof_received = 1
+                return bool(self._queue)
+
+            def recv(self, n):
+                return self._queue.pop(0) if self._queue else b""
+
+            def recv_stderr_ready(self):
+                return False
+
+            def recv_stderr(self, n):
+                return b""
+
+            def exit_status_ready(self):
+                return True  # Early exit-status while TCP packets still in flight!
+
+            def recv_exit_status(self):
+                return 0
+
+            def close(self):
+                self.closed = True
+
+        fake_chan = DelayedEofChannel()
+        fake_stdout = MagicMock()
+        fake_stdout.channel = fake_chan
+        fake_stdin = MagicMock()
+        fake_stderr = MagicMock()
+        fake_client = MagicMock()
+        fake_client.exec_command.return_value = (fake_stdin, fake_stdout, fake_stderr)
+
+        cli = Ssh._SSHClient("192.168.10.5", "bmh", " ", timeout=10)
+        cli._client = fake_client
+        rc, out, err = cli.exec("fake_dump")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, full_payload.decode("utf-8"))
+        # Decodes cleanly end-to-end with zero truncation
+        decoded = DbExp._decode_stream_payload(out)
+        self.assertIn(DbExp._MARK_END, decoded)
+
+        # 4. Ubuntu Docker SFTP binary gzip path downloads raw .gz bytes and cleans up remote temp file
+        plain_tsv = _make_sample_tsv(wrap_gzip_b64=False, many_answers=20)
+        gz_bytes = gzip.compress(plain_tsv.encode("utf-8"), compresslevel=1)
+        cmds_seen = []
+        downloaded_paths = []
+
+        class FakeSftpDockerSSH:
+            def __init__(self, *a, **kw):
+                self.host = "192.168.10.5"
+                self._client = object()  # Paramiko active!
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def exec(self, cmd, **kw):
+                cmds_seen.append(("exec", cmd))
+                if "docker ps --format" in cmd:
+                    return 0, "bahmni-standard-openmrsdb-1|mysql:5.6\n", ""
+                return 0, "", ""
+
+            def exec_privileged(self, cmd, use_sudo=False):
+                cmds_seen.append(("priv", cmd))
+                return 0, "", ""
+
+            def read_binary_file(self, rpath):
+                downloaded_paths.append(rpath)
+                return gz_bytes
+
+        with patch.object(DbExp, "_SSHClient", FakeSftpDockerSSH):
+            with tempfile.TemporaryDirectory() as td:
+                res = DbExp.export_legacy21_concepts_via_db(
+                    out_dir=td,
+                    filename="concepts.csv",
+                    ssh_host="192.168.10.5",
+                    ssh_username="bmh",
+                    ssh_password=" ",
+                    deployment_type="docker",
+                )
+        self.assertEqual(res["total_concepts"], 24)
+        self.assertEqual(len(downloaded_paths), 1)
+        self.assertTrue(downloaded_paths[0].startswith("/tmp/imnid_db_exp_"))
+        self.assertTrue(any(f"rm -f {downloaded_paths[0]}" in c for _, c in cmds_seen))
+
 
 if __name__ == "__main__":
     unittest.main()

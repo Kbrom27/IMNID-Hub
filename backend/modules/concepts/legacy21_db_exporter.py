@@ -34,6 +34,7 @@ import os
 import re
 import shlex
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -185,12 +186,22 @@ def _unescape_mysql_tsv_field(raw: str) -> str:
     return "".join(out)
 
 
+_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
 def _decode_stream_payload(raw_stdout: str) -> str:
     """Extract plain TSV text from either gzip+base64 wrapped output or direct TSV."""
     if _MARK_GZIP_B64_BEGIN in raw_stdout:
         start = raw_stdout.index(_MARK_GZIP_B64_BEGIN) + len(_MARK_GZIP_B64_BEGIN)
-        end = raw_stdout.index(_MARK_GZIP_B64_END, start) if _MARK_GZIP_B64_END in raw_stdout[start:] else len(raw_stdout)
-        b64_chunk = re.sub(r"\s+", "", raw_stdout[start:end])
+        if _MARK_GZIP_B64_END not in raw_stdout[start:]:
+            got_len = len(raw_stdout) - start
+            raise RuntimeError(
+                f"Fast DB export stream was truncated before end marker (received {got_len:,} chars). "
+                "Please retry the export."
+            )
+        end = raw_stdout.index(_MARK_GZIP_B64_END, start)
+        raw_chunk = _ANSI_ESC_RE.sub("", raw_stdout[start:end])
+        b64_chunk = re.sub(r"\s+", "", raw_chunk)
         compressed = base64.b64decode(b64_chunk)
         return gzip.decompress(compressed).decode("utf-8", errors="replace")
     return raw_stdout
@@ -427,6 +438,7 @@ def _build_in_container_mysql_runner_sh(
     db_name: Optional[str] = None,
     db_user: Optional[str] = None,
     db_password: Optional[str] = None,
+    raw_binary_gzip: bool = False,
 ) -> str:
     """Build POSIX shell script run INSIDE a MySQL/MariaDB Docker container.
 
@@ -467,13 +479,23 @@ def _build_in_container_mysql_runner_sh(
         '  (printf "%s" "$SQL_B64" | base64 -d 2>/dev/null || printf "%s" "$SQL_B64" | base64 -D 2>/dev/null) | \\\n'
         '    $NICE_PFX "$MYSQL_BIN" --batch --quick --skip-column-names --default-character-set=utf8 -u "$DB_USER" "$DB_NAME"\n'
         "}\n"
-        'if command -v gzip >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1; then\n'
-        f'  printf "%s\\n" {_MARK_GZIP_B64_BEGIN}\n'
-        '  run_sql | gzip -1 | base64\n'
-        f'  printf "\\n%s\\n" {_MARK_GZIP_B64_END}\n'
-        "else\n"
-        "  run_sql\n"
-        "fi\n"
+        + (
+            'if command -v gzip >/dev/null 2>&1; then\n'
+            '  run_sql | gzip -1\n'
+            'else\n'
+            '  run_sql\n'
+            'fi\n'
+            if raw_binary_gzip
+            else (
+                'if command -v gzip >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1; then\n'
+                f'  printf "%s\\n" {_MARK_GZIP_B64_BEGIN}\n'
+                '  run_sql | gzip -1 | base64\n'
+                f'  printf "\\n%s\\n" {_MARK_GZIP_B64_END}\n'
+                "else\n"
+                "  run_sql\n"
+                "fi\n"
+            )
+        )
     )
 
 
@@ -484,6 +506,7 @@ def _build_centos_mysql_runner_sh(
     db_name: Optional[str] = None,
     db_user: Optional[str] = None,
     db_password: Optional[str] = None,
+    raw_binary_gzip: bool = False,
 ) -> str:
     """Build POSIX shell script run on a CentOS Bare-Metal Bahmni host via SSH.
 
@@ -564,13 +587,23 @@ def _build_centos_mysql_runner_sh(
         '  (printf "%s" "$SQL_B64" | base64 -d 2>/dev/null || printf "%s" "$SQL_B64" | base64 -D 2>/dev/null) | \\\n'
         '    $PRIO "$MYSQL_BIN" "$@"\n'
         "}\n"
-        'if command -v gzip >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1; then\n'
-        f'  printf "%s\\n" {_MARK_GZIP_B64_BEGIN}\n'
-        '  run_sql | gzip -1 | base64\n'
-        f'  printf "\\n%s\\n" {_MARK_GZIP_B64_END}\n'
-        "else\n"
-        "  run_sql\n"
-        "fi\n"
+        + (
+            'if command -v gzip >/dev/null 2>&1; then\n'
+            '  run_sql | gzip -1\n'
+            'else\n'
+            '  run_sql\n'
+            'fi\n'
+            if raw_binary_gzip
+            else (
+                'if command -v gzip >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1; then\n'
+                f'  printf "%s\\n" {_MARK_GZIP_B64_BEGIN}\n'
+                '  run_sql | gzip -1 | base64\n'
+                f'  printf "\\n%s\\n" {_MARK_GZIP_B64_END}\n'
+                "else\n"
+                "  run_sql\n"
+                "fi\n"
+            )
+        )
     )
 
 
@@ -613,6 +646,13 @@ def _discover_linux_docker_db_container(
     return ("sudo" if docker_use_sudo else ""), candidates[0][1]
 
 
+def _decompress_maybe_gzip_bytes(raw_bytes: bytes) -> str:
+    """Decode binary export bytes (gzip-compressed if magic header 0x1f 0x8b, else plain UTF-8)."""
+    if raw_bytes[:2] == b"\x1f\x8b":
+        return gzip.decompress(raw_bytes).decode("utf-8", errors="replace")
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
 def _run_ubuntu_docker_db_export(
     host: str,
     username: str,
@@ -638,6 +678,48 @@ def _run_ubuntu_docker_db_export(
             preferred_container=db_container,
         )
         log_fn(f"Discovered OpenMRS MySQL Docker container on {clean_host}: {cname}")
+        # Prefer direct binary gzip + Paramiko SFTP download (33% smaller, zero base64/stdout
+        # framing issues even on 100k+ concept dictionaries); fall back cleanly to stdout base64
+        # when Paramiko SFTP is unavailable.
+        if getattr(cli, "_client", None) is not None and hasattr(cli, "read_binary_file"):
+            inner_sh = _build_in_container_mysql_runner_sh(
+                sql_b64=sql_b64,
+                db_name=db_name,
+                db_user=db_user,
+                db_password=db_password,
+                raw_binary_gzip=True,
+            )
+            inner_b64 = base64.b64encode(inner_sh.encode("utf-8")).decode("ascii")
+            tmp_remote = f"/tmp/imnid_db_exp_{uuid.uuid4().hex[:10]}.bin"
+            qtmp = shlex.quote(tmp_remote)
+            cmd = (
+                f"printf '%s' {shlex.quote(inner_b64)} | base64 -d | "
+                f"docker exec -i {shlex.quote(cname)} sh -s > {qtmp} && chmod 0644 {qtmp}"
+            )
+            try:
+                if docker_mode == "sudo":
+                    rc, out, err = cli.exec_privileged(cmd, use_sudo=True)
+                else:
+                    rc, out, err = cli.exec(cmd)
+                if rc != 0:
+                    raise RuntimeError(
+                        f"Read-only MySQL export failed inside container '{cname}' (exit {rc}): "
+                        f"{(err or out).strip()[:400]}"
+                    )
+                raw_bytes = cli.read_binary_file(tmp_remote)
+                if isinstance(raw_bytes, (bytes, bytearray)):
+                    return _decompress_maybe_gzip_bytes(bytes(raw_bytes)), err
+                if out and (_MARK_GZIP_B64_BEGIN in out or _MARK_CONCEPTS in out):
+                    return out, err
+            finally:
+                try:
+                    if docker_mode == "sudo":
+                        cli.exec_privileged(f"rm -f {qtmp}", use_sudo=True)
+                    else:
+                        cli.exec(f"rm -f {qtmp}")
+                except Exception:
+                    pass
+
         inner_sh = _build_in_container_mysql_runner_sh(
             sql_b64=sql_b64,
             db_name=db_name,
@@ -682,6 +764,38 @@ def _run_centos_db_export(
     use_sudo = username.strip() != "root"
     with _SSHClient(clean_host, username, password, port=port, timeout=timeout) as cli:
         log_fn(f"Connecting via SSH to CentOS Bahmni host {clean_host} for read-only MySQL export...")
+        if getattr(cli, "_client", None) is not None and hasattr(cli, "read_binary_file"):
+            runner_sh = _build_centos_mysql_runner_sh(
+                sql_b64=sql_b64,
+                db_host=db_host,
+                db_port=db_port,
+                db_name=db_name,
+                db_user=db_user,
+                db_password=db_password,
+                raw_binary_gzip=True,
+            )
+            runner_b64 = base64.b64encode(runner_sh.encode("utf-8")).decode("ascii")
+            tmp_remote = f"/tmp/imnid_db_exp_{uuid.uuid4().hex[:10]}.bin"
+            qtmp = shlex.quote(tmp_remote)
+            cmd = f"printf '%s' {shlex.quote(runner_b64)} | base64 -d | sh -s > {qtmp} && chmod 0644 {qtmp}"
+            try:
+                rc, out, err = cli.exec_privileged(cmd, use_sudo=use_sudo)
+                if rc != 0:
+                    raise RuntimeError(
+                        f"CentOS read-only MySQL export failed on {clean_host} (exit {rc}): "
+                        f"{(err or out).strip()[:400]}"
+                    )
+                raw_bytes = cli.read_binary_file(tmp_remote)
+                if isinstance(raw_bytes, (bytes, bytearray)):
+                    return _decompress_maybe_gzip_bytes(bytes(raw_bytes)), err
+                if out and (_MARK_GZIP_B64_BEGIN in out or _MARK_CONCEPTS in out):
+                    return out, err
+            finally:
+                try:
+                    cli.exec_privileged(f"rm -f {qtmp}", use_sudo=use_sudo)
+                except Exception:
+                    pass
+
         runner_sh = _build_centos_mysql_runner_sh(
             sql_b64=sql_b64,
             db_host=db_host,

@@ -440,6 +440,7 @@ class _SSHClient:
             out_chunks: List[bytes] = []
             err_chunks: List[bytes] = []
             deadline = time.time() + max(self.timeout, 30)
+            exit_idle_since: Optional[float] = None
             while True:
                 got_data = False
                 while chan.recv_ready():
@@ -454,8 +455,21 @@ class _SSHClient:
                         break
                     err_chunks.append(chunk)
                     got_data = True
+                if got_data:
+                    exit_idle_since = None
                 if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
-                    break
+                    # Wait for SSH_MSG_CHANNEL_EOF / close before breaking: OpenSSH can deliver
+                    # exit-status before the last TCP data packets of multi-MB outputs (e.g. fast
+                    # MySQL concept exports) arrive. Keep a 5s idle safety cap in case a remote
+                    # background child inherited stdout without closing it.
+                    eof_or_closed = bool(getattr(chan, "eof_received", 1) or getattr(chan, "closed", False))
+                    if eof_or_closed:
+                        break
+                    now = time.time()
+                    if exit_idle_since is None:
+                        exit_idle_since = now
+                    elif now - exit_idle_since >= 5.0:
+                        break
                 if time.time() > deadline:
                     try:
                         chan.close()
@@ -465,7 +479,7 @@ class _SSHClient:
                         f"SSH command timed out after {max(self.timeout, 30)}s on {self.host}:{self.port}"
                     )
                 if not got_data:
-                    time.sleep(0.02)
+                    time.sleep(0.01)
             rc = chan.recv_exit_status()
             while chan.recv_ready():
                 chunk = chan.recv(65536)
@@ -504,6 +518,18 @@ class _SSHClient:
         if rc != 0 and self._client is not None and "tty" in (err + out).lower():
             rc, out, err = self.exec(sudo_cmd, stdin_data=self.password + "\n", get_pty=True)
         return rc, out, err
+
+    def read_binary_file(self, remote_path: str) -> Optional[bytes]:
+        """Download a remote file as raw bytes via Paramiko SFTP (returns None if unavailable)."""
+        if self._client is None:
+            return None
+        sftp = self._get_sftp()
+        try:
+            with sftp.open(remote_path, "rb") as rf:
+                rf.prefetch()
+                return rf.read()
+        except (FileNotFoundError, PermissionError, OSError):
+            return None
 
     def read_file(self, remote_path: str) -> Optional[str]:
         if self._client is not None:
