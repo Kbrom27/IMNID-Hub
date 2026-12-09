@@ -3,7 +3,7 @@
 import os
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import requests
 from requests.auth import HTTPBasicAuth
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
@@ -1149,6 +1149,7 @@ class MohAggregateRunRequest(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
     data_element_uid: str = "lzhOxCHJMOV"
+    facility_scope: Literal["imnid", "all"] = "imnid"
     mapping_file: Optional[str] = "Maternal aggregate.xlsx"
     output_filename: Optional[str] = None
     output_dir: Optional[str] = None
@@ -1177,6 +1178,7 @@ async def run_moh_aggregate_report(
         periods=req.periods,
         year=req.year,
         months=req.months,
+        facility_scope=req.facility_scope,
     )
     return {"job_id": job.job_id, "status": "submitted"}
 

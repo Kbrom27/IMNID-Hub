@@ -64,6 +64,7 @@ from backend.modules.hmis.nh_aggregate_report import (
 from backend.modules.hmis.moh_aggregate import (
     MohAggregatePipeline,
     generate_periods,
+    normalize_facility_scope,
 )
 from backend.modules.hmis.openmrs_service import (
     run_rmh_delivery_register_openmrs_worker,
@@ -851,42 +852,47 @@ def run_moh_aggregate_worker(
     username: str,
     password: str,
     data_element_uid: str,
-    mapping_file: str,
+    mapping_file: Optional[str] = None,
     output_filename: Optional[str] = None,
     output_dir: Optional[str] = None,
     periods: Optional[List[str] | str] = None,
     year: Optional[int] = None,
     months: Optional[List[int]] = None,
+    facility_scope: str = "imnid",
 ) -> dict:
-    ctx.log(f"Starting MOH Facility Aggregate Export to: {base_url}")
+    scope = normalize_facility_scope(facility_scope)
+    scope_label = "All Facilities" if scope == "all" else "IMNID Facilities"
+    ctx.log(f"Starting MOH Facility Aggregate Export to: {base_url} (Scope: {scope_label})")
     ctx.update_progress(5, 100, "Initializing pipeline...")
 
-    target_mapping = (mapping_file or "").strip() or "Maternal aggregate.xlsx"
-    mapping_path = Path(target_mapping)
-    if not mapping_path.is_file():
-        import sys
-        candidates = [
-            Path(__file__).resolve().parent / "templates" / target_mapping,
-            Path(__file__).resolve().parent / "templates" / "Maternal aggregate.xlsx",
-            Path.cwd() / "backend/modules/hmis/templates" / target_mapping,
-            settings.uploads_dir / target_mapping,
-            Path("/app") / target_mapping,
-            Path("/app/backend/modules/hmis/templates") / target_mapping,
-            Path("/app/backend/modules/hmis/templates/Maternal aggregate.xlsx"),
-            Path("/app/Maternal aggregate.xlsx"),
-        ]
-        if getattr(sys, "frozen", False):
-            base_dir = Path(getattr(sys, "_MEIPASS", ""))
-            candidates.insert(0, base_dir / "backend" / "modules" / "hmis" / "templates" / target_mapping)
-            candidates.insert(1, base_dir / "backend" / "modules" / "hmis" / "templates" / "Maternal aggregate.xlsx")
-        found = False
-        for c in candidates:
-            if c.is_file():
-                mapping_path = c
-                found = True
-                break
-        if not found:
-            raise FileNotFoundError(f"Mapping file not found: {target_mapping}")
+    mapping_path: Path | str = ""
+    if scope == "imnid":
+        target_mapping = (mapping_file or "").strip() or "Maternal aggregate.xlsx"
+        mapping_path = Path(target_mapping)
+        if not mapping_path.is_file():
+            import sys
+            candidates = [
+                Path(__file__).resolve().parent / "templates" / target_mapping,
+                Path(__file__).resolve().parent / "templates" / "Maternal aggregate.xlsx",
+                Path.cwd() / "backend/modules/hmis/templates" / target_mapping,
+                settings.uploads_dir / target_mapping,
+                Path("/app") / target_mapping,
+                Path("/app/backend/modules/hmis/templates") / target_mapping,
+                Path("/app/backend/modules/hmis/templates/Maternal aggregate.xlsx"),
+                Path("/app/Maternal aggregate.xlsx"),
+            ]
+            if getattr(sys, "frozen", False):
+                base_dir = Path(getattr(sys, "_MEIPASS", ""))
+                candidates.insert(0, base_dir / "backend" / "modules" / "hmis" / "templates" / target_mapping)
+                candidates.insert(1, base_dir / "backend" / "modules" / "hmis" / "templates" / "Maternal aggregate.xlsx")
+            found = False
+            for c in candidates:
+                if c.is_file():
+                    mapping_path = c
+                    found = True
+                    break
+            if not found:
+                raise FileNotFoundError(f"Mapping file not found: {target_mapping}")
 
     active_periods = periods
     if not active_periods and year:
@@ -896,7 +902,12 @@ def run_moh_aggregate_worker(
 
     target_dir = resolve_output_dir(output_dir, settings.exports_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    out_name = output_filename or "N_NICU_admissions_imnid_only"
+    default_out = (
+        "N_NICU_admissions_all_facilities"
+        if scope == "all"
+        else "N_NICU_admissions_imnid_only"
+    )
+    out_name = output_filename or default_out
     pipeline = MohAggregatePipeline(
         base_url=base_url,
         username=username,
@@ -906,6 +917,7 @@ def run_moh_aggregate_worker(
         output_dir=str(target_dir),
         periods=active_periods,
         output_name=out_name,
+        facility_scope=scope,
         log_fn=ctx.log,
         progress_fn=ctx.update_progress,
     )
@@ -924,6 +936,7 @@ def run_moh_aggregate_worker(
         "output_csv": str(csv_path),
         "filename": xlsx_path.name,
         "csv_filename": csv_path.name,
+        "facility_scope": scope,
         "matched_facilities": len(pipeline.matched),
         "unmatched_facilities": len(pipeline.unmatched),
         "periods": pipeline.periods,

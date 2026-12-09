@@ -26,6 +26,19 @@ BATCH_SIZE = 500
 ORG_PAGE_SIZE = 1000
 ANALYTICS_WORKERS = 8
 START_YEAR, START_MONTH = 2017, 7
+VALID_FACILITY_SCOPES = ("imnid", "all")
+
+
+def normalize_facility_scope(scope: Optional[str]) -> str:
+    """Validate and normalize the MOH aggregate facility export scope."""
+    if scope is None or not str(scope).strip():
+        return "imnid"
+    normalized = str(scope).strip().lower()
+    if normalized not in VALID_FACILITY_SCOPES:
+        raise ValueError(
+            f"Unsupported facility_scope: {scope!r}. Expected 'imnid' or 'all'."
+        )
+    return normalized
 
 
 def generate_periods(year: Optional[int] = None, months: Optional[Any] = None) -> str:
@@ -70,6 +83,7 @@ class MohAggregatePipeline:
         output_dir: str,
         periods: Optional[List[str] | str] = None,
         output_name: str = "",
+        facility_scope: str = "imnid",
         log_fn: Optional[Callable[[str], None]] = None,
         progress_fn: Optional[Callable[[int, int, str], None]] = None,
     ):
@@ -79,7 +93,13 @@ class MohAggregatePipeline:
         self.data_element_uid = data_element_uid
         self.mapping_file = mapping_file
         self.output_dir = output_dir
-        self.output_name = output_name or "N_NICU admissions imnid only"
+        self.facility_scope = normalize_facility_scope(facility_scope)
+        default_output_name = (
+            "N_NICU_admissions_all_facilities"
+            if self.facility_scope == "all"
+            else "N_NICU admissions imnid only"
+        )
+        self.output_name = output_name or default_output_name
         if isinstance(periods, list):
             self.periods = ";".join(periods)
         elif isinstance(periods, str) and periods:
@@ -234,6 +254,38 @@ class MohAggregatePipeline:
 
     # ---------------------------------- STEP 3: match mapping -> facilities
     def match_mapping(self) -> None:
+        self.matched = []
+        self.unmatched = []
+
+        if self.facility_scope == "all":
+            self.log("\n" + "=" * 60)
+            self.log("STEP 3: Selecting All DHIS2 Facilities (No Filtering)")
+            self.log("=" * 60)
+            self.progress_fn(40, 100, "Selecting all DHIS2 facilities...")
+
+            self.matched = [
+                {
+                    "name": name,
+                    "id": oid,
+                    "level": self.org_level.get(oid),
+                }
+                for oid, name in self.org_id_name.items()
+            ]
+            self.log(
+                f"[OK] Selected all facilities for analytics (unfiltered): "
+                f"{len(self.matched)}"
+            )
+            if not self.matched:
+                raise RuntimeError(
+                    "No DHIS2 organisation units were available for analytics."
+                )
+            self.progress_fn(
+                50,
+                100,
+                f"Selected all {len(self.matched)} facilities (no filtering).",
+            )
+            return
+
         self.log("\n" + "=" * 60)
         self.log("STEP 3: Matching Mapped Facilities to DHIS2 Org Units")
         self.log("=" * 60)
@@ -330,10 +382,13 @@ class MohAggregatePipeline:
 
         self.progress_fn(50, 100, f"Matched {len(self.matched)} facilities.")
 
-    # ----------------------- STEP 4: analytics (parallel, matched only)
+    # ----------------------- STEP 4: analytics (parallel, matched or all)
     def fetch_analytics(self) -> pd.DataFrame:
         self.log("\n" + "=" * 60)
-        self.log("STEP 4: Fetching Analytics for Matched Facilities Only")
+        if self.facility_scope == "all":
+            self.log("STEP 4: Fetching Analytics for All Facilities (No Filtering)")
+        else:
+            self.log("STEP 4: Fetching Analytics for Matched Facilities Only")
         self.log("=" * 60)
 
         ids = [f["id"] for f in self.matched]
@@ -411,7 +466,10 @@ class MohAggregatePipeline:
     # ------------------------------ STEP 5: enrich + pivot final report
     def transform(self, raw: pd.DataFrame) -> pd.DataFrame:
         self.log("\n" + "=" * 60)
-        self.log("STEP 5: Building Final Report (IMNID facilities only)")
+        if self.facility_scope == "all":
+            self.log("STEP 5: Building Final Report (All facilities)")
+        else:
+            self.log("STEP 5: Building Final Report (IMNID facilities only)")
         self.log("=" * 60)
         self.progress_fn(82, 100, "Pivoting and calculating summary metrics...")
 
@@ -430,8 +488,13 @@ class MohAggregatePipeline:
         raw = raw[raw[org_col].isin(set(id_info))].copy()
 
         if raw.empty:
+            scope_desc = (
+                "any facility"
+                if self.facility_scope == "all"
+                else "any of the mapped facilities"
+            )
             raise RuntimeError(
-                "Analytics did not return rows for any of the mapped facilities. "
+                f"Analytics did not return rows for {scope_desc}. "
                 "Check the data element ID and period range."
             )
 
@@ -466,7 +529,10 @@ class MohAggregatePipeline:
     # -------------------------------------------------- STEP 6: save outputs
     def save_outputs(self) -> Tuple[str, str]:
         self.log("\n" + "=" * 60)
-        self.log("STEP 6: Saving Outputs (IMNID-only facilities)")
+        if self.facility_scope == "all":
+            self.log("STEP 6: Saving Outputs (All facilities)")
+        else:
+            self.log("STEP 6: Saving Outputs (IMNID-only facilities)")
         self.log("=" * 60)
         self.progress_fn(92, 100, "Writing Excel workbook and CSV export...")
 
@@ -501,6 +567,7 @@ class MohAggregatePipeline:
             meta = pd.DataFrame({
                 "Metric": [
                     "Data Element",
+                    "Facility Scope",
                     "Periods",
                     "Matched Facilities",
                     "Unmatched Names",
@@ -508,6 +575,7 @@ class MohAggregatePipeline:
                 ],
                 "Value": [
                     self.data_element_uid,
+                    "All Facilities" if self.facility_scope == "all" else "IMNID Facilities",
                     self.periods,
                     str(len(self.matched)),
                     str(len(self.unmatched)),
