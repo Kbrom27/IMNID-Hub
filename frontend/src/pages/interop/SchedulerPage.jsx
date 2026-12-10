@@ -33,6 +33,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
 import { useInteropJob } from './useInteropJob';
 import { useVisitTypes } from './useVisitTypes';
+import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
 
 const SCHEDULER_MODULES = [
@@ -77,6 +78,7 @@ const defaultScheduleForm = (system = 'bahmni', facilityName = 'Adama Teaching H
   incremental: true,
   emit_fhir_bundle: true,
   push_fhir_shr: false,
+  neonatal_target: 'ncf',
   enabled: true,
 });
 
@@ -206,6 +208,7 @@ const SchedulerPage = () => {
       incremental: Boolean(sched.incremental),
       emit_fhir_bundle: Boolean(sched.emit_fhir_bundle),
       push_fhir_shr: Boolean(sched.push_fhir_shr),
+      neonatal_target: sched.neonatal_target || 'ncf',
       enabled: Boolean(sched.enabled),
     });
   };
@@ -226,6 +229,15 @@ const SchedulerPage = () => {
 
     setSaving(true);
     try {
+      const eligibleNid = canUseNeonatalNidTarget({
+        facilities,
+        facilityName: form.facility_name,
+        visitTypeName: form.visit_type_name,
+      });
+      const payload = {
+        ...form,
+        neonatal_target: eligibleNid && form.neonatal_target === 'nid' ? 'nid' : 'ncf',
+      };
       const url = editingId
         ? `/api/v1/interop/schedules/${editingId}`
         : '/api/v1/interop/schedules';
@@ -233,7 +245,7 @@ const SchedulerPage = () => {
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json', ...authHeader() },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `Failed to save schedule (${res.status})`);
@@ -434,12 +446,19 @@ const SchedulerPage = () => {
                 label="Target Facility"
                 value={form.facility_name}
                 facilities={facilities}
-                onSelect={(fac) =>
+                onSelect={(fac) => {
+                  const keepNid = canUseNeonatalNidTarget({
+                    facilities,
+                    facilityCode: fac.code || '',
+                    facilityName: fac.name,
+                    visitTypeName: form.visit_type_name,
+                  });
                   setForm({
                     ...form,
                     facility_name: fac.name,
-                  })
-                }
+                    neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                  });
+                }}
               />
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -460,7 +479,19 @@ const SchedulerPage = () => {
                   id="scheduler-visit-type"
                   aria-label="Visit Type"
                   value={form.visit_type_name}
-                  onChange={(e) => setForm({ ...form, visit_type_name: e.target.value })}
+                  onChange={(e) => {
+                    const nextVt = e.target.value;
+                    const keepNid = canUseNeonatalNidTarget({
+                      facilities,
+                      facilityName: form.facility_name,
+                      visitTypeName: nextVt,
+                    });
+                    setForm({
+                      ...form,
+                      visit_type_name: nextVt,
+                      neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                    });
+                  }}
                   options={visitTypeOptions}
                 />
               </div>
@@ -527,6 +558,17 @@ const SchedulerPage = () => {
                   ]}
                 />
               )}
+
+              <div className="md:col-span-2 lg:col-span-3">
+                <NeonatalTargetSelector
+                  value={form.neonatal_target}
+                  onChange={(val) => setForm({ ...form, neonatal_target: val })}
+                  facilities={facilities}
+                  facilityName={form.facility_name}
+                  visitTypeName={form.visit_type_name}
+                  namePrefix="scheduler"
+                />
+              </div>
 
               <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-5 pt-4">
                 <Checkbox
@@ -624,6 +666,7 @@ const SchedulerPage = () => {
                         <div className="font-semibold text-slate-800 dark:text-slate-200">{s.name}</div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           {s.dhis2_target === 'offline' ? 'Offline DHIS2' : 'Online DHIS2'}
+                          {s.neonatal_target === 'nid' ? ' · EMR → NID' : ''}
                           {s.incremental ? ' · Incremental' : ' · Full'}
                           {s.dry_run ? ' · Dry-Run' : ''}
                         </div>

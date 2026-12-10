@@ -279,6 +279,7 @@ FACILITIES = (
     ('Injibara General Hospital', 'IJB'),
     ('Jama Primary Hospital', 'JMPH'),
     ('Jawi PH', 'JW'),
+    ('Jigjiga University Sultana Shake Hassen Yebere Comprehensive Specialized Hospital', 'JJU'),
     ('Jimma University Hospital', 'JMA'),
     ('Jinka General Hospital', 'JNK'),
     ('Kamba Primary Hospital', 'KMBPH'),
@@ -398,6 +399,29 @@ FACILITIES = (
 )
 
 FACILITY_CODES = dict(FACILITIES)
+
+try:
+    from backend.modules.interop.config import (
+        DEFAULT_NEONATAL_TARGET,
+        LEARNING_SITE_FACILITY_CODES,
+        LEARNING_SITE_NAME_ALIASES,
+        NEONATAL_TARGET_OPTIONS,
+        is_learning_site_facility,
+        is_neonatal_visit_type,
+        normalize_neonatal_target,
+        validate_neonatal_target_for_run,
+    )
+except ImportError:
+    from config import (  # type: ignore[no-redef]
+        DEFAULT_NEONATAL_TARGET,
+        LEARNING_SITE_FACILITY_CODES,
+        LEARNING_SITE_NAME_ALIASES,
+        NEONATAL_TARGET_OPTIONS,
+        is_learning_site_facility,
+        is_neonatal_visit_type,
+        normalize_neonatal_target,
+        validate_neonatal_target_for_run,
+    )
 
 # Facilities across the three DHIS2 sheets in IMNID Sites Excel workbooks
 # (resolved against backend/modules/interop/Resources/metadata.json organisationUnits)

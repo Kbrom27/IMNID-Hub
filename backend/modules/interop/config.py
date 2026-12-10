@@ -260,6 +260,7 @@ FACILITIES = (
     ('Injibara General Hospital', 'IJB'),
     ('Jama Primary Hospital', 'JMPH'),
     ('Jawi PH', 'JW'),
+    ('Jigjiga University Sultana Shake Hassen Yebere Comprehensive Specialized Hospital', 'JJU'),
     ('Jimma University Hospital', 'JMA'),
     ('Jinka General Hospital', 'JNK'),
     ('Kamba Primary Hospital', 'KMBPH'),
@@ -379,6 +380,132 @@ FACILITIES = (
 )
 
 FACILITY_CODES = dict(FACILITIES)
+
+# Phase 1 Learning Sites (IMNID_Facility_Status_dashboard_EMR_aligned_v3.xlsx:
+# 10 in 'Learning Site EMR' + 10 in 'Learning site DHIS2' = 20 facilities).
+# Only these facilities expose/allow the merged "EMR to NID" (NCF -> NID) neonatal option.
+LEARNING_SITE_FACILITY_CODES = frozenset({
+    # Learning Site EMR (10)
+    "DUB",     # Dubti Primary/General Hospital
+    "MKP",     # Meki Primary Hospital
+    "ADMT",    # Adama Hospital Medical College / Adama Teaching Hospital
+    "BT",      # Batu Primary/General Hospital
+    "OLC",     # Olenchity Primary Hospital
+    "TUL",     # Tula Primary Hospital
+    "ADR",     # Adare GH / General Hospital
+    "KRM",     # Karamara Primary / General Hospital
+    "JJU",     # Jigjiga University Sultana Shake Hassen Yebere CSH (Jijiga referral hospital)
+    "HWS",     # Hawassa U/CSH
+    # Learning site DHIS2 (10)
+    "APH",     # Adigudom primary hospital
+    "HsPH",    # Hagereselam primary hospital
+    "MKG",     # Mekelle General Hospital
+    "ARH",     # Ayder referral hospital
+    "DOR",     # Dore Bafano Primary hospital
+    "DNG",     # Dangela PH
+    "FLG",     # Felegehiwot Referral
+    "IJB",     # Injibara General Hospital
+    "MRW",     # Merawi PH
+    "ASYT",    # Ayssaita Primary Hospital
+})
+
+_LEARNING_SITE_CODES_UPPER = frozenset(c.upper() for c in LEARNING_SITE_FACILITY_CODES)
+
+LEARNING_SITE_NAME_ALIASES: Dict[str, str] = {
+    "dubti primary hospital": "DUB",
+    "dubti general hospital": "DUB",
+    "meki primary hospital": "MKP",
+    "adama hospital medical college": "ADMT",
+    "adama teaching hospital": "ADMT",
+    "batu general hospital": "BT",
+    "batu primary hospital": "BT",
+    "olenciti hospital": "OLC",
+    "olenchity primary hospital": "OLC",
+    "tula primary hospital": "TUL",
+    "adare general hospital": "ADR",
+    "adare gh": "ADR",
+    "karamara": "KRM",
+    "karamara primary hospital": "KRM",
+    "karamara general hospital": "KRM",
+    "jijiga referral hospital": "JJU",
+    "jigjiga university sultana shake hassen yebere comprehensive specialized hospital": "JJU",
+    "hawassa university comprehensive specialized hospital": "HWS",
+    "hawassa u/csh": "HWS",
+    "adigudom primary hospital": "APH",
+    "hagereselam primary hospital": "HSPH",
+    "mekelle general hospital": "MKG",
+    "ayder referral hospital": "ARH",
+    "dore bafano primary hospital": "DOR",
+    "dangela ph": "DNG",
+    "felegehiwot referral": "FLG",
+    "injibara general hospital": "IJB",
+    "merawi ph": "MRW",
+    "ayssaita primary hospital": "ASYT",
+}
+
+NEONATAL_TARGET_OPTIONS = ("ncf", "nid")
+DEFAULT_NEONATAL_TARGET = "ncf"
+
+
+def _norm_facility_key(name: str) -> str:
+    return " ".join(str(name or "").strip().casefold().split())
+
+
+def is_learning_site_facility(facility_code: str = "", facility_name: str = "") -> bool:
+    """Return True iff the facility is one of the 20 Phase 1 IMNID Learning Sites."""
+    code_norm = str(facility_code or "").strip().upper()
+    if code_norm and code_norm in _LEARNING_SITE_CODES_UPPER:
+        return True
+    name_norm = _norm_facility_key(facility_name)
+    if not name_norm:
+        return False
+    if name_norm in LEARNING_SITE_NAME_ALIASES:
+        return True
+    mapped_code = FACILITY_CODES.get(str(facility_name or "").strip(), "").strip().upper()
+    if mapped_code and mapped_code in _LEARNING_SITE_CODES_UPPER:
+        return True
+    for k, v in FACILITY_CODES.items():
+        if _norm_facility_key(k) == name_norm and v.strip().upper() in _LEARNING_SITE_CODES_UPPER:
+            return True
+    return False
+
+
+def is_neonatal_visit_type(visit_type_name: str = "") -> bool:
+    """Return True iff visit_type_name maps to the Neonatal Care Form (NICU/neonatal/NCU)."""
+    low = str(visit_type_name or "").strip().casefold()
+    if not low:
+        return False
+    return any(marker in low for marker in ("nicu", "neonatal", "ncu"))
+
+
+def normalize_neonatal_target(raw: Optional[str]) -> str:
+    """Normalize neonatal destination ('ncf' default or 'nid')."""
+    low = str(raw or DEFAULT_NEONATAL_TARGET).strip().lower()
+    if low in ("nid", "to_nid", "emr_to_nid", "ncf_to_nid"):
+        return "nid"
+    if low in ("ncf", "to_ncf", "emr_to_ncf", ""):
+        return "ncf"
+    raise ValueError("neonatal_target must be 'ncf' or 'nid'.")
+
+
+def validate_neonatal_target_for_run(
+    neonatal_target: Optional[str],
+    facility_code: str = "",
+    facility_name: str = "",
+    visit_type_name: str = "",
+) -> str:
+    """Normalize neonatal_target and enforce Phase 1 Learning Site + NICU constraints."""
+    norm = normalize_neonatal_target(neonatal_target)
+    if norm == "nid":
+        if not is_learning_site_facility(facility_code=facility_code, facility_name=facility_name):
+            raise ValueError(
+                "EMR to NID sync is only available for Phase 1 Learning Site facilities."
+            )
+        if not is_neonatal_visit_type(visit_type_name):
+            raise ValueError(
+                "EMR to NID sync is only available when Visit Type is NICU / neonatal."
+            )
+    return norm
 
 STAGE_NAME_ALIASES = {
     "Medication sheet": "Medication and intervention",

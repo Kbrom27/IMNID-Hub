@@ -12,9 +12,15 @@ from backend.core.database import get_db_connection
 from backend.core.tls import request_with_tls_fallback, resolve_tls_verify
 
 try:
-    from backend.modules.interop.config import FACILITIES as BUILTIN_FACILITIES
+    from backend.modules.interop.config import (
+        FACILITIES as BUILTIN_FACILITIES,
+        is_learning_site_facility,
+    )
 except ImportError:
-    from config import FACILITIES as BUILTIN_FACILITIES
+    from config import (
+        FACILITIES as BUILTIN_FACILITIES,
+        is_learning_site_facility,
+    )
 
 logger = logging.getLogger("imnid.interop.facilities")
 
@@ -69,13 +75,22 @@ def list_facilities(*, include_inactive: bool = False) -> List[Dict[str, Any]]:
         for r in rows:
             d = dict(r)
             d["active"] = bool(d.get("active", 1))
+            d["is_learning_site"] = is_learning_site_facility(d.get("code", ""), d.get("name", ""))
             out.append(d)
         if out:
             return out
     except Exception as exc:
         logger.warning("Facility registry query failed, using built-in defaults: %s", exc)
     return [
-        {"name": name, "code": code, "dhis2_org_unit_id": "", "mfr_code": "", "source": "builtin", "active": True}
+        {
+            "name": name,
+            "code": code,
+            "dhis2_org_unit_id": "",
+            "mfr_code": "",
+            "source": "builtin",
+            "active": True,
+            "is_learning_site": is_learning_site_facility(code, name),
+        }
         for name, code in BUILTIN_FACILITIES
     ]
 
@@ -115,6 +130,7 @@ def upsert_facility(
     conn.close()
     res = dict(row) if row else {"code": clean_code, "name": clean_name}
     res["active"] = bool(res.get("active", 1))
+    res["is_learning_site"] = is_learning_site_facility(res.get("code", clean_code), res.get("name", clean_name))
     return res
 
 

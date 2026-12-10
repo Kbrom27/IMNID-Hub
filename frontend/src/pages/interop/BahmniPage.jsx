@@ -35,6 +35,7 @@ import { useVisitTypes } from './useVisitTypes';
 import DirectoryPicker from './DirectoryPicker';
 import FileUploadField from './FileUploadField';
 import Dhis2TargetSelector from './Dhis2TargetSelector';
+import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
 
 const SUB_TABS = [
@@ -153,6 +154,7 @@ const BahmniPage = () => {
     incremental: false,
     emit_fhir_bundle: true,
     push_fhir_shr: false,
+    neonatal_target: 'ncf',
   });
 
   // Sync default facility to user's permitted facilities when facility-scoped RBAC applies
@@ -258,10 +260,18 @@ const BahmniPage = () => {
       showToast('End date must be the same as or later than the start date.', 'error');
       return;
     }
+    const eligibleNid = canUseNeonatalNidTarget({
+      facilities,
+      facilityCode: syncForm.facility_code,
+      facilityName: syncForm.facility_name,
+      visitTypeName: syncForm.visit_type_name,
+    });
+    const effectiveNeonatalTarget = eligibleNid && syncForm.neonatal_target === 'nid' ? 'nid' : 'ncf';
     const baseSyncPayload =
       syncMappingMode === 'system'
         ? {
             ...syncForm,
+            neonatal_target: effectiveNeonatalTarget,
             mapping_path: undefined,
             dict_path: undefined,
             value_mapping_path: undefined,
@@ -269,6 +279,7 @@ const BahmniPage = () => {
           }
         : {
             ...syncForm,
+            neonatal_target: effectiveNeonatalTarget,
             mapping_mode: 'upload',
           };
     if (dryRun) {
@@ -278,12 +289,14 @@ const BahmniPage = () => {
         dry_run: true,
       });
     } else {
+      const targetLabel = syncTarget === 'online' ? 'Online DHIS2 (Central)' : 'Offline DHIS2 (Local)';
       setConfirmPayload({
         endpoint: '/api/v1/interop/bahmni/sync',
         payload: { ...baseSyncPayload, target: syncTarget, dry_run: false },
-        message: `This will execute the full end-to-end sync pipeline from Bahmni directly into ${
-          syncTarget === 'online' ? 'Online DHIS2 (Central)' : 'Offline DHIS2 (Local)'
-        }. Are you sure?`,
+        message:
+          effectiveNeonatalTarget === 'nid'
+            ? `This will execute the merged EMR to NID pipeline (Bahmni -> NCF, then NCF -> NID) directly into ${targetLabel}. Are you sure?`
+            : `This will execute the full end-to-end sync pipeline from Bahmni directly into ${targetLabel}. Are you sure?`,
       });
       setShowConfirm(true);
     }
@@ -807,13 +820,20 @@ const BahmniPage = () => {
                 label="Target Facility"
                 value={syncForm.facility_name}
                 facilities={facilities}
-                onSelect={(fac) =>
+                onSelect={(fac) => {
+                  const keepNid = canUseNeonatalNidTarget({
+                    facilities,
+                    facilityCode: fac.code || '',
+                    facilityName: fac.name,
+                    visitTypeName: syncForm.visit_type_name,
+                  });
                   setSyncForm({
                     ...syncForm,
                     facility_name: fac.name,
                     facility_code: fac.code || '',
-                  })
-                }
+                    neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
+                  });
+                }}
               />
               <div>
                 <div className="flex justify-between items-center mb-1">
@@ -843,7 +863,20 @@ const BahmniPage = () => {
                   id="bahmni-sync-visit-type-select"
                   aria-label="Visit Type"
                   value={syncForm.visit_type_name}
-                  onChange={(e) => setSyncForm({ ...syncForm, visit_type_name: e.target.value })}
+                  onChange={(e) => {
+                    const nextVt = e.target.value;
+                    const keepNid = canUseNeonatalNidTarget({
+                      facilities,
+                      facilityCode: syncForm.facility_code,
+                      facilityName: syncForm.facility_name,
+                      visitTypeName: nextVt,
+                    });
+                    setSyncForm({
+                      ...syncForm,
+                      visit_type_name: nextVt,
+                      neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
+                    });
+                  }}
                   options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
                 />
               </div>
@@ -927,6 +960,16 @@ const BahmniPage = () => {
                 />
               </>
             )}
+
+            <NeonatalTargetSelector
+              value={syncForm.neonatal_target}
+              onChange={(val) => setSyncForm({ ...syncForm, neonatal_target: val })}
+              facilities={facilities}
+              facilityCode={syncForm.facility_code}
+              facilityName={syncForm.facility_name}
+              visitTypeName={syncForm.visit_type_name}
+              namePrefix="bahmni_sync"
+            />
 
             <div className="flex flex-wrap items-center gap-5 pt-2">
               <Checkbox

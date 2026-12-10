@@ -2321,6 +2321,459 @@ def test_o3_dhis2_migrated_facilities_use_1000_prefix_only_in_o3_without_affecti
     assert tr_bahmni[0]["Mother Record ID"] == "AZ0000000015"
 
 
+def test_learning_site_catalog_and_neonatal_target_validation():
+    from backend.app import app
+    from backend.modules.interop.config import (
+        FACILITY_CODES as SHARED_CODES,
+        LEARNING_SITE_FACILITY_CODES,
+        is_learning_site_facility,
+        is_neonatal_visit_type,
+        validate_neonatal_target_for_run,
+    )
+    from backend.modules.interop.o3app.config import (
+        FACILITY_CODES as O3_CODES,
+        LEARNING_SITE_FACILITY_CODES as O3_LEARNING_CODES,
+    )
+
+    assert len(LEARNING_SITE_FACILITY_CODES) == 20
+    assert LEARNING_SITE_FACILITY_CODES == O3_LEARNING_CODES
+    assert SHARED_CODES.get("Jigjiga University Sultana Shake Hassen Yebere Comprehensive Specialized Hospital") == "JJU"
+    assert O3_CODES.get("Jigjiga University Sultana Shake Hassen Yebere Comprehensive Specialized Hospital") == "JJU"
+
+    expected_20 = {
+        "DUB", "MKP", "ADMT", "BT", "OLC", "TUL", "ADR", "KRM", "JJU", "HWS",
+        "APH", "HsPH", "MKG", "ARH", "DOR", "DNG", "FLG", "IJB", "MRW", "ASYT",
+    }
+    assert LEARNING_SITE_FACILITY_CODES == expected_20
+
+    for code in expected_20:
+        assert is_learning_site_facility(facility_code=code) is True
+
+    # Sheet aliases resolve even without code
+    for alias in (
+        "Adama Hospital Medical College",
+        "Olenciti hospital",
+        "Jijiga referral hospital",
+        "Dangela PH",
+        "Merawi PH",
+        "Karamara",
+        "Hawassa university comprehensive specialized hospital",
+    ):
+        assert is_learning_site_facility(facility_name=alias) is True
+
+    # Non-learning Platform / regular facilities must NOT qualify
+    for non_code, non_name in (
+        ("BRM", "Boru Meda GH"),
+        ("UOGRH", "University Of Gondar Referral Hospital"),
+        ("AZ", "Addis Zemen  PH"),
+        ("DSE", "Dessie CSH"),
+    ):
+        assert is_learning_site_facility(facility_code=non_code, facility_name=non_name) is False
+
+    assert is_neonatal_visit_type("NICU") is True
+    assert is_neonatal_visit_type("Neonatal Care") is True
+    assert is_neonatal_visit_type("NCU Admission") is True
+    assert is_neonatal_visit_type("Delivery") is False
+
+    assert validate_neonatal_target_for_run("ncf", "BRM", "Boru Meda GH", "Delivery") == "ncf"
+    assert validate_neonatal_target_for_run("nid", "ADMT", "Adama Teaching Hospital", "NICU") == "nid"
+
+    with pytest.raises(ValueError, match="Learning Site"):
+        validate_neonatal_target_for_run("nid", "BRM", "Boru Meda GH", "NICU")
+
+    with pytest.raises(ValueError, match="NICU"):
+        validate_neonatal_target_for_run("nid", "ADMT", "Adama Teaching Hospital", "Delivery")
+
+    init_db()
+    viewer_tok = create_access_token({"id": 99, "username": "viewer_ls", "role": "viewer"})
+    client = TestClient(app)
+    r = client.get("/api/v1/interop/facilities", headers={"Authorization": f"Bearer {viewer_tok}"})
+    assert r.status_code == 200
+    fac_by_code = {f["code"]: f for f in r.json()["facilities"]}
+    assert fac_by_code["ADMT"]["is_learning_site"] is True
+    assert fac_by_code["MKG"]["is_learning_site"] is True
+    assert fac_by_code["JJU"]["is_learning_site"] is True
+    assert fac_by_code["BRM"]["is_learning_site"] is False
+
+
+def test_emr_to_nid_bahmni_and_o3_pipeline_worker(tmp_path: Path, monkeypatch):
+    from backend.core.database import get_watermark
+    from backend.core.jobs.engine import JobContext
+    from backend.modules.data_management import ncf_nid_sync
+    from backend.modules.interop import service as interop_svc
+
+    init_db()
+
+    sync_calls = []
+
+    class _FakeNcfClient:
+        def __init__(self, server, username, password):
+            self.server = server
+            self.session = type("_Sess", (), {"verify": True})()
+
+        def get(self, path, params=None):
+            if path == "organisationUnits.json":
+                filt = (params or {}).get("filter", "")
+                if "ADMT" in filt:
+                    return {"organisationUnits": [{"id": "CfL31DPU5Eb", "code": "ADMT", "name": "Adama Teaching Hospital"}]}
+                if "MKG" in filt:
+                    return {"organisationUnits": [{"id": "xKpOsRLDIsG", "code": "MKG", "name": "Mekelle General Hospital"}]}
+                return {"organisationUnits": []}
+            return {}
+
+    def _fake_ncf_nid_sync_all(client, ou=None, tei_uid=None, start_date=None, end_date=None, dry_run=False, progress_callback=None, stop_check=None):
+        sync_calls.append({"server": client.server, "ou": ou, "start_date": start_date, "end_date": end_date, "dry_run": dry_run})
+        if progress_callback:
+            progress_callback(100, "Done", {"created": 2, "updated": 1, "skipped": 0, "errors": 0})
+        return {"created": 2, "updated": 1, "skipped": 0, "errors": 0, "total": 3}
+
+    monkeypatch.setattr(ncf_nid_sync, "DHIS2Client", _FakeNcfClient)
+    monkeypatch.setattr(ncf_nid_sync, "sync_all", _fake_ncf_nid_sync_all)
+
+    def _ok_stage1_bahmni(**kwargs):
+        return {
+            "status": "completed",
+            "patients_extracted": 3,
+            "transformed_rows": 3,
+            "dhis2_import_stats": {"processed": 3, "row_errors": 0, "unsynced_values": 0, "relationships_linked": 0},
+        }
+
+    def _ok_stage1_o3(**kwargs):
+        return {
+            "status": "completed",
+            "patients_extracted": 2,
+            "transformed_rows": 2,
+            "dhis2_import_stats": {"processed": 2, "row_errors": 0, "unsynced_values": 0, "relationships_linked": 0},
+        }
+
+    monkeypatch.setattr(interop_svc, "run_bahmni_sync", _ok_stage1_bahmni)
+    monkeypatch.setattr(interop_svc, "run_o3_sync", _ok_stage1_o3)
+
+    # 1. Bahmni EMR -> NID happy path
+    ctx_b = JobContext("job_b_nid_1", "interop_bahmni", "sync")
+    out_b = interop_svc.run_bahmni_pipeline_worker(
+        ctx=ctx_b,
+        emr_base_url="https://bahmni.local/openmrs",
+        emr_username="u",
+        emr_password="p",
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        visit_type_name="NICU",
+        start_date="2026-10-01",
+        end_date="2026-10-31",
+        dhis2_url="https://dhis2.local/api",
+        dhis2_username="duser",
+        dhis2_password="dpass",
+        output_dir=str(tmp_path / "b_ok"),
+        neonatal_target="nid",
+    )
+    assert out_b["neonatal_target"] == "nid"
+    assert out_b["ncf_to_nid_stats"]["org_unit_id"] == "CfL31DPU5Eb"
+    assert out_b["ncf_to_nid_stats"]["created"] == 2
+    assert "ncf_to_nid_report" in ctx_b.artifacts
+    assert "EMR -> NID Sync Completed" in ctx_b.message
+    assert len(sync_calls) == 1
+    assert sync_calls[0]["server"] == "https://dhis2.local"
+    assert sync_calls[0]["ou"] == "CfL31DPU5Eb"
+    assert sync_calls[0]["start_date"] == "2026-10-01"
+    assert sync_calls[0]["end_date"] == "2026-10-31"
+    assert get_watermark("bahmni", "ADMT", "NICU") is not None
+
+    # 2. O3 EMR -> NID happy path
+    ctx_o = JobContext("job_o_nid_1", "interop_o3", "sync")
+    out_o = interop_svc.run_o3_pipeline_worker(
+        ctx=ctx_o,
+        emr_base_url="https://o3.local/openmrs",
+        emr_username="u",
+        emr_password="p",
+        facility_name="Mekelle General Hospital",
+        facility_code="MKG",
+        visit_type_name="Neonatal",
+        start_date="2026-11-01",
+        end_date="2026-11-30",
+        dhis2_url="https://dhis2.local",
+        dhis2_username="duser",
+        dhis2_password="dpass",
+        output_dir=str(tmp_path / "o_ok"),
+        neonatal_target="nid",
+    )
+    assert out_o["ncf_to_nid_stats"]["org_unit_id"] == "xKpOsRLDIsG"
+    assert len(sync_calls) == 2
+    assert sync_calls[1]["ou"] == "xKpOsRLDIsG"
+
+    # 3. Default neonatal_target="ncf" never invokes Stage 2
+    ctx_ncf = JobContext("job_b_ncf_default", "interop_bahmni", "sync")
+    out_ncf = interop_svc.run_bahmni_pipeline_worker(
+        ctx=ctx_ncf,
+        emr_base_url="https://bahmni.local/openmrs",
+        emr_username="u",
+        emr_password="p",
+        facility_name="Adama Teaching Hospital",
+        facility_code="ADMT",
+        visit_type_name="NICU",
+        start_date="2026-10-01",
+        end_date="2026-10-31",
+        dhis2_url="https://dhis2.local",
+        dhis2_username="duser",
+        dhis2_password="dpass",
+        output_dir=str(tmp_path / "b_ncf"),
+    )
+    assert "ncf_to_nid_stats" not in out_ncf
+    assert len(sync_calls) == 2
+
+    # 4. Stage 1 error aborts Stage 2 ("if it fails it fails")
+    monkeypatch.setattr(
+        interop_svc,
+        "run_bahmni_sync",
+        lambda **kwargs: {
+            "status": "completed_with_errors",
+            "patients_extracted": 1,
+            "transformed_rows": 1,
+            "dhis2_import_stats": {"processed": 0, "row_errors": 1},
+        },
+    )
+    ctx_s1_fail = JobContext("job_s1_fail", "interop_bahmni", "sync")
+    with pytest.raises(RuntimeError, match="Stage 1 \\(EMR -> NCF\\) failed"):
+        interop_svc.run_bahmni_pipeline_worker(
+            ctx=ctx_s1_fail,
+            emr_base_url="https://bahmni.local/openmrs",
+            emr_username="u",
+            emr_password="p",
+            facility_name="Dubti General Hospital",
+            facility_code="DUB",
+            visit_type_name="NICU",
+            start_date="2026-10-01",
+            end_date="2026-10-31",
+            dhis2_url="https://dhis2.local",
+            dhis2_username="duser",
+            dhis2_password="dpass",
+            output_dir=str(tmp_path / "s1_fail"),
+            neonatal_target="nid",
+        )
+    assert len(sync_calls) == 2
+    assert get_watermark("bahmni", "DUB", "NICU") is None
+
+    # 5. Stage 2 error fails merged job cleanly without advancing watermark
+    monkeypatch.setattr(interop_svc, "run_bahmni_sync", _ok_stage1_bahmni)
+    monkeypatch.setattr(
+        ncf_nid_sync,
+        "sync_all",
+        lambda *args, **kwargs: {"created": 1, "updated": 0, "skipped": 0, "errors": 2, "total": 3},
+    )
+    ctx_s2_fail = JobContext("job_s2_fail", "interop_bahmni", "sync")
+    with pytest.raises(RuntimeError, match="Stage 2 \\(NCF -> NID\\) failed with 2 error"):
+        interop_svc.run_bahmni_pipeline_worker(
+            ctx=ctx_s2_fail,
+            emr_base_url="https://bahmni.local/openmrs",
+            emr_username="u",
+            emr_password="p",
+            facility_name="Adama Teaching Hospital",
+            facility_code="ADMT",
+            visit_type_name="NICU",
+            start_date="2026-12-01",
+            end_date="2026-12-10",
+            dhis2_url="https://dhis2.local",
+            dhis2_username="duser",
+            dhis2_password="dpass",
+            output_dir=str(tmp_path / "s2_fail"),
+            neonatal_target="nid",
+        )
+    assert "ncf_to_nid_stats" in ctx_s2_fail.meta
+    assert ctx_s2_fail.meta["ncf_to_nid_stats"]["errors"] == 2
+
+    # 6. Unresolved DHIS2 OU UID fails before calling unbounded sync_all
+    class _EmptyOuClient(_FakeNcfClient):
+        def get(self, path, params=None):
+            if path.startswith("organisationUnits/"):
+                resp = type("_R", (), {"status_code": 404})()
+                err = RuntimeError("404")
+                err.response = resp
+                raise err
+            return {"organisationUnits": []}
+
+    monkeypatch.setattr(ncf_nid_sync, "DHIS2Client", _EmptyOuClient)
+    ctx_no_ou = JobContext("job_no_ou", "interop_o3", "sync")
+    with pytest.raises(RuntimeError, match="Could not resolve DHIS2 Organisation Unit UID"):
+        interop_svc.run_o3_pipeline_worker(
+            ctx=ctx_no_ou,
+            emr_base_url="https://o3.local/openmrs",
+            emr_username="u",
+            emr_password="p",
+            facility_name="Jigjiga University Sultana Shake Hassen Yebere Comprehensive Specialized Hospital",
+            facility_code="JJU",
+            visit_type_name="NICU",
+            start_date="2026-12-01",
+            end_date="2026-12-10",
+            dhis2_url="https://dhis2.local",
+            dhis2_username="duser",
+            dhis2_password="dpass",
+            output_dir=str(tmp_path / "no_ou"),
+            neonatal_target="nid",
+        )
+
+
+def test_emr_to_nid_router_and_scheduler_endpoints(monkeypatch):
+    from backend.app import app
+    from backend.core.jobs.engine import job_engine
+    from backend.modules.interop import service as interop_svc
+
+    init_db()
+    op_tok = create_access_token({"id": 201, "username": "nid_op", "role": "operator"})
+    headers = {"Authorization": f"Bearer {op_tok}"}
+    client = TestClient(app)
+
+    submitted = []
+    monkeypatch.setattr(
+        job_engine,
+        "submit_job",
+        lambda **kwargs: submitted.append(kwargs) or f"job_mock_{len(submitted)}",
+    )
+    monkeypatch.setattr(
+        interop_svc,
+        "get_emr_credentials",
+        lambda sys_k: {"base_url": "https://emr.test", "username": "u", "password": "p", "tls_verify": True},
+    )
+    monkeypatch.setattr(
+        interop_svc,
+        "get_dhis2_credentials",
+        lambda tgt_k: {"base_url": "https://dhis2.test", "username": "du", "password": "dp", "tls_verify": True},
+    )
+
+    # Non-learning facility + NICU -> nid rejected 400
+    r_bad_fac = client.post(
+        "/api/v1/interop/bahmni/sync",
+        json={
+            "facility_name": "Boru Meda GH",
+            "facility_code": "BRM",
+            "visit_type_name": "NICU",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-10",
+            "dhis2_url": "https://dhis2.test",
+            "dhis2_username": "du",
+            "dhis2_password": "dp",
+            "emr_base_url": "https://emr.test",
+            "emr_username": "u",
+            "emr_password": "p",
+            "neonatal_target": "nid",
+        },
+        headers=headers,
+    )
+    assert r_bad_fac.status_code == 400
+    assert "Learning Site" in r_bad_fac.json()["detail"]
+
+    # Learning facility + Delivery -> nid rejected 400
+    r_bad_vt = client.post(
+        "/api/v1/interop/o3/sync",
+        json={
+            "facility_name": "Adama Teaching Hospital",
+            "facility_code": "ADMT",
+            "visit_type_name": "Delivery",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-10",
+            "dhis2_url": "https://dhis2.test",
+            "dhis2_username": "du",
+            "dhis2_password": "dp",
+            "emr_base_url": "https://emr.test",
+            "emr_username": "u",
+            "emr_password": "p",
+            "neonatal_target": "nid",
+        },
+        headers=headers,
+    )
+    assert r_bad_vt.status_code == 400
+    assert "NICU" in r_bad_vt.json()["detail"]
+
+    # Learning facility + NICU -> nid accepted for both Bahmni & O3
+    r_ok_b = client.post(
+        "/api/v1/interop/bahmni/sync",
+        json={
+            "facility_name": "Adama Teaching Hospital",
+            "facility_code": "ADMT",
+            "visit_type_name": "NICU",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-10",
+            "dhis2_url": "https://dhis2.test",
+            "dhis2_username": "du",
+            "dhis2_password": "dp",
+            "emr_base_url": "https://emr.test",
+            "emr_username": "u",
+            "emr_password": "p",
+            "neonatal_target": "nid",
+        },
+        headers=headers,
+    )
+    assert r_ok_b.status_code == 200
+    assert submitted[-1]["worker_args"]["neonatal_target"] == "nid"
+
+    r_ok_o3 = client.post(
+        "/api/v1/interop/o3/sync",
+        json={
+            "facility_name": "Mekelle General Hospital",
+            "facility_code": "MKG",
+            "visit_type_name": "Neonatal",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-10",
+            "dhis2_url": "https://dhis2.test",
+            "dhis2_username": "du",
+            "dhis2_password": "dp",
+            "emr_base_url": "https://emr.test",
+            "emr_username": "u",
+            "emr_password": "p",
+            "neonatal_target": "nid",
+        },
+        headers=headers,
+    )
+    assert r_ok_o3.status_code == 200
+    assert submitted[-1]["worker_args"]["neonatal_target"] == "nid"
+
+    # Scheduler CRUD + dispatch with neonatal_target
+    r_s_bad = client.post(
+        "/api/v1/interop/schedules",
+        json={
+            "name": "Invalid NID",
+            "system": "o3",
+            "facility_name": "Boru Meda GH",
+            "facility_code": "BRM",
+            "visit_type_name": "NICU",
+            "cron_expr": "0 2 * * *",
+            "neonatal_target": "nid",
+        },
+        headers=headers,
+    )
+    assert r_s_bad.status_code == 400
+
+    r_s_ok = client.post(
+        "/api/v1/interop/schedules",
+        json={
+            "name": "Adama NICU to NID",
+            "system": "bahmni",
+            "facility_name": "Adama Teaching Hospital",
+            "facility_code": "ADMT",
+            "visit_type_name": "NICU",
+            "cron_expr": "0 2 * * *",
+            "neonatal_target": "nid",
+        },
+        headers=headers,
+    )
+    assert r_s_ok.status_code == 200
+    sid = r_s_ok.json()["schedule"]["id"]
+    assert r_s_ok.json()["schedule"]["neonatal_target"] == "nid"
+
+    # Partial PUT changing visit_type to Delivery while schedule is still nid -> rejected 400
+    r_s_put_bad = client.put(
+        f"/api/v1/interop/schedules/{sid}",
+        json={"visit_type_name": "Delivery"},
+        headers=headers,
+    )
+    assert r_s_put_bad.status_code == 400
+
+    # Trigger run -> passes neonatal_target='nid' to job_engine
+    r_s_run = client.post(f"/api/v1/interop/schedules/{sid}/run", headers=headers)
+    assert r_s_run.status_code == 200
+    assert submitted[-1]["worker_args"]["neonatal_target"] == "nid"
+
+
+
 
 
 

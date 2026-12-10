@@ -53,15 +53,23 @@ try:
     from config import (
         FACILITY_CODES,
         FACILITIES,
+        LEARNING_SITE_NAME_ALIASES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        RESOURCES_DIR,
+        _norm_facility_key,
+        validate_neonatal_target_for_run,
     )
 except ImportError:
     from backend.modules.interop.config import (
         FACILITY_CODES,
         FACILITIES,
+        LEARNING_SITE_NAME_ALIASES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        RESOURCES_DIR,
+        _norm_facility_key,
+        validate_neonatal_target_for_run,
     )
 try:
     from emr_dhis2_tracker_sync import (
@@ -1225,6 +1233,403 @@ def _post_process_sync_run(
     )
 
 
+def _record_stage_failure(
+    *,
+    ctx: JobContext,
+    system_label: str,
+    facility_name: str,
+    visit_type_name: str,
+    dry_run: bool,
+    res: Dict[str, Any],
+    run_started_mono: float,
+    error_message: str,
+    fail_count: Optional[int] = None,
+) -> None:
+    """Persist failed sync telemetry and quarantine/retain artifacts without advancing watermarks."""
+    import_stats = (res or {}).get("dhis2_import_stats", {}) or {}
+    succ = int(import_stats.get("processed", 0) or 0)
+    errs = int(import_stats.get("row_errors", 0) or 0)
+    if fail_count is not None:
+        errs = max(errs, int(fail_count))
+    elif errs == 0:
+        errs = 1
+
+    if not dry_run:
+        chk = load_sync_checkpoint()
+        chk["status"] = "cancelled" if ctx.is_canceled() else "failed"
+        chk["error"] = error_message
+        chk["message"] = error_message
+        chk["updated_at"] = datetime.datetime.now().isoformat()
+        save_sync_checkpoint(chk)
+
+    record_sync_metric(
+        job_id=ctx.job_id,
+        system=system_label,
+        facility_name=facility_name,
+        visit_type=visit_type_name,
+        status="cancelled" if ctx.is_canceled() else "failed",
+        dry_run=dry_run,
+        patients_extracted=int((res or {}).get("patients_extracted", 0) or 0),
+        transformed_rows=int((res or {}).get("transformed_rows", 0) or 0),
+        imported_ok=succ,
+        row_errors=int(import_stats.get("row_errors", 0) or 0),
+        conflicts_healed=int(import_stats.get("unsynced_values", 0) or 0),
+        relationships_linked=int(import_stats.get("relationships_linked", 0) or 0),
+        duration_seconds=round(time.monotonic() - run_started_mono, 3),
+    )
+
+    apply_post_sync_phi_policy(
+        [
+            (res or {}).get("export_csv") or "",
+            (res or {}).get("transformed_csv") or "",
+            (res or {}).get("import_log_csv") or import_stats.get("log_file") or "",
+        ],
+        succeeded_cleanly=False,
+        keep_for_resume=True,
+    )
+    ctx.update_progress(
+        progress=99,
+        total=max(succ + errs, 1),
+        success_count=succ,
+        fail_count=errs,
+        message=error_message,
+    )
+
+
+def _resolve_facility_dhis2_org_unit_uid(
+    ncf_client: Any,
+    *,
+    facility_code: str,
+    facility_name: str,
+) -> str:
+    """Resolve the exact 11-char DHIS2 Organisation Unit UID for Stage 2 NCF -> NID sync."""
+    code_candidates: List[str] = []
+    for raw_c in (
+        facility_code,
+        LEARNING_SITE_NAME_ALIASES.get(_norm_facility_key(facility_name), ""),
+        FACILITY_CODES.get(str(facility_name or "").strip(), ""),
+    ):
+        c = str(raw_c or "").strip()
+        if c and c.upper() not in {x.upper() for x in code_candidates}:
+            code_candidates.append(c)
+
+    accepted_codes_upper = {c.upper() for c in code_candidates}
+    accepted_names = {_norm_facility_key(facility_name)} - {""}
+    for fac_n, fac_c in FACILITIES:
+        if fac_c.strip().upper() in accepted_codes_upper:
+            accepted_names.add(_norm_facility_key(fac_n))
+    for alias_n, alias_c in LEARNING_SITE_NAME_ALIASES.items():
+        if alias_c.upper() in accepted_codes_upper:
+            accepted_names.add(alias_n)
+
+    # 1. Live lookup on the target DHIS2 instance by code
+    for cand_code in code_candidates:
+        data = ncf_client.get(
+            "organisationUnits.json",
+            {"filter": f"code:ilike:{cand_code}", "fields": "id,code,name", "paging": "false"},
+        )
+        for ou in data.get("organisationUnits", []) or []:
+            if str(ou.get("code") or "").strip().upper() == cand_code.upper() and ou.get("id"):
+                return str(ou["id"]).strip()
+
+    # 2. Live lookup on the target DHIS2 instance by name / alias
+    tried_names: set = set()
+    for cand_name in [facility_name] + [k for k, v in LEARNING_SITE_NAME_ALIASES.items() if v.upper() in accepted_codes_upper]:
+        clean_n = str(cand_name or "").strip()
+        if not clean_n or clean_n.lower() in tried_names:
+            continue
+        tried_names.add(clean_n.lower())
+        data = ncf_client.get(
+            "organisationUnits.json",
+            {"filter": f"name:ilike:{clean_n}", "fields": "id,code,name", "paging": "false"},
+        )
+        for ou in data.get("organisationUnits", []) or []:
+            ou_code_u = str(ou.get("code") or "").strip().upper()
+            ou_name_n = _norm_facility_key(str(ou.get("name") or ""))
+            if ou.get("id") and (ou_code_u in accepted_codes_upper or ou_name_n in accepted_names):
+                return str(ou["id"]).strip()
+
+    # 3. Registry or bundled metadata fallback verified against target DHIS2
+    fallback_uids: List[str] = []
+    try:
+        from backend.modules.interop.facility_registry import resolve_facility_org_unit_id
+
+        for key in [facility_code, facility_name]:
+            uid = str(resolve_facility_org_unit_id(key or "") or "").strip()
+            if uid and uid not in fallback_uids:
+                fallback_uids.append(uid)
+    except Exception:
+        pass
+
+    meta_file = RESOURCES_DIR / "metadata.json"
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            for ou in meta.get("organisationUnits", []) or []:
+                ou_id = str(ou.get("id") or "").strip()
+                ou_code_u = str(ou.get("code") or "").strip().upper()
+                ou_name_n = _norm_facility_key(str(ou.get("name") or ""))
+                if ou_id and (ou_code_u in accepted_codes_upper or ou_name_n in accepted_names):
+                    if ou_id not in fallback_uids:
+                        fallback_uids.append(ou_id)
+        except Exception:
+            pass
+
+    for uid in fallback_uids:
+        try:
+            verify_ou = ncf_client.get(f"organisationUnits/{uid}.json", {"fields": "id,code,name"})
+            if verify_ou and verify_ou.get("id"):
+                return str(verify_ou["id"]).strip()
+        except Exception as exc:
+            resp = getattr(exc, "response", None)
+            if resp is not None and getattr(resp, "status_code", None) == 404:
+                continue
+            raise
+
+    raise RuntimeError(
+        f"Could not resolve DHIS2 Organisation Unit UID for Learning Site '{facility_name}' "
+        f"({facility_code or 'no code'}); refusing unbounded NCF -> NID sync."
+    )
+
+
+def _run_emr_to_nid_stage(
+    *,
+    ctx: JobContext,
+    facility_name: str,
+    facility_code: str,
+    start_date: str,
+    end_date: str,
+    dhis2_url: str,
+    dhis2_username: str,
+    dhis2_password: str,
+    dhis2_tls_verify: Any,
+    dry_run: bool,
+    work_dir: Path,
+) -> Dict[str, Any]:
+    """Execute Stage 2 (NCF -> NID) scoped to the Learning Site facility & sync window."""
+    from backend.modules.data_management import ncf_nid_sync as _ncf_nid_mod
+
+    ctx.log(f"Stage 2/2 (NCF -> NID): Resolving DHIS2 Organisation Unit for '{facility_name}' ({facility_code})...")
+    ctx.update_progress(85, 100, f"Stage 2/2: Connecting to DHIS2 for NCF -> NID ({facility_code or facility_name})...")
+
+    clean_server = str(dhis2_url or "").strip().rstrip("/")
+    if clean_server.lower().endswith("/api"):
+        clean_server = clean_server[:-4].rstrip("/")
+
+    target_key = _infer_dhis2_target(dhis2_url)
+    dhis2_creds = get_dhis2_credentials(target_key)
+    effective_tls = dhis2_tls_verify if dhis2_tls_verify is not None else dhis2_creds.get("tls_verify", True)
+    verify_val = resolve_tls_verify(
+        verify_tls=effective_tls,
+        ca_cert_pem=dhis2_creds.get("ca_cert_pem") or None,
+        system="dhis2",
+    )
+
+    ncf_client = _ncf_nid_mod.DHIS2Client(server=clean_server, username=dhis2_username, password=dhis2_password)
+    if hasattr(ncf_client, "session") and ncf_client.session is not None:
+        ncf_client.session.verify = verify_val
+
+    ou_uid = _resolve_facility_dhis2_org_unit_uid(
+        ncf_client,
+        facility_code=facility_code,
+        facility_name=facility_name,
+    )
+    ctx.log(
+        f"Stage 2/2 (NCF -> NID): Syncing OU={ou_uid} ({facility_name}), "
+        f"window={str(start_date)[:10]}..{str(end_date)[:10]}, dry_run={dry_run}..."
+    )
+
+    class _Stage2LogHandler(logging.Handler):
+        def emit(self, record):
+            try:
+                ctx.log(self.format(record))
+            except Exception:
+                pass
+
+    log_handler = _Stage2LogHandler()
+    log_handler.setFormatter(logging.Formatter("%(asctime)s [NCF->NID] %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+    sync_logger = logging.getLogger("backend.modules.data_management.ncf_nid_sync")
+    old_level = sync_logger.level
+    sync_logger.setLevel(logging.INFO)
+    sync_logger.addHandler(log_handler)
+
+    def _on_stage2_progress(pct: int, msg: str, counters: dict) -> None:
+        mapped_pct = 86 + int(round((min(max(float(pct), 0.0), 100.0) / 100.0) * 13.0))
+        ctx.update_progress(
+            progress=min(mapped_pct, 99),
+            total=max(int(counters.get("updated", 0)) + int(counters.get("created", 0)) + int(counters.get("skipped", 0)) + int(counters.get("errors", 0)), 1),
+            message=f"Stage 2/2 (NCF -> NID): {msg}",
+            log_update=False,
+        )
+
+    try:
+        nid_res = _ncf_nid_mod.sync_all(
+            client=ncf_client,
+            ou=ou_uid,
+            start_date=str(start_date or "")[:10] or None,
+            end_date=str(end_date or "")[:10] or None,
+            dry_run=dry_run,
+            progress_callback=_on_stage2_progress,
+            stop_check=lambda: ctx.is_canceled(),
+        )
+    finally:
+        sync_logger.removeHandler(log_handler)
+        sync_logger.setLevel(old_level)
+
+    report_path = work_dir / f"ncf_nid_sync_{ctx.job_id}.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "job_id": ctx.job_id,
+                "completed_at": datetime.datetime.now().isoformat(),
+                "dry_run": dry_run,
+                "facility_name": facility_name,
+                "facility_code": facility_code,
+                "org_unit_id": ou_uid,
+                "start_date": str(start_date or "")[:10],
+                "end_date": str(end_date or "")[:10],
+                "result": nid_res,
+            },
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
+    ctx.artifacts["ncf_to_nid_report"] = report_path.name
+
+    nid_stats = dict(nid_res or {})
+    nid_stats["org_unit_id"] = ou_uid
+    ctx.meta["ncf_to_nid_stats"] = nid_stats
+
+    nid_errs = int(nid_stats.get("errors", 0) or 0)
+    if ctx.is_canceled():
+        raise RuntimeError("Stage 2 (NCF -> NID) cancelled by operator.")
+    if nid_errs > 0:
+        raise RuntimeError(f"Stage 2 (NCF -> NID) failed with {nid_errs} error(s).")
+    return nid_stats
+
+
+def _finalize_pipeline_run(
+    *,
+    ctx: JobContext,
+    system_key: str,
+    system_label: str,
+    short_label: str,
+    facility_name: str,
+    facility_code: str,
+    visit_type_name: str,
+    dry_run: bool,
+    incremental: bool,
+    emit_fhir_bundle: bool,
+    push_fhir_shr: bool,
+    effective_start_date: str,
+    end_date: str,
+    dhis2_url: str,
+    dhis2_username: str,
+    dhis2_password: str,
+    dhis2_tls_verify: Any,
+    work_dir: Path,
+    res: Dict[str, Any],
+    run_started_mono: float,
+    neonatal_target: str,
+) -> Dict[str, Any]:
+    """Post-process Stage 1 and, when neonatal_target == 'nid', chain Stage 2 (NCF -> NID)."""
+    import_stats = res.get("dhis2_import_stats", {}) or {}
+    succ = int(import_stats.get("processed", 0) or 0)
+    errs = int(import_stats.get("row_errors", 0) or 0)
+
+    if neonatal_target == "nid":
+        stage1_status = str(res.get("status") or "").strip().lower()
+        if ctx.is_canceled() or stage1_status in ("failed", "interrupted", "cancelled") or errs > 0:
+            fail_reason = (
+                "Sync cancelled during Stage 1 (EMR -> NCF); Stage 2 (NCF -> NID) skipped."
+                if ctx.is_canceled()
+                else f"Stage 1 (EMR -> NCF) failed with {errs} row error(s); Stage 2 (NCF -> NID) aborted."
+            )
+            _record_stage_failure(
+                ctx=ctx,
+                system_label=system_label,
+                facility_name=facility_name,
+                visit_type_name=visit_type_name,
+                dry_run=dry_run,
+                res=res,
+                run_started_mono=run_started_mono,
+                error_message=fail_reason,
+                fail_count=max(errs, 1),
+            )
+            raise RuntimeError(fail_reason)
+
+        try:
+            nid_stats = _run_emr_to_nid_stage(
+                ctx=ctx,
+                facility_name=facility_name,
+                facility_code=facility_code,
+                start_date=effective_start_date,
+                end_date=end_date,
+                dhis2_url=dhis2_url,
+                dhis2_username=dhis2_username,
+                dhis2_password=dhis2_password,
+                dhis2_tls_verify=dhis2_tls_verify,
+                dry_run=dry_run,
+                work_dir=work_dir,
+            )
+        except Exception as exc:
+            _record_stage_failure(
+                ctx=ctx,
+                system_label=system_label,
+                facility_name=facility_name,
+                visit_type_name=visit_type_name,
+                dry_run=dry_run,
+                res=res,
+                run_started_mono=run_started_mono,
+                error_message=str(exc),
+                fail_count=max(int((ctx.meta.get("ncf_to_nid_stats") or {}).get("errors", 0) or 0), 1),
+            )
+            raise
+
+        res["ncf_to_nid_stats"] = nid_stats
+        res["neonatal_target"] = "nid"
+
+    _post_process_sync_run(
+        ctx=ctx,
+        system_key=system_key,
+        system_label=system_label,
+        facility_name=facility_name,
+        facility_code=facility_code,
+        visit_type_name=visit_type_name,
+        dry_run=dry_run,
+        incremental=incremental,
+        emit_fhir_bundle=emit_fhir_bundle,
+        push_fhir_shr=push_fhir_shr,
+        end_date=end_date,
+        work_dir=work_dir,
+        res=res,
+        run_started_mono=run_started_mono,
+    )
+
+    total_attempted = succ + errs
+    if neonatal_target == "nid":
+        nid_s = res.get("ncf_to_nid_stats") or {}
+        nid_c = int(nid_s.get("created", 0) or 0)
+        nid_u = int(nid_s.get("updated", 0) or 0)
+        nid_k = int(nid_s.get("skipped", 0) or 0)
+        completion_msg = (
+            f"{'[DRY RUN] ' if dry_run else ''}{short_label} EMR -> NID Sync Completed "
+            f"(EMR->NCF: {succ} processed; NCF->NID: {nid_c} created, {nid_u} updated, {nid_k} skipped)."
+        )
+    else:
+        completion_msg = f"{short_label} Direct Sync Completed ({succ} processed, {errs} errors)."
+
+    ctx.update_progress(
+        progress=100,
+        total=total_attempted or 100,
+        success_count=succ,
+        fail_count=errs,
+        message=completion_msg,
+    )
+    return res
+
+
 def run_bahmni_pipeline_worker(
     ctx: JobContext,
     emr_base_url: str,
@@ -1254,8 +1659,15 @@ def run_bahmni_pipeline_worker(
     incremental: bool = False,
     emit_fhir_bundle: bool = False,
     push_fhir_shr: bool = False,
+    neonatal_target: str = "ncf",
 ) -> Dict[str, Any]:
     run_started_mono = time.monotonic()
+    norm_neonatal_target = validate_neonatal_target_for_run(
+        neonatal_target,
+        facility_code=facility_code,
+        facility_name=facility_name,
+        visit_type_name=visit_type_name,
+    )
     use_sys = str(mapping_mode or "").strip().lower() == "system"
     effective_start_date, _wm_iso = _resolve_incremental_start_date(
         system="bahmni",
@@ -1385,10 +1797,11 @@ def run_bahmni_pipeline_worker(
     if log_csv and Path(log_csv).is_file() and Path(log_csv).stat().st_size > 0:
         ctx.artifacts["import_log"] = Path(log_csv).name
 
-    _post_process_sync_run(
+    return _finalize_pipeline_run(
         ctx=ctx,
         system_key="bahmni",
         system_label="Bahmni (OpenMRS 2.x)",
+        short_label="Bahmni",
         facility_name=facility_name,
         facility_code=facility_code,
         visit_type_name=visit_type_name,
@@ -1396,24 +1809,17 @@ def run_bahmni_pipeline_worker(
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,
         push_fhir_shr=push_fhir_shr,
+        effective_start_date=effective_start_date,
         end_date=end_date,
+        dhis2_url=dhis2_url,
+        dhis2_username=dhis2_username,
+        dhis2_password=dhis2_password,
+        dhis2_tls_verify=dhis2_tls_verify,
         work_dir=work_dir,
         res=res,
         run_started_mono=run_started_mono,
+        neonatal_target=norm_neonatal_target,
     )
-
-    import_stats = res.get("dhis2_import_stats", {}) or {}
-    succ = int(import_stats.get("processed", 0) or 0)
-    errs = int(import_stats.get("row_errors", 0) or 0)
-    total_attempted = succ + errs
-    ctx.update_progress(
-        progress=100,
-        total=total_attempted or 100,
-        success_count=succ,
-        fail_count=errs,
-        message=f"Bahmni Direct Sync Completed ({succ} processed, {errs} errors).",
-    )
-    return res
 
 
 # ==============================================================================
@@ -1663,8 +2069,15 @@ def run_o3_pipeline_worker(
     incremental: bool = False,
     emit_fhir_bundle: bool = False,
     push_fhir_shr: bool = False,
+    neonatal_target: str = "ncf",
 ) -> Dict[str, Any]:
     run_started_mono = time.monotonic()
+    norm_neonatal_target = validate_neonatal_target_for_run(
+        neonatal_target,
+        facility_code=facility_code,
+        facility_name=facility_name,
+        visit_type_name=visit_type_name,
+    )
     effective_start_date, _wm_iso = _resolve_incremental_start_date(
         system="o3",
         facility_name=facility_name,
@@ -1789,10 +2202,11 @@ def run_o3_pipeline_worker(
     if log_csv and Path(log_csv).is_file() and Path(log_csv).stat().st_size > 0:
         ctx.artifacts["import_log"] = Path(log_csv).name
 
-    _post_process_sync_run(
+    return _finalize_pipeline_run(
         ctx=ctx,
         system_key="o3",
         system_label="OpenMRS 3.x (O3)",
+        short_label="OpenMRS 3",
         facility_name=facility_name,
         facility_code=facility_code,
         visit_type_name=visit_type_name,
@@ -1800,24 +2214,17 @@ def run_o3_pipeline_worker(
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,
         push_fhir_shr=push_fhir_shr,
+        effective_start_date=effective_start_date,
         end_date=end_date,
+        dhis2_url=dhis2_url,
+        dhis2_username=dhis2_username,
+        dhis2_password=dhis2_password,
+        dhis2_tls_verify=dhis2_tls_verify,
         work_dir=work_dir,
         res=res,
         run_started_mono=run_started_mono,
+        neonatal_target=norm_neonatal_target,
     )
-
-    import_stats = res.get("dhis2_import_stats", {}) or {}
-    succ = int(import_stats.get("processed", 0) or 0)
-    errs = int(import_stats.get("row_errors", 0) or 0)
-    total_attempted = succ + errs
-    ctx.update_progress(
-        progress=100,
-        total=total_attempted or 100,
-        success_count=succ,
-        fail_count=errs,
-        message=f"OpenMRS 3 Direct Sync Completed ({succ} processed, {errs} errors).",
-    )
-    return res
 
 
 def run_resume_worker(

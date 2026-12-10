@@ -16,6 +16,7 @@ import ActiveJobsTray from '../components/ActiveJobsTray';
 import UserManagementPanel from '../pages/UserManagementPanel';
 import ValueMappingsPage from '../pages/interop/ValueMappingsPage';
 import BahmniPage from '../pages/interop/BahmniPage';
+import Openmrs3Page from '../pages/interop/Openmrs3Page';
 import SchedulerPage from '../pages/interop/SchedulerPage';
 import Dhis2SyncSchedulerPage from '../pages/data-management/Dhis2SyncSchedulerPage';
 import AnalysisExportPage from '../pages/data-management/AnalysisExportPage';
@@ -889,5 +890,165 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
       </MemoryRouter>
     );
     expect(screen.getByText('DHIS2 Sync Scheduler')).toBeInTheDocument();
+  });
+
+  it('shows EMR to NID option only for Learning Sites + NICU across Bahmni, O3, and Scheduler and submits neonatal_target=nid', async () => {
+    const origFetch = globalThis.fetch;
+    const submittedPayloads = [];
+    const facilitiesList = [
+      { name: 'Adama Teaching Hospital', code: 'ADMT', is_learning_site: true },
+      { name: 'Mekelle General Hospital', code: 'MKG', is_learning_site: true },
+      { name: 'Boru Meda GH', code: 'BRM', is_learning_site: false },
+    ];
+    const visitTypesList = [
+      { name: 'Delivery', uuid: 'vt-del' },
+      { name: 'NICU', uuid: 'vt-nicu' },
+    ];
+    const schedulesStore = [];
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/facilities')) {
+        return { ok: true, json: async () => ({ facilities: facilitiesList }) };
+      }
+      if (u.includes('/visit-types')) {
+        return { ok: true, json: async () => ({ source: 'live', visit_types: visitTypesList }) };
+      }
+      if (u.includes('/connections')) {
+        return {
+          ok: true,
+          json: async () => ({
+            connections: {
+              online: { base_url: 'https://dhis2.example.org', username: 'admin' },
+              offline: { base_url: 'http://localhost:8080', username: 'admin' },
+            },
+          }),
+        };
+      }
+      if ((u.endsWith('/api/v1/interop/bahmni/sync') || u.endsWith('/api/v1/interop/o3/sync')) && opts.method === 'POST') {
+        submittedPayloads.push({ endpoint: u, body: JSON.parse(opts.body) });
+        return { ok: true, json: async () => ({ job_id: 'job_test_nid', status: 'submitted' }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        submittedPayloads.push({ endpoint: u, body });
+        const created = { id: 'sched_nid_1', ...body };
+        schedulesStore.unshift(created);
+        return { ok: true, json: async () => ({ status: 'created', schedule: created }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules')) {
+        return { ok: true, json: async () => ({ schedules: [...schedulesStore] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const jobCtxValue = {
+      activeJobs: [],
+      subscribeToJob: vi.fn(),
+      unsubscribeFromJob: vi.fn(),
+      cancelJob: vi.fn(),
+    };
+
+    try {
+      // 1. BahmniPage Full Sync Pipeline
+      render(
+        <MemoryRouter>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <BahmniPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /4\. Full Sync Pipeline/i }));
+      await screen.findByLabelText(/DHIS2 Destination Instance/i);
+
+      // Default facility ADMT + Delivery -> selector hidden
+      expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
+
+      // Switch Visit Type to NICU -> selector appears for Learning Site ADMT
+      fireEvent.change(screen.getByLabelText('Visit Type'), { target: { value: 'NICU' } });
+      expect(await screen.findByText(/Neonatal Sync Destination/i)).toBeInTheDocument();
+
+      // Switch to non-learning site Boru Meda GH while Visit Type stays NICU -> selector disappears
+      const facTrigger = screen.getByRole('combobox', { name: /Target Facility/i });
+      fireEvent.click(facTrigger);
+      const searchBox = screen.getByPlaceholderText(/Search facility/i);
+      fireEvent.change(searchBox, { target: { value: 'BRM' } });
+      fireEvent.keyDown(searchBox, { key: 'Enter' });
+      expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
+
+      // Switch back to Adama Teaching Hospital -> selector reappears, pick To NID, trigger Dry-Run
+      fireEvent.click(screen.getByRole('combobox', { name: /Target Facility/i }));
+      const searchBox2 = screen.getByPlaceholderText(/Search facility/i);
+      fireEvent.change(searchBox2, { target: { value: 'ADMT' } });
+      fireEvent.keyDown(searchBox2, { key: 'Enter' });
+      expect(await screen.findByText(/Neonatal Sync Destination/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText(/EMR to NID \(To NID\)/i));
+      fireEvent.click(screen.getByText(/Online DHIS2 \(Central\)/i));
+      fireEvent.click(screen.getByRole('button', { name: /Validate \(Dry-Run\)/i }));
+
+      await vi.waitFor(() => expect(submittedPayloads.length).toBe(1));
+      expect(submittedPayloads[0].body.neonatal_target).toBe('nid');
+
+      // Switch back to Delivery -> resets to 'ncf'
+      fireEvent.change(screen.getByLabelText('Visit Type'), { target: { value: 'Delivery' } });
+      expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Validate \(Dry-Run\)/i }));
+      await vi.waitFor(() => expect(submittedPayloads.length).toBe(2));
+      expect(submittedPayloads[1].body.neonatal_target).toBe('ncf');
+
+      // 2. Openmrs3Page Full Sync Pipeline
+      cleanup();
+      render(
+        <MemoryRouter>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <Openmrs3Page />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /4\. Full Sync Pipeline/i }));
+      await screen.findByLabelText(/DHIS2 Destination Instance/i);
+      expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText('Visit Type'), { target: { value: 'NICU' } });
+      expect(await screen.findByText(/Neonatal Sync Destination/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText(/EMR to NID \(To NID\)/i));
+      fireEvent.click(screen.getByText(/Online DHIS2 \(Central\)/i));
+      fireEvent.click(screen.getByRole('button', { name: /Validate \(Dry-Run\)/i }));
+      await vi.waitFor(() => expect(submittedPayloads.length).toBe(3));
+      expect(submittedPayloads[2].body.neonatal_target).toBe('nid');
+
+      // 3. SchedulerPage
+      cleanup();
+      render(
+        <MemoryRouter>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <SchedulerPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      await screen.findByLabelText(/Visit Type/i);
+      expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/Visit Type/i), { target: { value: 'NICU' } });
+      expect(await screen.findByText(/Neonatal Sync Destination/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByText(/EMR to NID \(To NID\)/i));
+      fireEvent.click(screen.getByRole('button', { name: /Add Schedule/i }));
+
+      await vi.waitFor(() => expect(submittedPayloads.length).toBe(4));
+      expect(submittedPayloads[3].body.neonatal_target).toBe('nid');
+      expect(await screen.findByText(/EMR → NID/)).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

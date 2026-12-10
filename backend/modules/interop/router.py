@@ -100,7 +100,11 @@ from backend.modules.interop.service import (
     run_o3_pipeline_worker,
     run_resume_worker,
 )
-from backend.modules.interop.config import FACILITIES, FACILITY_CODES
+from backend.modules.interop.config import (
+    FACILITIES,
+    FACILITY_CODES,
+    validate_neonatal_target_for_run,
+)
 
 router = APIRouter(prefix="/api/v1/interop", tags=["EMR-DHIS2 Interoperability"])
 
@@ -186,6 +190,7 @@ class SyncPipelineRequest(BaseModel):
     incremental: bool = False
     emit_fhir_bundle: bool = False
     push_fhir_shr: bool = False
+    neonatal_target: str = "ncf"
 
 
 class ResumeRequest(BaseModel):
@@ -214,6 +219,7 @@ class ScheduleCreateRequest(BaseModel):
     incremental: bool = False
     emit_fhir_bundle: bool = False
     push_fhir_shr: bool = False
+    neonatal_target: str = "ncf"
     enabled: bool = True
 
 
@@ -233,6 +239,7 @@ class ScheduleUpdateRequest(BaseModel):
     incremental: Optional[bool] = None
     emit_fhir_bundle: Optional[bool] = None
     push_fhir_shr: Optional[bool] = None
+    neonatal_target: Optional[str] = None
     enabled: Optional[bool] = None
 
 
@@ -830,8 +837,18 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
 
     fac_code = req.facility_code or resolve_facility_code(req.facility_name)
     assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
+    try:
+        norm_neonatal_target = validate_neonatal_target_for_run(
+            req.neonatal_target,
+            facility_code=fac_code,
+            facility_name=req.facility_name,
+            visit_type_name=req.visit_type_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Sync: {req.facility_name} ({req.visit_type_name})"
+    target_tag = " (EMR -> NID)" if norm_neonatal_target == "nid" else ""
+    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Sync{target_tag}: {req.facility_name} ({req.visit_type_name})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_bahmni",
@@ -864,6 +881,7 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
             "incremental": req.incremental,
             "emit_fhir_bundle": req.emit_fhir_bundle,
             "push_fhir_shr": req.push_fhir_shr,
+            "neonatal_target": norm_neonatal_target,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -1029,8 +1047,18 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
 
     fac_code = req.facility_code or resolve_facility_code(req.facility_name)
     assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
+    try:
+        norm_neonatal_target = validate_neonatal_target_for_run(
+            req.neonatal_target,
+            facility_code=fac_code,
+            facility_name=req.facility_name,
+            visit_type_name=req.visit_type_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Sync: {req.facility_name} ({req.visit_type_name})"
+    target_tag = " (EMR -> NID)" if norm_neonatal_target == "nid" else ""
+    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Sync{target_tag}: {req.facility_name} ({req.visit_type_name})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_o3",
@@ -1063,6 +1091,7 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
             "incremental": req.incremental,
             "emit_fhir_bundle": req.emit_fhir_bundle,
             "push_fhir_shr": req.push_fhir_shr,
+            "neonatal_target": norm_neonatal_target,
         },
         user_id=current_user.get("username", "system"),
     )
@@ -1153,6 +1182,7 @@ def create_interop_schedule(
             incremental=req.incremental,
             emit_fhir_bundle=req.emit_fhir_bundle,
             push_fhir_shr=req.push_fhir_shr,
+            neonatal_target=req.neonatal_target,
             enabled=req.enabled,
             created_by=current_user.get("username", "system"),
         )
@@ -1224,6 +1254,8 @@ def run_interop_schedule_now(
         return {"status": "submitted", **res}
     except KeyError:
         raise HTTPException(status_code=404, detail="Schedule not found.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/openhim/config")

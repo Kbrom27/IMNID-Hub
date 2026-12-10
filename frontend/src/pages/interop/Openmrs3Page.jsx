@@ -36,6 +36,7 @@ import { useVisitTypes } from './useVisitTypes';
 import DirectoryPicker from './DirectoryPicker';
 import FileUploadField from './FileUploadField';
 import Dhis2TargetSelector from './Dhis2TargetSelector';
+import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
 
 const SUB_TABS = [
@@ -126,6 +127,7 @@ const Openmrs3Page = () => {
     incremental: false,
     emit_fhir_bundle: true,
     push_fhir_shr: false,
+    neonatal_target: 'ncf',
   });
 
   useEffect(() => {
@@ -238,15 +240,25 @@ const Openmrs3Page = () => {
       showToast('End date must be the same as or later than the start date.', 'error');
       return;
     }
+    const eligibleNid = canUseNeonatalNidTarget({
+      facilities,
+      facilityCode: syncForm.facility_code,
+      facilityName: syncForm.facility_name,
+      visitTypeName: syncForm.visit_type_name,
+    });
+    const effectiveNeonatalTarget = eligibleNid && syncForm.neonatal_target === 'nid' ? 'nid' : 'ncf';
+    const syncPayload = { ...syncForm, neonatal_target: effectiveNeonatalTarget };
     if (dryRun) {
-      executeApiJob('/api/v1/interop/o3/sync', { ...syncForm, dry_run: true, target: syncTarget });
+      executeApiJob('/api/v1/interop/o3/sync', { ...syncPayload, dry_run: true, target: syncTarget });
     } else {
+      const targetLabel = syncTarget === 'online' ? 'Online DHIS2 (Central)' : 'Offline DHIS2 (Local)';
       setConfirmPayload({
         endpoint: '/api/v1/interop/o3/sync',
-        payload: { ...syncForm, dry_run: false, target: syncTarget },
-        message: `This will execute the full end-to-end sync pipeline from OpenMRS 3 directly into ${
-          syncTarget === 'online' ? 'Online DHIS2 (Central)' : 'Offline DHIS2 (Local)'
-        }. Are you sure?`,
+        payload: { ...syncPayload, dry_run: false, target: syncTarget },
+        message:
+          effectiveNeonatalTarget === 'nid'
+            ? `This will execute the merged EMR to NID pipeline (OpenMRS 3 -> NCF, then NCF -> NID) directly into ${targetLabel}. Are you sure?`
+            : `This will execute the full end-to-end sync pipeline from OpenMRS 3 directly into ${targetLabel}. Are you sure?`,
       });
       setShowConfirm(true);
     }
@@ -770,13 +782,20 @@ const Openmrs3Page = () => {
                 label="Target Facility"
                 value={syncForm.facility_name}
                 facilities={facilities}
-                onSelect={(fac) =>
+                onSelect={(fac) => {
+                  const keepNid = canUseNeonatalNidTarget({
+                    facilities,
+                    facilityCode: fac.code || '',
+                    facilityName: fac.name,
+                    visitTypeName: syncForm.visit_type_name,
+                  });
                   setSyncForm({
                     ...syncForm,
                     facility_name: fac.name,
                     facility_code: fac.code || '',
-                  })
-                }
+                    neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
+                  });
+                }}
               />
               <div>
                 <div className="flex justify-between items-center mb-1">
@@ -806,7 +825,20 @@ const Openmrs3Page = () => {
                   id="o3-sync-visit-type-select"
                   aria-label="Visit Type"
                   value={syncForm.visit_type_name}
-                  onChange={(e) => setSyncForm({ ...syncForm, visit_type_name: e.target.value })}
+                  onChange={(e) => {
+                    const nextVt = e.target.value;
+                    const keepNid = canUseNeonatalNidTarget({
+                      facilities,
+                      facilityCode: syncForm.facility_code,
+                      facilityName: syncForm.facility_name,
+                      visitTypeName: nextVt,
+                    });
+                    setSyncForm({
+                      ...syncForm,
+                      visit_type_name: nextVt,
+                      neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
+                    });
+                  }}
                   options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
                 />
               </div>
@@ -921,6 +953,17 @@ const Openmrs3Page = () => {
                   />
                 </div>
               )}
+              <div className="col-span-1 md:col-span-2">
+                <NeonatalTargetSelector
+                  value={syncForm.neonatal_target}
+                  onChange={(val) => setSyncForm({ ...syncForm, neonatal_target: val })}
+                  facilities={facilities}
+                  facilityCode={syncForm.facility_code}
+                  facilityName={syncForm.facility_name}
+                  visitTypeName={syncForm.visit_type_name}
+                  namePrefix="o3_sync"
+                />
+              </div>
               <div className="col-span-1 md:col-span-2 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <button
                   type="button"

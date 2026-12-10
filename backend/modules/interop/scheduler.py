@@ -148,6 +148,7 @@ def _row_to_schedule(row) -> Dict[str, Any]:
     d["emit_fhir_bundle"] = bool(d.get("emit_fhir_bundle", 0))
     d["push_fhir_shr"] = bool(d.get("push_fhir_shr", 0))
     d["enabled"] = bool(d.get("enabled", 1))
+    d["neonatal_target"] = str(d.get("neonatal_target") or "ncf").strip().lower() or "ncf"
     return d
 
 
@@ -182,11 +183,20 @@ def create_schedule(
     incremental: bool = False,
     emit_fhir_bundle: bool = False,
     push_fhir_shr: bool = False,
+    neonatal_target: str = "ncf",
     enabled: bool = True,
     created_by: str = "system",
 ) -> Dict[str, Any]:
+    from backend.modules.interop.config import validate_neonatal_target_for_run
+
     validate_cron_expr(cron_expr)
     norm_sys = "o3" if str(system or "").strip().lower() in ("o3", "openmrs3", "openmrs 3.x") else "bahmni"
+    norm_neonatal_target = validate_neonatal_target_for_run(
+        neonatal_target,
+        facility_code=facility_code,
+        facility_name=facility_name,
+        visit_type_name=visit_type_name,
+    )
     sid = f"sched_{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
     lb_days = max(0, int(1 if lookback_days is None else lookback_days))
@@ -196,9 +206,9 @@ def create_schedule(
         INSERT INTO interop_schedules (
             id, name, system, extraction_mode, facility_name, facility_code, visit_type_name,
             dhis2_target, cron_expr, lookback_days, mapping_mode, dry_run, use_tracker_api,
-            incremental, emit_fhir_bundle, push_fhir_shr, enabled, created_by, created_at, updated_at
+            incremental, emit_fhir_bundle, push_fhir_shr, neonatal_target, enabled, created_by, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             sid,
@@ -217,6 +227,7 @@ def create_schedule(
             int(bool(incremental)),
             int(bool(emit_fhir_bundle)),
             int(bool(push_fhir_shr)),
+            norm_neonatal_target,
             int(bool(enabled)),
             created_by,
             now,
@@ -238,7 +249,7 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
         "name", "system", "extraction_mode", "facility_name", "facility_code",
         "visit_type_name", "dhis2_target", "cron_expr", "lookback_days",
         "mapping_mode", "dry_run", "use_tracker_api", "incremental",
-        "emit_fhir_bundle", "push_fhir_shr", "enabled",
+        "emit_fhir_bundle", "push_fhir_shr", "neonatal_target", "enabled",
     }
     norm_updates = dict(updates)
     if "facility_name" in norm_updates and norm_updates["facility_name"] is not None and not norm_updates.get("facility_code"):
@@ -247,6 +258,37 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
             norm_updates["facility_code"] = resolve_facility_code(str(norm_updates["facility_name"]))
         except Exception:
             pass
+
+    from backend.modules.interop.config import validate_neonatal_target_for_run
+
+    eff_target = (
+        norm_updates["neonatal_target"]
+        if norm_updates.get("neonatal_target") is not None
+        else existing.get("neonatal_target", "ncf")
+    )
+    eff_fcode = (
+        norm_updates["facility_code"]
+        if norm_updates.get("facility_code") is not None
+        else existing.get("facility_code", "")
+    )
+    eff_fname = (
+        norm_updates["facility_name"]
+        if norm_updates.get("facility_name") is not None
+        else existing.get("facility_name", "")
+    )
+    eff_vtype = (
+        norm_updates["visit_type_name"]
+        if norm_updates.get("visit_type_name") is not None
+        else existing.get("visit_type_name", "")
+    )
+    validated_target = validate_neonatal_target_for_run(
+        eff_target,
+        facility_code=str(eff_fcode or ""),
+        facility_name=str(eff_fname or ""),
+        visit_type_name=str(eff_vtype or ""),
+    )
+    if "neonatal_target" in norm_updates and norm_updates["neonatal_target"] is not None:
+        norm_updates["neonatal_target"] = validated_target
 
     sets = []
     vals = []
@@ -261,7 +303,7 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
             v = "o3" if str(v).strip().lower() in ("o3", "openmrs3", "openmrs 3.x") else "bahmni"
         elif k == "dhis2_target":
             v = _normalize_dhis2_target_label(v)
-        elif k in ("extraction_mode", "mapping_mode"):
+        elif k in ("extraction_mode", "mapping_mode", "neonatal_target"):
             v = str(v).strip().lower()
         elif isinstance(v, str):
             v = v.strip()
@@ -321,6 +363,15 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
     dhis2_creds = get_dhis2_credentials(target_key)
     fac_code = sched.get("facility_code") or resolve_facility_code(sched["facility_name"])
 
+    from backend.modules.interop.config import validate_neonatal_target_for_run
+
+    norm_neonatal_target = validate_neonatal_target_for_run(
+        sched.get("neonatal_target", "ncf"),
+        facility_code=fac_code,
+        facility_name=sched["facility_name"],
+        visit_type_name=sched["visit_type_name"],
+    )
+
     worker_args: Dict[str, Any] = {
         "emr_base_url": emr_creds["base_url"],
         "emr_username": emr_creds["username"],
@@ -340,6 +391,7 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         "incremental": bool(sched.get("incremental", False)),
         "emit_fhir_bundle": bool(sched.get("emit_fhir_bundle", False)),
         "push_fhir_shr": bool(sched.get("push_fhir_shr", False)),
+        "neonatal_target": norm_neonatal_target,
     }
     if is_o3:
         worker_args["extraction_mode"] = sched.get("extraction_mode", "auto")
@@ -350,7 +402,8 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         worker_fn = run_bahmni_pipeline_worker
         mod_name = "interop_bahmni_scheduled"
 
-    job_title = f"[Scheduled] {sched['name']} ({start_date}..{end_date})"
+    nid_tag = " [EMR -> NID]" if norm_neonatal_target == "nid" else ""
+    job_title = f"[Scheduled]{nid_tag} {sched['name']} ({start_date}..{end_date})"
     job_id = str(
         job_engine.submit_job(
             title=job_title,

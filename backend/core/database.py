@@ -267,6 +267,7 @@ def init_db():
         "ALTER TABLE interop_schedules ADD COLUMN incremental INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE interop_schedules ADD COLUMN emit_fhir_bundle INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE interop_schedules ADD COLUMN push_fhir_shr INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE interop_schedules ADD COLUMN neonatal_target TEXT NOT NULL DEFAULT 'ncf'",
     ):
         try:
             cursor.execute(_sched_col)
