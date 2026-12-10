@@ -274,6 +274,28 @@ def init_db():
             pass
 
     cursor.execute("""
+    CREATE TABLE IF NOT EXISTS dhis2_sync_schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        direction TEXT NOT NULL DEFAULT 'offline_to_online',
+        program_ids_json TEXT NOT NULL DEFAULT '[]',
+        org_unit_id TEXT NOT NULL DEFAULT 'ALL',
+        org_unit_name TEXT DEFAULT 'All Accessible Units',
+        cron_expr TEXT NOT NULL DEFAULT '0 2 * * *',
+        date_window_mode TEXT NOT NULL DEFAULT 'lookback',
+        lookback_days INTEGER NOT NULL DEFAULT 7,
+        dry_run INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at TEXT,
+        last_job_id TEXT,
+        last_status TEXT,
+        created_by TEXT DEFAULT 'system',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
     CREATE TABLE IF NOT EXISTS security_audit_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor TEXT NOT NULL,

@@ -2,6 +2,7 @@ import React from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import DataManagementIndex from './data-management/DataManagementIndex';
 import Dhis2SyncPage from './data-management/Dhis2SyncPage';
+import Dhis2SyncSchedulerPage from './data-management/Dhis2SyncSchedulerPage';
 import CsvImportPage from './data-management/CsvImportPage';
 import MetadataImportPage from './data-management/MetadataImportPage';
 import CleaningPage from './data-management/CleaningPage';
@@ -15,6 +16,8 @@ import MotherNeonateLinkerPage from './data-management/MotherNeonateLinkerPage';
 const SUBPAGES = {
   'dhis2-sync': Dhis2SyncPage,
   dhis2_sync: Dhis2SyncPage,
+  'dhis2-sync-scheduler': Dhis2SyncSchedulerPage,
+  dhis2_sync_scheduler: Dhis2SyncSchedulerPage,
   'csv-import': CsvImportPage,
   csv_import: CsvImportPage,
   'metadata-import': MetadataImportPage,

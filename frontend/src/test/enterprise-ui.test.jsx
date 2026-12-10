@@ -17,6 +17,8 @@ import UserManagementPanel from '../pages/UserManagementPanel';
 import ValueMappingsPage from '../pages/interop/ValueMappingsPage';
 import BahmniPage from '../pages/interop/BahmniPage';
 import SchedulerPage from '../pages/interop/SchedulerPage';
+import Dhis2SyncSchedulerPage from '../pages/data-management/Dhis2SyncSchedulerPage';
+import AnalysisExportPage from '../pages/data-management/AnalysisExportPage';
 import ActiveJobsContext from '../context/ActiveJobsContext';
 
 vi.mock('../context/ConnectionContext', () => ({
@@ -732,5 +734,160 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('submits Data Elements & Options mode (label/code) in Analytical Data Export', async () => {
+    const origFetch = globalThis.fetch;
+    const submittedPayloads = [];
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/analysis-export/run') && opts.method === 'POST') {
+        submittedPayloads.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ status: 'submitted', job_id: 'job_an_1' }) };
+      }
+      if (u.includes('/dhis2/programs')) {
+        return { ok: true, json: async () => ({ ok: true, programs: [{ id: 'aLoraiFNkng', name: 'Maternal Inpatient Data' }] }) };
+      }
+      if (u.includes('/dhis2/org-units')) {
+        return { ok: true, json: async () => ({ ok: true, org_units: [] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const jobCtxValue = {
+      activeJobs: [],
+      subscribeToJob: vi.fn(),
+      unsubscribeFromJob: vi.fn(),
+      cancelJob: vi.fn(),
+    };
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/data-management/analysis-export']}>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <AnalysisExportPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('Offline DHIS2').closest('button'));
+
+      const modeSelect = await screen.findByLabelText('Data Elements & Options');
+      expect(modeSelect.value).toBe('label');
+
+      const submitBtn = screen.getByRole('button', { name: /Start Analytical Export/i });
+      await vi.waitFor(() => expect(submitBtn).not.toBeDisabled());
+      fireEvent.click(submitBtn);
+      await vi.waitFor(() => expect(submittedPayloads.length).toBe(1));
+      expect(submittedPayloads[0].display_mode).toBe('label');
+
+      fireEvent.change(modeSelect, { target: { value: 'code' } });
+      expect(modeSelect.value).toBe('code');
+      await vi.waitFor(() => expect(submitBtn).not.toBeDisabled());
+      fireEvent.click(submitBtn);
+      await vi.waitFor(() => expect(submittedPayloads.length).toBe(2));
+      expect(submittedPayloads[1].display_mode).toBe('code');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('renders Dhis2SyncSchedulerPage, lists schedules, and creates a DHIS2 sync cron schedule', async () => {
+    const origFetch = globalThis.fetch;
+    const dhis2Schedules = [
+      {
+        id: 'dsched_1',
+        name: 'Existing Nightly Push',
+        direction: 'offline_to_online',
+        program_ids: ['pLk3Ht2XMKl'],
+        org_unit_id: 'ALL',
+        org_unit_name: 'All Accessible Units',
+        cron_expr: '0 2 * * *',
+        date_window_mode: 'lookback',
+        lookback_days: 7,
+        dry_run: false,
+        enabled: true,
+      },
+    ];
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.endsWith('/api/data-management/dhis2-sync/schedules') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        const created = { id: 'dsched_2', ...body };
+        dhis2Schedules.unshift(created);
+        return { ok: true, json: async () => ({ status: 'created', schedule: created }) };
+      }
+      if (u.endsWith('/api/data-management/dhis2-sync/schedules')) {
+        return { ok: true, json: async () => ({ schedules: [...dhis2Schedules] }) };
+      }
+      if (u.includes('/api/data-management/dhis2/programs')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            programs: [
+              { id: 'pLk3Ht2XMKl', name: 'Newborn Inpatient Data' },
+              { id: 'aLoraiFNkng', name: 'Maternal Inpatient Data' },
+            ],
+          }),
+        };
+      }
+      if (u.includes('/api/data-management/dhis2/org-units')) {
+        return { ok: true, json: async () => ({ ok: true, org_units: [] }) };
+      }
+      if (u.includes('/api/settings/connections')) {
+        return { ok: true, json: async () => [] };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const jobCtxValue = {
+      activeJobs: [],
+      subscribeToJob: vi.fn(),
+      unsubscribeFromJob: vi.fn(),
+      cancelJob: vi.fn(),
+    };
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/data-management/dhis2-sync-scheduler']}>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <Dhis2SyncSchedulerPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('Existing Nightly Push')).toBeInTheDocument();
+
+      const nameInput = screen.getByLabelText('Schedule Name');
+      fireEvent.change(nameInput, { target: { value: 'Every 6h DHIS2 Push' } });
+      fireEvent.click(screen.getByRole('button', { name: /Add DHIS2 Schedule/i }));
+
+      expect(await screen.findByText('Every 6h DHIS2 Push')).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    cleanup();
+    render(
+      <MemoryRouter initialEntries={['/data-management/dhis2-sync-scheduler']}>
+        <I18nProvider>
+          <Sidebar
+            isMobileOpen={false}
+            setIsMobileOpen={vi.fn()}
+            isCollapsed={false}
+            setIsCollapsed={vi.fn()}
+            sidebarWidth={280}
+            onSidebarWidthChange={vi.fn()}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    );
+    expect(screen.getByText('DHIS2 Sync Scheduler')).toBeInTheDocument();
   });
 });

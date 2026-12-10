@@ -75,9 +75,10 @@ const NAV_GROUPS = [
         to: '/data-management',
         label: 'Data Management',
         icon: Database,
-        badgeCount: 10,
+        badgeCount: 11,
         subItems: [
           { label: 'DHIS2 Direct Sync', to: '/data-management/dhis2-sync' },
+          { label: 'DHIS2 Sync Scheduler', to: '/data-management/dhis2-sync-scheduler' },
           { label: 'DHIS2 Tracker Data Import', to: '/data-management/csv-import' },
           { label: 'Metadata Importer', to: '/data-management/metadata-import' },
           { label: 'Data Transformation', to: '/data-management/cleaning' },

@@ -25,12 +25,15 @@ async def lifespan(app: FastAPI):
     _ = settings.db_path
     init_db()
     from backend.modules.interop.scheduler import interop_scheduler
+    from backend.modules.data_management.scheduler import dhis2_sync_scheduler
     interop_scheduler.start()
+    dhis2_sync_scheduler.start()
     logger.info("IMNID Hub backend initialized successfully.")
     try:
         yield
     finally:
         interop_scheduler.stop()
+        dhis2_sync_scheduler.stop()
 
 app = FastAPI(
     title="IMNID Hub API",

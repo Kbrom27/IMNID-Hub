@@ -8,6 +8,7 @@ import {
   Upload,
   Package,
   RefreshCw,
+  Clock,
   Database,
   RotateCcw,
   Link as LinkIcon,
@@ -88,6 +89,12 @@ const TOOL_GROUPS = [
         title: 'DHIS2 Direct Sync',
         icon: RefreshCw,
         path: '/data-management/dhis2-sync',
+      },
+      {
+        id: 'dhis2-sync-scheduler',
+        title: 'DHIS2 Sync Scheduler',
+        icon: Clock,
+        path: '/data-management/dhis2-sync-scheduler',
       },
       {
         id: 'redcap-import',

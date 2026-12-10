@@ -361,8 +361,15 @@ class DataExportPage:
                         tea_id
                     )
                     
+                    tea_code = (
+                        tea.get('code') or 
+                        tea_name or 
+                        tea_id
+                    )
+                    
                     meta['tea_map'][tea_id] = {
                         'name': tea_name, 
+                        'code': tea_code,
                         'optionSet': tea.get('optionSet',{}).get('id')
                     }
                     
@@ -391,8 +398,14 @@ class DataExportPage:
                         de.get('name') or 
                         de_id
                     )
+                    de_code = (
+                        de.get('code') or 
+                        de_name or 
+                        de_id
+                    )
                     meta['de_map'][de_id] = {
                         'name': de_name, 
+                        'code': de_code,
                         'optionSet': de.get('optionSet',{}).get('id')
                     }
             else:
@@ -406,8 +419,10 @@ class DataExportPage:
             )
             if r:
                 os_map = {}
+                os_code_map = {}
                 for os_item in r.json().get('optionSets', []):
                     conv = {}
+                    code_conv = {}
                     for opt in os_item.get('options', []):
                         # Try multiple possible keys
                         code = opt.get('code')
@@ -418,6 +433,12 @@ class DataExportPage:
                         
                         # Determine display name: displayName > shortName > name
                         display_val = display_name or short_name or name or code or opt_id
+                        # Determine option code: code > name > shortName > displayName > id
+                        code_val = (
+                            code
+                            if code is not None and str(code).strip() != ""
+                            else (name or short_name or display_name or opt_id)
+                        )
                         
                         # Map from code to display name
                         if code:
@@ -430,9 +451,15 @@ class DataExportPage:
                         # Also map from name to display name
                         if name:
                             conv[str(name)] = display_val
+
+                        for raw_key in (code, opt_id, name, short_name, display_name):
+                            if raw_key is not None and str(raw_key).strip() != "":
+                                code_conv[str(raw_key)] = str(code_val)
                     
                     os_map[os_item['id']] = conv
+                    os_code_map[os_item['id']] = code_conv
                 meta['os_map'] = os_map
+                meta['os_code_map'] = os_code_map
             else:
                 self.log("Warning: Could not fetch OptionSets")
             
@@ -774,13 +801,14 @@ class DataExportPage:
             event_status_filter=event_status_filter
         )
 
-    def _map_option_value(self, os_id, val):
-        """Map option values to display names with robust handling"""
+    def _map_option_value(self, os_id, val, display_mode="label"):
+        """Map option values to display labels or DHIS2 codes with robust handling"""
         if os_id is None or val is None:
             return val
         
         # Get the mapping for this option set
-        mapping = self._meta.get('os_map', {}).get(os_id, {})
+        map_key = 'os_code_map' if display_mode == "code" else 'os_map'
+        mapping = self._meta.get(map_key, {}).get(os_id, {})
         if not mapping:
             return val
         
@@ -838,6 +866,13 @@ class DataExportPage:
                 return True
         return False
 
+    @staticmethod
+    def _format_field_identifier(info, fallback_id, display_mode="label"):
+        """Return sanitized DHIS2 field label or code for analytical CSV headers."""
+        label_val = info.get('name', fallback_id)
+        raw_val = (info.get('code') or label_val) if display_mode == "code" else label_val
+        return str(raw_val).replace('\n', ' ').replace('\r', ' ').strip()
+
     # ---------- Export orchestrator ----------
     def export(
         self,
@@ -852,7 +887,9 @@ class DataExportPage:
         status_filter: str = "ALL",
         event_status_filter: str = "ALL",
         program_id: Optional[str] = None,
+        display_mode: str = "label",
     ):
+        normalized_display_mode = "code" if str(display_mode or "").strip().lower() == "code" else "label"
         base_url = self.base_url.strip()
         user = self.username.strip()
         pw = self.password.strip()
@@ -913,7 +950,8 @@ class DataExportPage:
 
         return self._run_export_worker(
             base_url, user, pw, program_name, program_id, ou_mode, ou_ids_to_use,
-            start, end, out_path, status_flt, event_status_flt
+            start, end, out_path, status_flt, event_status_flt,
+            display_mode=normalized_display_mode,
         )
 
     def _export(self):
@@ -931,10 +969,12 @@ class DataExportPage:
             event_status_filter=self.event_status_var.get(),
         )
 
-    def _run_export_worker(self, base_url, user, pw, program_name, program_id, ou_mode, ou_ids, start, end, out_path, status_filter, event_status_filter):
+    def _run_export_worker(self, base_url, user, pw, program_name, program_id, ou_mode, ou_ids, start, end, out_path, status_filter, event_status_filter, display_mode="label"):
+        normalized_display_mode = "code" if str(display_mode or "").strip().lower() == "code" else "label"
         try:
             self.log(f"Connecting to: {base_url}")
             self.log(f"Program selected: {program_name} (ID: {program_id})")
+            self.log(f"Data elements & options mode: {normalized_display_mode}")
             self.log(f"De-identification: Excluding patient name fields")
             
             # Log which fields will be excluded for this program
@@ -1000,15 +1040,15 @@ class DataExportPage:
                 # 2. Relationships column
                 column_structure["relationships"] = ""
 
-                # 3. TEAs in program order - use proper names, but skip excluded ones
+                # 3. TEAs in program order - use proper labels or codes, but skip excluded ones
                 for tea_id in self._meta.get('tea_order', []):
                     tea_info = self._meta['tea_map'].get(tea_id, {})
                     tea_name = tea_info.get('name', tea_id)
                     if self._should_exclude_field(program_id, tea_name):
                         self.log(f"Excluding patient name field (TEA): {tea_name}")
                         continue
-                    tea_name_sanitized = str(tea_name).replace('\n', ' ').replace('\r', ' ').strip()
-                    column_structure[tea_name_sanitized] = ""
+                    tea_col_sanitized = self._format_field_identifier(tea_info, tea_id, normalized_display_mode)
+                    column_structure[tea_col_sanitized] = ""
 
                 # 4. Program stages and their data elements in order
                 for stage_info in self._meta.get('program_stage_order', []):
@@ -1033,8 +1073,8 @@ class DataExportPage:
                                 de_name = de_info.get('name', de_id)
                                 if self._should_exclude_field(program_id, de_name):
                                     continue
-                                de_name_sanitized = str(de_name).replace('\n', ' ').replace('\r', ' ').strip()
-                                column_structure[f"{stage_name_sanitized}_{ev_idx}_{de_name_sanitized}"] = ""
+                                de_col_sanitized = self._format_field_identifier(de_info, de_id, normalized_display_mode)
+                                column_structure[f"{stage_name_sanitized}_{ev_idx}_{de_col_sanitized}"] = ""
                     else:
                         column_structure[f"{stage_name_sanitized}_event_id"] = ""
                         column_structure[f"{stage_name_sanitized}_event_date"] = ""
@@ -1045,8 +1085,8 @@ class DataExportPage:
                             de_name = de_info.get('name', de_id)
                             if self._should_exclude_field(program_id, de_name):
                                 continue
-                            de_name_sanitized = str(de_name).replace('\n', ' ').replace('\r', ' ').strip()
-                            column_structure[f"{stage_name_sanitized}_{de_name_sanitized}"] = ""
+                            de_col_sanitized = self._format_field_identifier(de_info, de_id, normalized_display_mode)
+                            column_structure[f"{stage_name_sanitized}_{de_col_sanitized}"] = ""
 
                 ordered_columns = list(column_structure.keys())
                 self.log(f"Column structure has {len(ordered_columns)} columns (after excluding patient names)")
@@ -1088,7 +1128,7 @@ class DataExportPage:
                                 continue
                             tea_info = self._meta['tea_map'].get(attr_id, {})
                             os_id = tea_info.get('optionSet')
-                            val = self._map_option_value(os_id, val)
+                            val = self._map_option_value(os_id, val, display_mode=normalized_display_mode)
                             tei_attrs[attr_id] = val
 
                         for tea_id in self._meta.get('tea_order', []):
@@ -1096,10 +1136,10 @@ class DataExportPage:
                             tea_name = tea_info.get('name', tea_id)
                             if self._should_exclude_field(program_id, tea_name):
                                 continue
-                            tea_name_sanitized = str(tea_name).replace('\n', ' ').replace('\r', ' ').strip()
-                            if tea_name_sanitized in column_structure:
+                            tea_col_sanitized = self._format_field_identifier(tea_info, tea_id, normalized_display_mode)
+                            if tea_col_sanitized in column_structure:
                                 if tea_id in tei_attrs:
-                                    record[tea_name_sanitized] = tei_attrs[tea_id]
+                                    record[tea_col_sanitized] = tei_attrs[tea_id]
                             elif tea_name in column_structure:
                                 if tea_id in tei_attrs:
                                     record[tea_name] = tei_attrs[tea_id]
@@ -1179,7 +1219,7 @@ class DataExportPage:
                                             continue
                                         de_info = self._meta['de_map'].get(de_id, {})
                                         os_id = de_info.get('optionSet')
-                                        val = self._map_option_value(os_id, val)
+                                        val = self._map_option_value(os_id, val, display_mode=normalized_display_mode)
                                         de_dict[de_id] = val
 
                                     for de_id in de_ids:
@@ -1187,8 +1227,8 @@ class DataExportPage:
                                         de_name = de_info.get('name', de_id)
                                         if self._should_exclude_field(program_id, de_name):
                                             continue
-                                        de_name_sanitized = str(de_name).replace('\n', ' ').replace('\r', ' ').strip()
-                                        col_name = f"{stage_name_sanitized}_{ev_idx}_{de_name_sanitized}"
+                                        de_col_sanitized = self._format_field_identifier(de_info, de_id, normalized_display_mode)
+                                        col_name = f"{stage_name_sanitized}_{ev_idx}_{de_col_sanitized}"
                                         if de_id in de_dict:
                                             record[col_name] = de_dict[de_id]
                             else:
@@ -1210,7 +1250,7 @@ class DataExportPage:
                                         continue
                                     de_info = self._meta['de_map'].get(de_id, {})
                                     os_id = de_info.get('optionSet')
-                                    val = self._map_option_value(os_id, val)
+                                    val = self._map_option_value(os_id, val, display_mode=normalized_display_mode)
                                     de_dict[de_id] = val
 
                                 for de_id in de_ids:
@@ -1218,8 +1258,8 @@ class DataExportPage:
                                     de_name = de_info.get('name', de_id)
                                     if self._should_exclude_field(program_id, de_name):
                                         continue
-                                    de_name_sanitized = str(de_name).replace('\n', ' ').replace('\r', ' ').strip()
-                                    col_name = f"{stage_name_sanitized}_{de_name_sanitized}"
+                                    de_col_sanitized = self._format_field_identifier(de_info, de_id, normalized_display_mode)
+                                    col_name = f"{stage_name_sanitized}_{de_col_sanitized}"
                                     if de_id in de_dict:
                                         record[col_name] = de_dict[de_id]
 

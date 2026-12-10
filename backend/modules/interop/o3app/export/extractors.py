@@ -14,9 +14,19 @@ except ImportError:
     from backend.modules.interop.o3app.clients.openmrs_client import ApiClient
 
 try:
-    from o3app.config import DETAIL_COLUMNS, MATERNAL_PROGRAM, NEONATAL_PROGRAM
+    from o3app.config import (
+        DETAIL_COLUMNS,
+        MATERNAL_PROGRAM,
+        NEONATAL_PROGRAM,
+        is_o3_dhis2_migrated_facility,
+    )
 except ImportError:
-    from backend.modules.interop.o3app.config import DETAIL_COLUMNS, MATERNAL_PROGRAM, NEONATAL_PROGRAM
+    from backend.modules.interop.o3app.config import (
+        DETAIL_COLUMNS,
+        MATERNAL_PROGRAM,
+        NEONATAL_PROGRAM,
+        is_o3_dhis2_migrated_facility,
+    )
 
 try:
     from o3app.utils import clean_csv_cell
@@ -79,8 +89,9 @@ def clean_mrn_identifier(raw_mrn: str) -> str:
     if m_hyphen:
         return m_hyphen.group(1)
 
-    # 2. Record ID format: facility code (letters) + 4 zeros + 6 digits (e.g. 'AxRH0000000001' -> '000001')
-    m_record = re.search(r"^[A-Za-z]+0{4}(\d{6})$", prefix_stripped)
+    # 2. Record ID format: facility code + 4 zeros (or 1000 for migrated DHIS2 sites) + 6 digits
+    # (e.g. 'AxRH0000000001' -> '000001', 'AZ1000000001' -> '000001')
+    m_record = re.search(r"^[A-Za-z][A-Za-z0-9_]*?(?:0{4}|10{3})(\d{6})$", prefix_stripped)
     if m_record:
         return m_record.group(1)
 
@@ -316,6 +327,13 @@ def extract_maternal_mrn_identifier(identifiers: Optional[Sequence[Dict]]) -> Op
     return None
 
 
+def _format_o3_record_id_suffix(org_unit_code: str, digits_str: str) -> str:
+    padded = str(digits_str or "").zfill(10)
+    if is_o3_dhis2_migrated_facility(org_unit_code) and padded.startswith("0"):
+        return "1" + padded[1:]
+    return padded
+
+
 def build_record_id(org_unit_code: str, patient_id: str) -> str:
     cleaned = clean_mrn_identifier(str(patient_id or "").strip())
     if not cleaned:
@@ -324,20 +342,20 @@ def build_record_id(org_unit_code: str, patient_id: str) -> str:
     if org_unit_code and cleaned.lower().startswith(org_unit_code.lower()):
         remainder = clean_mrn_identifier(cleaned[len(org_unit_code):].lstrip("-_/ "))
         if remainder.isdigit():
-            return f"{org_unit_code}{remainder.zfill(10)}"
+            return f"{org_unit_code}{_format_o3_record_id_suffix(org_unit_code, remainder)}"
         return f"{org_unit_code}{remainder}"
 
     if cleaned.isdigit():
-        return f"{org_unit_code}{cleaned.zfill(10)}"
+        return f"{org_unit_code}{_format_o3_record_id_suffix(org_unit_code, cleaned)}"
 
     prefix_stripped = re.sub(r"^(?:mrn|id|no)[\s\-_:/]*", "", cleaned, flags=re.IGNORECASE)
     if prefix_stripped.isdigit():
-        return f"{org_unit_code}{prefix_stripped.zfill(10)}"
+        return f"{org_unit_code}{_format_o3_record_id_suffix(org_unit_code, prefix_stripped)}"
 
     alphanumeric = re.sub(r"[^A-Za-z0-9]", "", cleaned)
     digits = re.sub(r"\D", "", alphanumeric)
     if alphanumeric.lower().startswith("mrn") and digits:
-        return f"{org_unit_code}{digits.zfill(10)}"
+        return f"{org_unit_code}{_format_o3_record_id_suffix(org_unit_code, digits)}"
 
     if not digits:
         return f"{org_unit_code}{alphanumeric}"

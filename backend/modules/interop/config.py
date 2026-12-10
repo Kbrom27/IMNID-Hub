@@ -182,6 +182,7 @@ FACILITIES = (
     ('Dedo Primary Hospital', 'DDO'),
     ('Dejen PH', 'DJN'),
     ('Delgi Primary Hospital', 'DLGPH'),
+    ('Dembia Primary Hospital', 'DMBPH'),
     ('Delomena General Hospital', 'DLMGH'),
     ('Deneba Primary Hospital', 'DNB'),
     ('Dessie CSH', 'DSE'),

@@ -16,6 +16,7 @@ try:
         PROGRAM_SPECS,
         SPECIAL_COLUMNS,
         is_patient_eligible_for_program,
+        normalize_o3_record_id_for_facility,
     )
     from o3app.models import MappingField
     from o3app.transform.mapping import load_program_fields
@@ -41,6 +42,7 @@ except ImportError:
         PROGRAM_SPECS,
         SPECIAL_COLUMNS,
         is_patient_eligible_for_program,
+        normalize_o3_record_id_for_facility,
     )
     from backend.modules.interop.o3app.models import MappingField
     from backend.modules.interop.o3app.transform.mapping import load_program_fields
@@ -307,10 +309,18 @@ def transform_rows(
 
             transformed_row: OrderedDict[str, str] = OrderedDict()
             for column in SPECIAL_COLUMNS:
-                transformed_row[column] = blank_to_empty(row.get(column, ""))
+                col_val = blank_to_empty(row.get(column, ""))
+                if column == "Record ID":
+                    col_val = normalize_o3_record_id_for_facility(row_org_unit, col_val)
+                transformed_row[column] = col_val
             for column in CONTEXT_COLUMNS:
                 if column in input_headers:
                     transformed_row[column] = blank_to_empty(row.get(column, ""))
+            if "Mother Record ID" in input_headers:
+                transformed_row["Mother Record ID"] = normalize_o3_record_id_for_facility(
+                    row_org_unit,
+                    blank_to_empty(row.get("Mother Record ID", "")),
+                )
             for target_header in ordered_target_headers:
                 transformed_row[target_header] = ""
 
@@ -352,13 +362,14 @@ def transform_rows(
             if progress_callback:
                 progress_callback(row_idx, total_input_rows, f"Transformed {row_idx}/{total_input_rows} O3 row(s)...")
 
+    extra_context = [column for column in CONTEXT_COLUMNS if any(column in row for row in rows_to_write)]
+    if any("Mother Record ID" in row for row in rows_to_write):
+        extra_context.append("Mother Record ID")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
             handle,
-            fieldnames=SPECIAL_COLUMNS
-            + [column for column in CONTEXT_COLUMNS if any(column in row for row in rows_to_write)]
-            + ordered_target_headers,
+            fieldnames=SPECIAL_COLUMNS + extra_context + ordered_target_headers,
             quoting=csv.QUOTE_ALL,
         )
         writer.writeheader()

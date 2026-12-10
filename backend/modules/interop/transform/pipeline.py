@@ -34,6 +34,11 @@ except ImportError:
     )
 
 try:
+    from o3app.config import normalize_o3_record_id_for_facility
+except ImportError:
+    from backend.modules.interop.o3app.config import normalize_o3_record_id_for_facility
+
+try:
     from models import MappingField
 except ImportError:
     from backend.modules.interop.models import MappingField
@@ -307,13 +312,20 @@ def transform_rows(
                 prog_target_index = target_indexes[program_value]
 
                 transformed_row: OrderedDict[str, str] = OrderedDict()
+                is_o3_ctx = bool(pipeline_ctx is not None and pipeline_ctx.is_o3)
                 for column in SPECIAL_COLUMNS:
-                    transformed_row[column] = blank_to_empty(row.get(column, ""))
+                    col_val = blank_to_empty(row.get(column, ""))
+                    if is_o3_ctx and column == "Record ID":
+                        col_val = normalize_o3_record_id_for_facility(row_org_unit, col_val)
+                    transformed_row[column] = col_val
                 for column in CONTEXT_COLUMNS:
                     if column in input_headers:
                         transformed_row[column] = blank_to_empty(row.get(column, ""))
                 if "Mother Record ID" in input_headers:
-                    transformed_row["Mother Record ID"] = blank_to_empty(row.get("Mother Record ID", ""))
+                    mom_rec = blank_to_empty(row.get("Mother Record ID", ""))
+                    if is_o3_ctx:
+                        mom_rec = normalize_o3_record_id_for_facility(row_org_unit, mom_rec)
+                    transformed_row["Mother Record ID"] = mom_rec
                 for target_header in ordered_target_headers:
                     transformed_row[target_header] = ""
 

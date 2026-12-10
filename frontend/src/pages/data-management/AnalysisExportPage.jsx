@@ -48,6 +48,7 @@ const AnalysisExportPage = () => {
   const [endDate, setEndDate] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [eventStatusFilter, setEventStatusFilter] = useState('ALL');
+  const [displayMode, setDisplayMode] = useState('label');
   const [format, setFormat] = useState('csv');
   const [outputDir, setOutputDir] = useState('/data/exports');
   const [filename, setFilename] = useState('analysis_export.csv');
@@ -159,6 +160,7 @@ const AnalysisExportPage = () => {
         status_filter: statusFilter,
         event_status: eventStatusFilter,
         event_status_filter: eventStatusFilter,
+        display_mode: displayMode,
         format: format,
         output_format: format,
         output_dir: outputDir || undefined,
@@ -340,6 +342,16 @@ const AnalysisExportPage = () => {
                 { value: 'COMPLETED', label: 'Completed Only' },
                 { value: 'ACTIVE', label: 'Active Only' },
                 { value: 'SCHEDULE', label: 'Scheduled Only' },
+              ]}
+            />
+
+            <Select
+              label="Data Elements & Options"
+              value={displayMode}
+              onChange={(e) => setDisplayMode(e.target.value)}
+              options={[
+                { value: 'label', label: 'Label (Human-Readable)' },
+                { value: 'code', label: 'Code (DHIS2 Codes)' },
               ]}
             />
 

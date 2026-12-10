@@ -7,6 +7,7 @@ const ROUTE_LABELS = {
   'smartcare': 'SmartCare to OpenMRS 3',
   'data-management': 'Data Management',
   'dhis2-sync': 'DHIS2 Direct Sync',
+  'dhis2-sync-scheduler': 'DHIS2 Sync Scheduler',
   'csv-import': 'DHIS2 Tracker Data Import',
   'metadata-import': 'Metadata Importer',
   'cleaning': 'Data Transformation',

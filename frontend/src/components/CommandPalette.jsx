@@ -32,6 +32,7 @@ const SEARCH_ITEMS = [
   { label: 'MOH Aggregate Exporter', desc: 'Facility aggregate export directly to MOH DHIS2', to: '/hmis/moh-aggregate', icon: FileSpreadsheet, category: 'Reporting' },
 
   { label: 'DHIS2 Direct Sync', desc: 'Bi-directional sync between offline and online instances', to: '/data-management/dhis2-sync', icon: Database, category: 'Data Management' },
+  { label: 'DHIS2 Sync Scheduler', desc: 'Automated cron scheduling for Offline ↔ Online DHIS2 syncs', to: '/data-management/dhis2-sync-scheduler', icon: Clock, category: 'Data Management' },
   { label: 'DHIS2 Tracker Data Import', desc: 'Bulk CSV tracker importer with dry-run validation', to: '/data-management/csv-import', icon: Database, category: 'Data Management' },
   { label: 'Metadata Importer', desc: 'Import packages into target DHIS2 instances', to: '/data-management/metadata-import', icon: Database, category: 'Data Management' },
   { label: 'Data Transformation', desc: 'Convert events to One-Row-Per-TEI format', to: '/data-management/cleaning', icon: Database, category: 'Data Management' },

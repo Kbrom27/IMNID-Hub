@@ -7,11 +7,19 @@ from typing import Optional, List, Dict, Any
 import requests
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.core.config import settings
 from backend.core.jobs.engine import job_engine
-from backend.routers.auth import get_current_user
+from backend.routers.auth import get_current_user, require_operator
+from backend.modules.data_management.scheduler import (
+    create_dhis2_schedule,
+    delete_dhis2_schedule,
+    get_dhis2_schedule,
+    list_dhis2_schedules,
+    trigger_dhis2_schedule_now,
+    update_dhis2_schedule,
+)
 from backend.modules.data_management.metadata_import import get_metadata_file_info
 from backend.modules.data_management.service import (
     get_dhis2_credentials,
@@ -451,6 +459,8 @@ class DataExportRequest(BaseModel):
     event_status: Optional[str] = None
     output_format: Optional[str] = None
     format: Optional[str] = None
+    display_mode: Optional[str] = None
+    value_mode: Optional[str] = None
     output_dir: Optional[str] = None
     filename: Optional[str] = None
 
@@ -675,6 +685,8 @@ class AnalysisExportRequest(BaseModel):
     event_status: Optional[str] = None
     output_format: Optional[str] = None
     format: Optional[str] = None
+    display_mode: Optional[str] = None
+    value_mode: Optional[str] = None
     output_dir: Optional[str] = None
     filename: Optional[str] = None
 
@@ -702,6 +714,8 @@ async def analysis_export_run(
     status_filter = req.status_filter or req.status or "ALL"
     event_status_filter = req.event_status_filter or req.event_status or "ALL"
     output_format = req.output_format or req.format or "csv"
+    raw_display_mode = req.display_mode or req.value_mode or "label"
+    display_mode = "code" if str(raw_display_mode).strip().lower() == "code" else "label"
 
     job = job_engine.submit_job(
         job_type="analysis_data_export",
@@ -719,6 +733,7 @@ async def analysis_export_run(
         status_filter=status_filter,
         event_status_filter=event_status_filter,
         output_format=output_format,
+        display_mode=display_mode,
         output_dir=req.output_dir,
         filename=req.filename,
     )
@@ -1090,6 +1105,106 @@ async def mother_neonate_linker_run(
     )
     return {"status": "submitted", "job_id": job.job_id}
 
+
+
+# ==============================================================================
+# DHIS2 Direct Sync Cron Scheduler
+# ==============================================================================
+class Dhis2SyncScheduleCreateRequest(BaseModel):
+    name: str
+    direction: str = "offline_to_online"
+    program_ids: List[str] = Field(default_factory=list)
+    org_unit_id: str = "ALL"
+    org_unit_name: Optional[str] = ""
+    cron_expr: str = "0 2 * * *"
+    date_window_mode: str = "lookback"
+    lookback_days: int = Field(default=7, ge=0, le=3650)
+    dry_run: bool = False
+    enabled: bool = True
+
+
+class Dhis2SyncScheduleUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    direction: Optional[str] = None
+    program_ids: Optional[List[str]] = None
+    org_unit_id: Optional[str] = None
+    org_unit_name: Optional[str] = None
+    cron_expr: Optional[str] = None
+    date_window_mode: Optional[str] = None
+    lookback_days: Optional[int] = Field(default=None, ge=0, le=3650)
+    dry_run: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+@router.get("/dhis2-sync/schedules")
+def get_dhis2_sync_schedules(current_user: dict = Depends(get_current_user)):
+    return {"schedules": list_dhis2_schedules()}
+
+
+@router.post("/dhis2-sync/schedules")
+def create_dhis2_sync_schedule_endpoint(
+    req: Dhis2SyncScheduleCreateRequest,
+    current_user: dict = Depends(require_operator),
+):
+    try:
+        sched = create_dhis2_schedule(
+            name=req.name,
+            direction=req.direction,
+            program_ids=req.program_ids,
+            org_unit_id=req.org_unit_id,
+            org_unit_name=req.org_unit_name or "",
+            cron_expr=req.cron_expr,
+            date_window_mode=req.date_window_mode,
+            lookback_days=req.lookback_days,
+            dry_run=req.dry_run,
+            enabled=req.enabled,
+            created_by=current_user.get("username", "system"),
+        )
+        return {"status": "created", "schedule": sched}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/dhis2-sync/schedules/{schedule_id}")
+def update_dhis2_sync_schedule_endpoint(
+    schedule_id: str,
+    req: Dhis2SyncScheduleUpdateRequest,
+    current_user: dict = Depends(require_operator),
+):
+    if not get_dhis2_schedule(schedule_id):
+        raise HTTPException(status_code=404, detail="DHIS2 sync schedule not found.")
+    try:
+        updated = update_dhis2_schedule(schedule_id, req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="DHIS2 sync schedule not found.")
+    return {"status": "updated", "schedule": updated}
+
+
+@router.delete("/dhis2-sync/schedules/{schedule_id}")
+def delete_dhis2_sync_schedule_endpoint(
+    schedule_id: str,
+    current_user: dict = Depends(require_operator),
+):
+    if not delete_dhis2_schedule(schedule_id):
+        raise HTTPException(status_code=404, detail="DHIS2 sync schedule not found.")
+    return {"status": "deleted", "schedule_id": schedule_id}
+
+
+@router.post("/dhis2-sync/schedules/{schedule_id}/run")
+def run_dhis2_sync_schedule_now_endpoint(
+    schedule_id: str,
+    current_user: dict = Depends(require_operator),
+):
+    try:
+        res = trigger_dhis2_schedule_now(
+            schedule_id,
+            triggered_by=current_user.get("username", "operator"),
+        )
+        return {"status": "submitted", **res}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="DHIS2 sync schedule not found.")
 
 
 # ==============================================================================

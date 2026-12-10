@@ -393,6 +393,7 @@ def run_data_export_worker(
             status_filter=status_filter,
             event_status_filter=event_status_filter,
             program_id=program_id,
+            display_mode=normalized_display_mode,
         )
         records = int(res.get("records", 0) or 0) if isinstance(res, dict) else 0
         if records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):
@@ -681,13 +682,15 @@ def run_analysis_export_worker(
     status_filter: str = "ALL",
     event_status_filter: str = "ALL",
     output_format: str = "csv",
+    display_mode: str = "label",
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
 ):
     if not base_url or not username or not password:
         raise ValueError("DHIS2 URL, username, and password are required.")
 
-    ctx.log(f"Starting Analytical Export for '{program_name}' ({program_id})")
+    normalized_display_mode = "code" if str(display_mode or "").strip().lower() == "code" else "label"
+    ctx.log(f"Starting Analytical Export for '{program_name}' ({program_id}, mode={normalized_display_mode})")
     ctx.update_progress(5, 100, "Connecting to DHIS2...", log_update=False)
     an_state = {"pct": 5, "pages": 0}
 
@@ -747,6 +750,7 @@ def run_analysis_export_worker(
             status_filter=status_filter,
             event_status_filter=event_status_filter,
             program_id=program_id,
+            display_mode=normalized_display_mode,
         )
         records = res.get("records", 0) if isinstance(res, dict) else 0
         if records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):

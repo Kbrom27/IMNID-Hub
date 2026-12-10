@@ -2173,6 +2173,155 @@ def test_scheduler_posix_dom_dow_or_and_push_fhir_shr_and_sql_prometheus():
     assert 'facility="Adama  Hospital"' in prom_text
 
 
+def test_o3_dhis2_migrated_facilities_use_1000_prefix_only_in_o3_without_affecting_others(tmp_path):
+    """
+    Verify all 90 facilities from the 3 DHIS2 Excel sheets resolve against metadata.json,
+    use <FacilityCode>1000<MRN> exclusively in OpenMRS 3 (leaving other O3 facilities and
+    Bahmni untouched at <FacilityCode>0000<MRN>), and preserve Mother Record ID + MRN extraction.
+    """
+    import csv
+    import json
+    from pathlib import Path
+    from backend.modules.interop.config import FACILITY_CODES as SHARED_FACILITY_CODES
+    from backend.modules.interop.o3app.config import (
+        FACILITY_CODES as O3_FACILITY_CODES,
+        MATERNAL_PROGRAM,
+        NEONATAL_PROGRAM,
+        O3_DHIS2_MIGRATED_FACILITY_CODES,
+        is_o3_dhis2_migrated_facility,
+    )
+    from backend.modules.interop.o3app.export.extractors import (
+        build_record_id as build_o3_record_id,
+        clean_mrn_identifier as clean_o3_mrn,
+    )
+    from backend.modules.interop.export.extractors import (
+        build_record_id as build_bahmni_record_id,
+        clean_mrn_identifier as clean_bahmni_mrn,
+    )
+    from backend.modules.interop.o3app.extract import write_o3_patients_csv
+    from backend.modules.interop.o3app.schemas import FormRegistry
+    from backend.modules.interop.transform.pipeline import transform_rows
+
+    meta = json.loads(
+        (Path(__file__).resolve().parent / "Resources" / "metadata.json").read_text(encoding="utf-8")
+    )
+    meta_ou_codes = {str(o.get("code") or "").strip() for o in meta.get("organisationUnits", []) if o.get("code")}
+
+    assert len(O3_DHIS2_MIGRATED_FACILITY_CODES) == 90
+    for code in O3_DHIS2_MIGRATED_FACILITY_CODES:
+        assert code in meta_ou_codes, f"{code} missing in metadata.json organisationUnits"
+        assert code in O3_FACILITY_CODES.values(), f"{code} missing in o3app FACILITY_CODES"
+        assert code in SHARED_FACILITY_CODES.values(), f"{code} missing in shared FACILITY_CODES"
+
+    # Representatives from all 3 sheets use 1000+MRN in O3 (case-insensitive code check)
+    assert build_o3_record_id("APH", "000001") == "APH1000000001"
+    assert build_o3_record_id("HsPH", "42") == "HsPH1000000042"
+    assert build_o3_record_id("hsph", "42") == "hsph1000000042"
+    assert build_o3_record_id("AZ", "000001-5") == "AZ1000000001"
+    assert build_o3_record_id("AGH", "293276") == "AGH1000293276"
+    assert build_o3_record_id("DMBPH", "123456") == "DMBPH1000123456"
+    assert build_o3_record_id("SDHMPH", "000099") == "SDHMPH1000000099"
+    assert build_o3_record_id("ADBTPH", "7") == "ADBTPH1000000007"
+
+    # Non-migrated O3 facilities MUST remain 0000+MRN
+    for non_migrated in ("ADMT", "BRM", "UOGRH", "AMU"):
+        assert is_o3_dhis2_migrated_facility(non_migrated) is False
+        assert build_o3_record_id(non_migrated, "000001") == f"{non_migrated}0000000001"
+
+    # Bahmni pipeline MUST remain 0000+MRN even for AZ / APH / DMBPH
+    assert build_bahmni_record_id("AZ", "000001") == "AZ0000000001"
+    assert build_bahmni_record_id("DMBPH", "123456") == "DMBPH0000123456"
+
+    # Roundtrip MRN extraction handles both 0000 and 1000 prefixes cleanly
+    assert clean_o3_mrn("AZ1000000001") == "000001"
+    assert clean_o3_mrn("DMBPH1000293276") == "293276"
+    assert clean_o3_mrn("ADMT0000000001") == "000001"
+    assert clean_bahmni_mrn("AZ1000000001") == "000001"
+    assert build_o3_record_id("AZ", "AZ1000000001") == "AZ1000000001"
+    assert build_o3_record_id("AZ", "AZ0000000001") == "AZ1000000001"
+
+    # End-to-end write_o3_patients_csv (including Mother Record ID) + transform isolation
+    class _StubO3Api:
+        def get_patient_identifiers(self, uuid):
+            if uuid == "baby-1":
+                return [{"identifier": "000042-5", "identifierType": {"name": "MRN"}, "preferred": True}]
+            if uuid == "mom-1":
+                return [{"identifier": "000015", "identifierType": {"name": "MRN"}, "preferred": True}]
+            return []
+
+        def get_patient_person(self, uuid):
+            return {"gender": "F", "age": 0, "birthdate": "2026-12-01", "preferredName": {"givenName": "Baby", "familyName": "Test"}, "preferredAddress": {}}
+
+        def get_patient_encounters(self, uuid):
+            return []
+
+        def get_patient_orders(self, uuid):
+            return []
+
+        def get_patient_relationships(self, uuid):
+            if uuid == "baby-1":
+                return [{"personA": {"uuid": "mom-1"}, "personB": {"uuid": "baby-1"}, "relationshipType": {"aIsToB": "Parent", "bIsToA": "Child"}}]
+            return []
+
+        def get_patient_obs(self, uuid):
+            return []
+
+    out_migrated = tmp_path / "o3_az.csv"
+    write_o3_patients_csv(
+        api=_StubO3Api(),
+        registry=FormRegistry([]),
+        patients=[("baby-1", "000042 - Baby Test", "2026-12-02", None)],
+        output_filename=out_migrated,
+        org_unit_code="AZ",
+        program_value=NEONATAL_PROGRAM,
+        fetch_concurrency=1,
+    )
+    with out_migrated.open("r", encoding="utf-8") as fh:
+        rows_az = list(csv.DictReader(fh))
+    assert len(rows_az) == 1
+    assert rows_az[0]["Record ID"] == "AZ1000000042"
+    assert rows_az[0]["Mother Record ID"] == "AZ1000000015"
+    assert rows_az[0]["patient_id"] == "000042"
+
+    out_regular = tmp_path / "o3_admt.csv"
+    write_o3_patients_csv(
+        api=_StubO3Api(),
+        registry=FormRegistry([]),
+        patients=[("baby-1", "000042 - Baby Test", "2026-12-02", None)],
+        output_filename=out_regular,
+        org_unit_code="ADMT",
+        program_value=NEONATAL_PROGRAM,
+        fetch_concurrency=1,
+    )
+    with out_regular.open("r", encoding="utf-8") as fh:
+        rows_admt = list(csv.DictReader(fh))
+    assert len(rows_admt) == 1
+    assert rows_admt[0]["Record ID"] == "ADMT0000000042"
+    assert rows_admt[0]["Mother Record ID"] == "ADMT0000000015"
+
+    # Legacy O3 CSV with AZ0000000042 is upgraded by O3 transform_rows, while Bahmni transform leaves AZ0000000042 intact
+    legacy_csv = tmp_path / "legacy_o3_az.csv"
+    legacy_csv.write_text(
+        "patient_uuid,patient_display,patient_id,org_unit,Record ID,Mother Record ID,program,gender,age,birth_date,visit_date\n"
+        f"baby-1,000042 - Baby,000042,AZ,AZ0000000042,AZ0000000015,{NEONATAL_PROGRAM},F,0,2026-12-01,2026-12-02\n",
+        encoding="utf-8",
+    )
+    o3_transformed = tmp_path / "o3_transformed.csv"
+    transform_rows(legacy_csv, o3_transformed, pipeline_ctx=build_pipeline_context(system="o3", program_value=NEONATAL_PROGRAM))
+    with o3_transformed.open("r", encoding="utf-8") as fh:
+        tr_o3 = list(csv.DictReader(fh))
+    assert tr_o3[0]["Record ID"] == "AZ1000000042"
+    assert tr_o3[0]["Mother Record ID"] == "AZ1000000015"
+
+    bahmni_transformed = tmp_path / "bahmni_transformed.csv"
+    transform_rows(legacy_csv, bahmni_transformed, pipeline_ctx=build_pipeline_context(system="bahmni", program_value=NEONATAL_PROGRAM))
+    with bahmni_transformed.open("r", encoding="utf-8") as fh:
+        tr_bahmni = list(csv.DictReader(fh))
+    assert tr_bahmni[0]["Record ID"] == "AZ0000000042"
+    assert tr_bahmni[0]["Mother Record ID"] == "AZ0000000015"
+
+
+
 
 
 

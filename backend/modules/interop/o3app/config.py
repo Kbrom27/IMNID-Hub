@@ -201,6 +201,7 @@ FACILITIES = (
     ('Dedo Primary Hospital', 'DDO'),
     ('Dejen PH', 'DJN'),
     ('Delgi Primary Hospital', 'DLGPH'),
+    ('Dembia Primary Hospital', 'DMBPH'),
     ('Delomena General Hospital', 'DLMGH'),
     ('Deneba Primary Hospital', 'DNB'),
     ('Dessie CSH', 'DSE'),
@@ -397,6 +398,132 @@ FACILITIES = (
 )
 
 FACILITY_CODES = dict(FACILITIES)
+
+# Facilities across the three DHIS2 sheets in IMNID Sites Excel workbooks
+# (resolved against backend/modules/interop/Resources/metadata.json organisationUnits)
+# that transitioned from DHIS2 Tracker to OpenMRS 3 and require <FacilityCode>1000<MRN>
+# instead of <FacilityCode>0000<MRN> to prevent Record ID collisions.
+O3_DHIS2_MIGRATED_FACILITY_CODES = frozenset({
+    # IMNID_Facility_Status_dashboard_EMR_aligned_v3.xlsx -> Learning site DHIS2 (10)
+    "APH",     # Adigudom primary hospital
+    "HsPH",    # Hagereselam primary hospital
+    "MKG",     # Mekelle General Hospital
+    "ARH",     # Ayder referral hospital
+    "DOR",     # Dore Bafano Primary hospital
+    "DNG",     # Dangela PH
+    "FLG",     # Felegehiwot Referral
+    "IJB",     # Injibara General Hospital
+    "MRW",     # Merawi PH
+    "ASYT",    # Ayssaita Primary Hospital
+    # IMNID_Facility_Status_dashboard_EMR_aligned_v3.xlsx -> Platform Site DHIS2 (57)
+    "ABD",     # Abiadi General Hospital
+    "AGH",     # Adigrat University CSH (Adigrat general hospital in metadata)
+    "AsPH",    # Adishu primary hospital
+    "AwGH",    # Adwa general hospital
+    "DTPH",    # Dr Tsegay G/her primary hospital
+    "EaPH",    # Edaga-arbi primary hospital
+    "EgPH",    # Endabaguna primary hospital
+    "FRW",     # Freweyni primary hospital
+    "HzPH",    # Hawzen primary hospital
+    "LKGH",    # Lemlem Karl general hospital
+    "MPH",     # Mekoni primary hospital
+    "MelPH",   # Meles primary hospital
+    "QGH",     # Quiha general hospital
+    "SPH",     # Selekleka primary hospital
+    "StMGH",   # St. mary general hospital
+    "ShGH",    # Suhul general hospital
+    "WGH",     # Wukro general hospital
+    "WmPH",    # Wukromaray primary hospital
+    "YPH",     # Yechila primary hospital
+    "AGR",     # Agaro General Hospital
+    "AMG",     # Ambo General Hospital
+    "ARN",     # Arsi Negelle Primary Hospital
+    "BKJ",     # Bokoji Primary Hospital
+    "DDO",     # Dedo Primary Hospital
+    "DDL",     # Dodola Primary Hospital
+    "GD",      # Gedo General Hospital
+    "GNC",     # Ginchi Primary Hospital
+    "GDR",     # Guder Primary Hospital
+    "KRS",     # Kersa Primary Hospital
+    "LKA",     # Loke Ada Primary Hospital
+    "MOD",     # Melka Oda General Hospital
+    "RDD",     # Robe Didea General Hospital
+    "AAL",     # Addis Alem PH
+    "AZ",      # Addis Zemen PH
+    "BR",      # Burie PH
+    "CHG",     # Chagni PH
+    "DMK",     # Debere Markos referral hospital
+    "DBT",     # Debre Tabor referral Hospital
+    "DSN",     # Debresina Primary Hospital
+    "DJN",     # Dejen PH
+    "DNB",     # Deneba Primary Hospital
+    "DRB",     # Durbetie PH
+    "FNS",     # Fenote selam General Hospital
+    "HIK",     # Haik PH
+    "KBO",     # Kobo PH
+    "LMM",     # Lumamie PH
+    "MRS",     # Meressa Primary Hospital
+    "TBG",     # Tibebe Ghion Referral
+    "WLD",     # Woldia CSH
+    "DBGM",    # Dr.Bogalech Memorial GH
+    "WRB",     # Worabe CSH
+    "BN",      # Bona GH
+    "DAY",     # Daye GH
+    "WSD",     # Wolayta dsodo T and R Hospital
+    "MTP",     # Mizan tepi teacing Hospital
+    "TP",      # Tepi General Hospital
+    "TRC",     # Tercha General Hospital
+    # Phase_2_IMNID_Openmrs_03_Implementation_Tracker (1).xlsx -> DHIS2 Facilities (23)
+    "SDHMPH",  # Shedeho meket Primary Hospital
+    "SHRPH",   # Shahura Primary Hospital
+    "TFRHGH",  # Tefera Hailu General Hospital
+    "SNTPH",   # Sayint Primary Hospital
+    "WGDPH",   # Wogdi Primary Hospital
+    "JMPH",    # Jama Primary Hospital
+    "TNTPH",   # Tenta Primary Hospital
+    "EBNPH",   # Ebinate Primary Hospital
+    "LBLGH",   # Lalibela General Hospital
+    "WDLPH",   # Wadela Primary Hospital
+    "DLGPH",   # Delgi Primary Hospital
+    "DMBPH",   # Dembia Primary Hospital
+    "AYKPH",   # Ayekel Primary Hospital
+    "MTMPH",   # Metema Primary Hospital
+    "DBRKGH",  # Debark General Hospital
+    "WGRPH",   # Wogera Primary Hospital
+    "AMDWPH",  # Amdework Primary Hospital
+    "KLLPH",   # Kellala Primary Hospital
+    "QZDPH",   # Queen Zewuditu Primary Hospital
+    "SHWRPH",  # Shewarobit Primary Hospital
+    "ATYPH",   # Ataye Primary Hospital
+    "DAMBPH",  # Dr Ambachew Primary Hospital
+    "ADBTPH",  # Andabet Primary Hospital
+})
+_O3_DHIS2_MIGRATED_CODES_UPPER = frozenset(c.upper() for c in O3_DHIS2_MIGRATED_FACILITY_CODES)
+
+
+def is_o3_dhis2_migrated_facility(facility_code: str) -> bool:
+    """Return True when an O3 facility previously used DHIS2 Tracker and requires 1000+MRN."""
+    cleaned = str(facility_code or "").strip()
+    if not cleaned:
+        return False
+    resolved = FACILITY_CODES.get(cleaned, cleaned).strip()
+    return bool(resolved and resolved.upper() in _O3_DHIS2_MIGRATED_CODES_UPPER)
+
+
+def normalize_o3_record_id_for_facility(org_unit_code: str, record_id: str) -> str:
+    """Rewrite legacy <Code>0000<6-digit MRN> to <Code>1000<6-digit MRN> for migrated O3 sites."""
+    import re
+    val = str(record_id or "").strip()
+    code = str(org_unit_code or "").strip()
+    if not val or not code:
+        return val
+    resolved = FACILITY_CODES.get(code, code).strip()
+    if not resolved or not is_o3_dhis2_migrated_facility(resolved):
+        return val
+    m = re.fullmatch(re.escape(resolved) + r"0(0{3}\d{6})", val, flags=re.IGNORECASE)
+    if m:
+        return f"{val[:len(resolved)]}1{m.group(1)}"
+    return val
 
 STAGE_NAME_ALIASES = {
     "Medication sheet": "Medication and intervention",

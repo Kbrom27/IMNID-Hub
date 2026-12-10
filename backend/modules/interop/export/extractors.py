@@ -81,8 +81,8 @@ def clean_mrn_identifier(raw_mrn: str) -> str:
     if m_hyphen:
         return m_hyphen.group(1)
 
-    # 2. Record ID format: facility code (letters) + 4 zeros + 6 digits (e.g. 'AxRH0000000001' -> '000001')
-    m_record = re.search(r"^[A-Za-z]+0{4}(\d{6})$", prefix_stripped)
+    # 2. Record ID format: facility code + 4 zeros (or 1000) + 6 digits (e.g. 'AxRH0000000001' -> '000001')
+    m_record = re.search(r"^[A-Za-z][A-Za-z0-9_]*?(?:0{4}|10{3})(\d{6})$", prefix_stripped)
     if m_record:
         return m_record.group(1)
 
