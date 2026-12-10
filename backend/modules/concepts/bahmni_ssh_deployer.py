@@ -4725,3 +4725,380 @@ def rollback_configs_via_ssh(
         "backup_dir": bdir,
         "restored_files": restored,
     }
+
+
+# ---------------------------------------------------------------------------
+# CM-17 Isolated Helpers: Bahmni `customDisplayControl/` SSH Fetch & Deploy
+# ---------------------------------------------------------------------------
+def _parse_kv_output(text: Optional[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for ln in (text or "").splitlines():
+        if "=" in ln:
+            k, v = ln.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _derive_custom_display_control_dir(clinical_dir: Optional[str]) -> Optional[str]:
+    """Derive `.../openmrs/apps/customDisplayControl` from a `.../openmrs/apps/clinical` directory.
+
+    Supports POSIX paths (`/var/www/bahmni_config/openmrs/apps/clinical`) and Windows paths
+    (`C:\\bahmni-config\\openmrs\\apps\\clinical`).
+    """
+    raw = (clinical_dir or "").strip()
+    if not raw:
+        return None
+    is_win = ("\\" in raw) and ("/" not in raw)
+    sep = "\\" if is_win else "/"
+    cleaned = raw.rstrip("\\/")
+    if not cleaned or cleaned in ("/", "\\"):
+        return None
+    idx = cleaned.rfind(sep)
+    if idx < 0:
+        return None
+    parent = cleaned[:idx]
+    if not parent:
+        return None
+    return f"{parent}{sep}customDisplayControl"
+
+
+def _validate_custom_control_relpath(relpath: str) -> str:
+    """Allow safe relative paths inside `customDisplayControl/` (e.g. `js/customControl.js`, `views/whoLabourCareGuide.html`)."""
+    cleaned = str(relpath or "").replace("\\", "/").strip().lstrip("/")
+    if not cleaned or ".." in cleaned.split("/"):
+        raise ValueError(f"Invalid customDisplayControl relative path: {relpath!r}")
+    parts = cleaned.split("/")
+    if len(parts) != 2 or parts[0] not in ("js", "views"):
+        raise ValueError(f"customDisplayControl file must live under js/ or views/: {relpath!r}")
+    if not re.match(r"^[A-Za-z0-9._-]+$", parts[1]):
+        raise ValueError(f"Invalid customDisplayControl filename: {relpath!r}")
+    return cleaned
+
+
+def fetch_custom_display_control_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    relpaths: Tuple[str, ...] = ("js/customControl.js",),
+    port: int = 22,
+    remote_clinical_dir: str = DEFAULT_CLINICAL_DIR,
+    timeout: int = 25,
+    deployment_type: Optional[str] = None,
+    docker_container: Optional[str] = None,
+) -> Tuple[Dict[str, Optional[str]], List[str]]:
+    """Read existing `openmrs/apps/customDisplayControl/<relpath>` files (e.g. `js/customControl.js`)
+    across CentOS Bare-Metal, Ubuntu Docker, and Windows Docker without failing if absent."""
+    safe_rels = [_validate_custom_control_relpath(rp) for rp in relpaths]
+    mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    clean_host = parse_ssh_host(host)
+    warnings: List[str] = []
+    results: Dict[str, Optional[str]] = {rp: None for rp in safe_rels}
+
+    if mode == "windows_docker":
+        local_mode = is_local_windows_docker(clean_host, "windows_docker")
+        eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        linux_fallback = False
+        with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 30), local_mode=local_mode) as cli:
+            tgt = _discover_windows_docker_target(cli, remote_clinical_dir=remote_clinical_dir, docker_container=docker_container)
+            if tgt.get("linux_fallback"):
+                linux_fallback = True
+            elif tgt.get("found"):
+                if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                    cdc_dir = _derive_custom_display_control_dir(tgt["host_dir"])
+                    if cdc_dir:
+                        for rp in safe_rels:
+                            win_rp = rp.replace("/", "\\")
+                            results[rp] = _win_read_b64_file(cli, f"{cdc_dir}\\{win_rp}")
+                elif tgt.get("container") and tgt.get("container_dir"):
+                    cdc_dir = _derive_custom_display_control_dir(tgt["container_dir"])
+                    if cdc_dir:
+                        for rp in safe_rels:
+                            results[rp] = _win_read_docker_cp_file(cli, tgt["container"], f"{cdc_dir}/{rp}")
+        if linux_fallback and not local_mode:
+            return fetch_custom_display_control_via_ssh(
+                host=host, username=username, password=password, relpaths=tuple(safe_rels),
+                port=port, remote_clinical_dir=remote_clinical_dir, timeout=timeout,
+                deployment_type="docker", docker_container=docker_container,
+            )
+        return results, warnings
+
+    if mode == "docker":
+        with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+            tgt = _discover_docker_target(cli, clean_host, remote_clinical_dir=remote_clinical_dir, docker_container=docker_container)
+            if not tgt["found"]:
+                return results, warnings
+            if tgt["host_dir"]:
+                cdc_dir = _derive_custom_display_control_dir(tgt["host_dir"])
+                use_sudo = bool(tgt["use_sudo_fs"] or (not tgt["is_root"] and tgt["can_sudo"]))
+                if cdc_dir:
+                    for rp in safe_rels:
+                        results[rp] = _read_host_file_with_sudo_fallback(cli, f"{cdc_dir}/{rp}", use_sudo=use_sudo)
+            elif tgt.get("container") and tgt.get("container_dir"):
+                cdc_dir = _derive_custom_display_control_dir(tgt["container_dir"])
+                if cdc_dir:
+                    for rp in safe_rels:
+                        results[rp] = _read_container_file(cli, tgt["container"], f"{cdc_dir}/{rp}", use_sudo_docker=tgt["use_sudo_docker"])
+        return results, warnings
+
+    # CentOS bare-metal (SFTP-only probe so root never executes unnecessary sudo on absent file)
+    rdir = _clean_remote_dir(remote_clinical_dir)
+    cdc_dir = _derive_custom_display_control_dir(rdir)
+    if cdc_dir:
+        with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+            for rp in safe_rels:
+                results[rp] = _read_host_file_with_sudo_fallback(cli, f"{cdc_dir}/{rp}", use_sudo=False)
+    return results, warnings
+
+
+def deploy_custom_display_control_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    files: Dict[str, str],
+    port: int = 22,
+    remote_clinical_dir: str = DEFAULT_CLINICAL_DIR,
+    timeout: int = 30,
+    deployment_type: Optional[str] = None,
+    docker_container: Optional[str] = None,
+    verify_base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Back up and deploy `openmrs/apps/customDisplayControl/` files (e.g. `js/customControl.js`,
+    `views/whoLabourCareGuide.html`) across CentOS Bare-Metal, Ubuntu Docker, and Windows Docker."""
+    clean_host = parse_ssh_host(host)
+    if not clean_host:
+        raise ValueError("SSH host/IP is required.")
+    if not files:
+        raise ValueError("No customDisplayControl files to deploy.")
+
+    validated: Dict[str, str] = {}
+    for rel, lp in files.items():
+        safe_rel = _validate_custom_control_relpath(rel)
+        if not lp or not os.path.isfile(lp):
+            continue
+        if os.path.getsize(lp) == 0:
+            raise ValueError(f"Refusing to deploy empty customDisplayControl file: {safe_rel}")
+        if safe_rel.endswith(".js"):
+            from backend.modules.concepts.bahmni_config_merger import validate_js_syntax
+            js_err = validate_js_syntax(lp)
+            if js_err:
+                raise ValueError(f"Refusing to deploy {safe_rel}: JS syntax error: {js_err}")
+        validated[safe_rel] = lp
+
+    if not validated:
+        raise ValueError("No readable customDisplayControl files found to deploy.")
+
+    mode = normalize_deployment_type(deployment_type, ssh_url=host, remote_dir=remote_clinical_dir)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    token = uuid.uuid4().hex[:8]
+    deployed_rels = list(validated.keys())
+    used_sudo = False
+    flushed_caches: List[str] = []
+
+    if mode == "windows_docker":
+        local_mode = is_local_windows_docker(clean_host, "windows_docker")
+        if not local_mode and not password:
+            raise ValueError("SSH password is required.")
+        eff_user = (username or "").strip() or (os.environ.get("USERNAME", "") or "local" if local_mode else "")
+        linux_fallback = False
+        effective_dir = ""
+        remote_backup_dir = ""
+        with _open_windows_docker_client(clean_host, eff_user, password, port=port, timeout=max(timeout, 35), local_mode=local_mode) as cli:
+            tgt = _discover_windows_docker_target(cli, remote_clinical_dir=remote_clinical_dir, docker_container=docker_container)
+            if tgt.get("linux_fallback"):
+                linux_fallback = True
+            else:
+                if not tgt.get("found"):
+                    raise RuntimeError("Could not locate Bahmni clinical configs on Windows Docker host.")
+                staged: Dict[str, str] = {}
+                for rel, lp in validated.items():
+                    sname = f"imnid_cdc_{token}_{rel.replace('/', '_')}"
+                    cli.upload_file(lp, sname)
+                    staged[rel] = sname
+                pairs_ps = ", ".join(f"@({_ps_quote(rel)}, {_ps_quote(sn)})" for rel, sn in staged.items())
+                if tgt["kind"] in ("windows_bind_mount", "windows_host") and tgt.get("host_dir"):
+                    cdc_dir = _derive_custom_display_control_dir(tgt["host_dir"])
+                    if not cdc_dir:
+                        raise RuntimeError(f"Could not derive customDisplayControl dir from {tgt['host_dir']}")
+                    ps = (
+                        "$ErrorActionPreference = 'Stop'\n"
+                        + _ps_resolve_stage_fn() + "\n"
+                        f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}\\customDisplayControl'\n"
+                        "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                        f"$cdir = {_ps_quote(cdc_dir)}\n"
+                        f"foreach ($pair in @({pairs_ps})) {{\n"
+                        "  $rel = $pair[0] -replace '/', '\\\\'; $sp = Resolve-ImnidStage $pair[1]\n"
+                        "  $dst = Join-Path $cdir $rel; $bk = Join-Path $bdir $rel\n"
+                        "  New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null\n"
+                        "  New-Item -ItemType Directory -Force -Path (Split-Path $bk -Parent) | Out-Null\n"
+                        "  if (Test-Path -LiteralPath $dst -PathType Leaf) { Copy-Item -LiteralPath $dst -Destination $bk -Force }\n"
+                        "  [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($sp))\n"
+                        "  Remove-Item -LiteralPath $sp -Force -ErrorAction SilentlyContinue\n"
+                        "}\n"
+                        "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                    )
+                    rc, out, err = _exec_powershell(cli, ps)
+                    if rc != 0:
+                        raise RuntimeError(f"Windows customDisplayControl deploy failed (exit {rc}): {(err or out).strip()}")
+                    effective_dir = cdc_dir
+                    kv = _parse_kv_output(out)
+                    remote_backup_dir = kv.get("BACKUP_DIR", "")
+                else:
+                    cname = tgt["container"]
+                    cdc_dir = _derive_custom_display_control_dir(tgt["container_dir"])
+                    if not cname or not cdc_dir:
+                        raise RuntimeError("Could not derive container customDisplayControl path.")
+                    ps = (
+                        "$ErrorActionPreference = 'Stop'\n"
+                        + _ps_resolve_stage_fn() + "\n"
+                        + _windows_find_docker_ps_snippet() + "\n"
+                        f"$bdir = Join-Path $env:USERPROFILE 'bahmni_config_backup_{ts}\\customDisplayControl'\n"
+                        "New-Item -ItemType Directory -Force -Path $bdir | Out-Null\n"
+                        f"$cname = {_ps_quote(cname)}; $cdir = {_ps_quote(cdc_dir)}\n"
+                        f"foreach ($pair in @({pairs_ps})) {{\n"
+                        "  $rel = $pair[0]; $sp = Resolve-ImnidStage $pair[1]; $sub = ($rel -split '/')[0]\n"
+                        "  $ErrorActionPreference = 'Continue'\n"
+                        "  & $dockerExe exec -u 0 $cname mkdir -p \"${cdir}/$sub\" 2>$null | Out-Null\n"
+                        "  & $dockerExe cp $sp \"${cname}:${cdir}/$rel\" 2>&1 | Out-Null; $cpRc = $LASTEXITCODE\n"
+                        "  if ($cpRc -ne 0) { throw \"docker cp $rel failed ($cpRc)\" }\n"
+                        "  & $dockerExe exec -u 0 $cname chmod 0644 \"${cdir}/$rel\" 2>$null | Out-Null\n"
+                        "  $ErrorActionPreference = 'Stop'\n"
+                        "  Remove-Item -LiteralPath $sp -Force -ErrorAction SilentlyContinue\n"
+                        "}\n"
+                        "Write-Output \"BACKUP_DIR=$bdir\"\n"
+                    )
+                    rc, out, err = _exec_powershell(cli, ps)
+                    if rc != 0:
+                        raise RuntimeError(f"Windows Docker container customDisplayControl deploy failed: {(err or out).strip()}")
+                    effective_dir = f"docker:{cname}:{cdc_dir}"
+                    kv = _parse_kv_output(out)
+                    remote_backup_dir = kv.get("BACKUP_DIR", "")
+        if linux_fallback:
+            res = deploy_custom_display_control_via_ssh(
+                host=host, username=username, password=password, files=validated,
+                port=port, remote_clinical_dir=remote_clinical_dir, timeout=timeout,
+                deployment_type="docker", docker_container=docker_container, verify_base_url=verify_base_url,
+            )
+            res["deployment_type"] = "windows_docker"
+            return res
+        return {
+            "ok": True,
+            "deployment_type": "windows_docker",
+            "host": clean_host,
+            "remote_custom_dir": effective_dir,
+            "remote_backup_dir": remote_backup_dir,
+            "deployed_files": deployed_rels,
+            "used_sudo": False,
+        }
+
+    with _SSHClient(clean_host, username.strip(), password, port=port, timeout=timeout) as cli:
+        staged_linux: Dict[str, str] = {}
+        for rel, lp in validated.items():
+            tmp_p = f"/tmp/imnid_cdc_{token}_{rel.replace('/', '_')}"
+            cli.upload_file(lp, tmp_p)
+            staged_linux[rel] = tmp_p
+
+        if mode == "docker":
+            tgt = _discover_docker_target(cli, clean_host, remote_clinical_dir=remote_clinical_dir, docker_container=docker_container)
+            if not tgt["found"]:
+                raise RuntimeError(f"Could not locate Bahmni clinical configs on Docker host {clean_host}.")
+            rc_b, out_b, _ = cli.exec(f"BDIR=\"$HOME/bahmni_config_backup_{ts}/customDisplayControl\"; mkdir -p \"$BDIR/js\" \"$BDIR/views\"; echo BACKUP_DIR=$BDIR")
+            remote_backup_dir = _parse_kv_output(out_b).get("BACKUP_DIR", f"/tmp/bahmni_config_backup_{ts}/customDisplayControl")
+            qbdir = shlex.quote(remote_backup_dir)
+
+            if tgt["host_dir"]:
+                cdc_dir = _derive_custom_display_control_dir(tgt["host_dir"])
+                if not cdc_dir:
+                    raise RuntimeError(f"Could not derive customDisplayControl dir from {tgt['host_dir']}")
+                qcdc = shlex.quote(cdc_dir)
+                use_sudo = (not tgt["is_root"]) and (not tgt["can_write_direct"])
+                used_sudo = use_sudo
+                cmds = [f"mkdir -p {qcdc}/js {qcdc}/views {qbdir}/js {qbdir}/views"]
+                for rel, tmp_p in staged_linux.items():
+                    qrel = shlex.quote(rel)
+                    qtmp = shlex.quote(tmp_p)
+                    cmds.append(
+                        f"if [ -f {qcdc}/{qrel} ]; then cp -a {qcdc}/{qrel} {qbdir}/{qrel} 2>/dev/null || true; fi; "
+                        f"cat {qtmp} > {qcdc}/{qrel} && chmod 0644 {qcdc}/{qrel} 2>/dev/null || true; "
+                        f"rm -f {qtmp}"
+                    )
+                rc_d, out_d, err_d = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+                if rc_d != 0:
+                    raise RuntimeError(f"Ubuntu Docker customDisplayControl deploy failed (exit {rc_d}): {(err_d or out_d).strip()}")
+                effective_dir = cdc_dir
+            else:
+                cname = tgt["container"]
+                cdc_dir = _derive_custom_display_control_dir(tgt["container_dir"])
+                if not cname or not cdc_dir:
+                    raise RuntimeError("Could not derive container customDisplayControl dir.")
+                qc = shlex.quote(cname)
+                qcdc = shlex.quote(cdc_dir)
+                use_sudo = bool(tgt["use_sudo_docker"])
+                used_sudo = use_sudo
+                cmds = [f"docker exec -u 0 {qc} mkdir -p {qcdc}/js {qcdc}/views"]
+                for rel, tmp_p in staged_linux.items():
+                    qtmp = shlex.quote(tmp_p)
+                    cmds.append(
+                        f"docker cp {shlex.quote(f'{cname}:{cdc_dir}/{rel}')} {shlex.quote(f'{remote_backup_dir}/{rel}')} 2>/dev/null || true; "
+                        f"chmod 0644 {qtmp} 2>/dev/null || true; "
+                        f"docker cp {qtmp} {shlex.quote(f'{cname}:{cdc_dir}/{rel}')} && "
+                        f"(docker exec -u 0 {qc} chmod 0644 {shlex.quote(f'{cdc_dir}/{rel}')} 2>/dev/null || true); "
+                        f"rm -f {qtmp}"
+                    )
+                rc_d, out_d, err_d = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+                if rc_d != 0:
+                    raise RuntimeError(f"Ubuntu Docker container customDisplayControl deploy failed (exit {rc_d}): {(err_d or out_d).strip()}")
+                effective_dir = f"docker:{cname}:{cdc_dir}"
+
+            flushed_caches = _flush_docker_proxy_caches(cli, tgt.get("containers_seen") or [], bool(tgt.get("use_sudo_docker")))
+            return {
+                "ok": True,
+                "deployment_type": "docker",
+                "host": clean_host,
+                "remote_custom_dir": effective_dir,
+                "remote_backup_dir": remote_backup_dir,
+                "deployed_files": deployed_rels,
+                "used_sudo": used_sudo,
+                "proxy_cache_flushed": flushed_caches,
+            }
+
+        # CentOS Bare-Metal
+        rdir = _clean_remote_dir(remote_clinical_dir)
+        cdc_dir = _derive_custom_display_control_dir(rdir)
+        if not cdc_dir:
+            raise RuntimeError(f"Could not derive customDisplayControl dir from {rdir}")
+        qdir = shlex.quote(rdir)
+        qcdc = shlex.quote(cdc_dir)
+        rc_p, out_p, _ = cli.exec(
+            f"echo UID_NUM=$(id -u); [ -w {qdir} ] && echo CAN_WRITE=1 || echo CAN_WRITE=0; "
+            f"BDIR=\"$HOME/bahmni_config_backup_{ts}/customDisplayControl\"; mkdir -p \"$BDIR/js\" \"$BDIR/views\"; echo BACKUP_DIR=$BDIR"
+        )
+        kv_p = _parse_kv_output(out_p)
+        remote_backup_dir = kv_p.get("BACKUP_DIR", f"/root/bahmni_config_backup_{ts}/customDisplayControl")
+        qbdir = shlex.quote(remote_backup_dir)
+        use_sudo = (kv_p.get("UID_NUM") != "0") and (kv_p.get("CAN_WRITE") != "1")
+        used_sudo = use_sudo
+
+        cmds = [f"mkdir -p {qcdc}/js {qcdc}/views {qbdir}/js {qbdir}/views"]
+        for rel, tmp_p in staged_linux.items():
+            qrel = shlex.quote(rel)
+            qtmp = shlex.quote(tmp_p)
+            cmds.append(
+                f"if [ -f {qcdc}/{qrel} ]; then cp -a {qcdc}/{qrel} {qbdir}/{qrel} 2>/dev/null || true; fi; "
+                f"cat {qtmp} > {qcdc}/{qrel} && chmod 0644 {qcdc}/{qrel} 2>/dev/null || true; "
+                f"rm -f {qtmp}"
+            )
+        cmds.append(f"command -v restorecon >/dev/null 2>&1 && restorecon -RF {qcdc} 2>/dev/null || true")
+        cmds.append(_build_centos_cache_flush_cmd())
+        rc_d, out_d, err_d = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
+        if rc_d != 0:
+            raise RuntimeError(f"CentOS customDisplayControl deploy failed (exit {rc_d}): {(err_d or out_d).strip()}")
+
+        return {
+            "ok": True,
+            "deployment_type": "centos",
+            "host": clean_host,
+            "remote_custom_dir": cdc_dir,
+            "remote_backup_dir": remote_backup_dir,
+            "deployed_files": deployed_rels,
+            "used_sudo": used_sudo,
+        }

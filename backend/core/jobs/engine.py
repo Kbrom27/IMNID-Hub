@@ -197,9 +197,10 @@ class JobContext:
 
     def cancel(self):
         self.cancel_event.set()
-        self.status = "canceled"
-        self.message = "Job canceled by operator"
-        self.completed_at = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self.status = "canceled"
+            self.message = "Job canceled by operator"
+            self.completed_at = datetime.now(timezone.utc).isoformat()
         self.log("Job cancellation requested by user", level="WARN")
         self._persist()
 
@@ -236,13 +237,14 @@ class JobContext:
 
     def to_dict(self) -> Dict[str, Any]:
         with self._lock:
-            is_terminal_fail = self.status in ("failed", "canceled")
+            status = self.status
+            is_terminal_fail = status in ("failed", "canceled")
             ckpt_sum = self.checkpoint.summary() if self.checkpoint else None
             return {
                 "id": self.job_id,
                 "module": self.module,
                 "action": self.action,
-                "status": self.status,
+                "status": status,
                 "progress": self.progress,
                 "total": self.total,
                 "success_count": self.success_count,
@@ -404,27 +406,46 @@ class JobEngine:
                         ctx.meta["counters"] = ctx.artifacts["counters"]
 
                     if not ctx.is_canceled() and ctx.status != "failed":
-                        ctx.status = "completed"
-                        ctx.progress = 100
-                        if not ctx.message or ctx.message == "Processing...":
-                            ctx.message = "Job finished successfully"
-                        if not ctx.result_file and "output_file" in ctx.artifacts:
-                            ctx.result_file = str(ctx.artifacts["output_file"])
                         ctx.log("Job finished successfully.")
                         ctx.checkpoint.clear()
+                        with ctx._lock:
+                            ctx.status = "completed"
+                            ctx.progress = 100
+                            if not ctx.message or ctx.message == "Processing...":
+                                ctx.message = "Job finished successfully"
+                            if not ctx.result_file and "output_file" in ctx.artifacts:
+                                ctx.result_file = str(ctx.artifacts["output_file"])
                 except Exception as ex:
-                    if ctx.is_canceled() or type(ex).__name__ == "PipelineCancelledError":
-                        ctx.status = "canceled"
-                        ctx.message = "Job canceled by operator"
+                    canceled = ctx.is_canceled() or type(ex).__name__ == "PipelineCancelledError"
+                    if canceled:
                         ctx.log(f"Execution stopped cleanly after cancellation: {ex}", level="WARN")
                     else:
-                        ctx.status = "failed"
-                        ctx.message = f"Execution error: {str(ex)}"
                         ctx.add_error(f"Unhandled exception: {str(ex)}")
                         ctx.log(f"Execution aborted: {ex}", level="ERROR")
+                    try:
+                        cur_st = ctx.checkpoint.get_state()
+                        ctx.checkpoint.save_state(
+                            stage=cur_st.get("stage") or "interrupted",
+                            items_done=max(
+                                int(cur_st.get("items_done") or 0),
+                                int(ctx.success_count or 0),
+                            ),
+                            total=max(
+                                int(cur_st.get("total") or 0),
+                                int(ctx.total or 0),
+                            ),
+                        )
+                    except Exception:
+                        pass
+                    with ctx._lock:
+                        ctx.status = "canceled" if canceled else "failed"
+                        ctx.message = "Job canceled by operator" if canceled else f"Execution error: {str(ex)}"
                 finally:
-                    ctx.completed_at = datetime.now(timezone.utc).isoformat()
-                    if ctx.status in ("failed", "canceled"):
+                    with ctx._lock:
+                        if not ctx.completed_at:
+                            ctx.completed_at = datetime.now(timezone.utc).isoformat()
+                        final_status = ctx.status
+                    if final_status in ("failed", "canceled"):
                         try:
                             cur_st = ctx.checkpoint.get_state()
                             ctx.checkpoint.save_state(

@@ -2718,7 +2718,9 @@ def run_legacy21_tabular_import_worker(
         DEFAULT_CLINICAL_DIR,
         DEFAULT_DOCKER_DIR,
         deploy_clinical_files_via_ssh,
+        deploy_custom_display_control_via_ssh,
         fetch_clinical_files_via_ssh,
+        fetch_custom_display_control_via_ssh,
         is_local_windows_docker,
         normalize_deployment_type,
         parse_ssh_target,
@@ -2871,7 +2873,10 @@ def run_legacy21_tabular_import_worker(
         existing_app_text: Optional[str] = None
         existing_dash_text: Optional[str] = None
         existing_fc_text: Optional[str] = None
+        existing_cdc_js: Optional[str] = None
         config_source_desc = ""
+
+        want_interactive_cdc = (table_widget_mode or "primary").strip().lower() in ("interactive_html", "interactive_both")
 
         if ssh_available and deploy_configs_ssh:
             try:
@@ -2891,11 +2896,27 @@ def run_legacy21_tabular_import_worker(
                 existing_app_text = fetched.get("app.json")
                 existing_dash_text = fetched.get("dashboard.json")
                 existing_fc_text = fetched.get("formConditions.js")
+                if want_interactive_cdc:
+                    try:
+                        cdc_fetched, _ = fetch_custom_display_control_via_ssh(
+                            host=eff_ssh_host,
+                            username=eff_ssh_user,
+                            password=eff_ssh_password,
+                            relpaths=("js/customControl.js",),
+                            port=eff_ssh_port,
+                            remote_clinical_dir=eff_ssh_remote_dir,
+                            deployment_type=deploy_mode,
+                            docker_container=docker_container,
+                        )
+                        existing_cdc_js = cdc_fetched.get("js/customControl.js")
+                    except Exception as cdc_f_exc:
+                        ctx.log(f"NOTE: Could not pre-fetch existing customControl.js ({cdc_f_exc}); will create fresh customControl.js.")
                 if existing_app_text is not None or existing_dash_text is not None:
                     config_source_desc = f"Fetched via SSH [{platform_label}] from {eff_ssh_user}@{eff_ssh_host}:{eff_ssh_remote_dir}"
                     ctx.log(
                         f"Fetched clinical configs via SSH: app.json={'yes' if existing_app_text else 'no'}, "
                         f"dashboard.json={'yes' if existing_dash_text else 'no'}"
+                        + (f", customControl.js={'yes' if existing_cdc_js else 'new'}" if want_interactive_cdc else "")
                     )
             except Exception as f_exc:
                 ctx.log(f"WARNING: SSH config pre-fetch failed ({f_exc}); will fall back to HTTP(S) config fetch.")
@@ -2964,6 +2985,7 @@ def run_legacy21_tabular_import_worker(
                 existing_app_text=existing_app_text,
                 existing_dashboard_text=existing_dash_text,
                 existing_fc_text=existing_fc_text,
+                existing_custom_control_js=existing_cdc_js,
                 config_source_description=config_source_desc,
                 log_fn=_tab_log,
                 cancel_fn=lambda: ctx.is_canceled(),
@@ -3029,6 +3051,39 @@ def run_legacy21_tabular_import_worker(
                     if dep.get("persistence_warning"):
                         ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
                         _append_summary_line(job_dest_dir / "summary.txt", f"NOTE (Docker): {dep['persistence_warning']}")
+
+                    # Deploy Interactive WHO LCG customDisplayControl files (views/ + js/) if generated
+                    cdc_files_to_deploy: Dict[str, str] = {}
+                    if t_res.lcg_html_path and os.path.isfile(t_res.lcg_html_path):
+                        cdc_files_to_deploy["views/whoLabourCareGuide.html"] = t_res.lcg_html_path
+                    if t_res.lcg_custom_js_path and os.path.isfile(t_res.lcg_custom_js_path):
+                        cdc_files_to_deploy["js/customControl.js"] = t_res.lcg_custom_js_path
+                    if cdc_files_to_deploy:
+                        ctx.update_progress(
+                            95,
+                            100,
+                            f"Deploying Interactive WHO LCG customDisplayControl to {eff_ssh_host} ({platform_label})...",
+                        )
+                        cdc_dep = deploy_custom_display_control_via_ssh(
+                            host=eff_ssh_host,
+                            username=eff_ssh_user,
+                            password=eff_ssh_password,
+                            files=cdc_files_to_deploy,
+                            port=eff_ssh_port,
+                            remote_clinical_dir=eff_ssh_remote_dir,
+                            deployment_type=deploy_mode,
+                            docker_container=docker_container,
+                            verify_base_url=base_url,
+                        )
+                        ctx.artifacts["custom_control_deployment"] = cdc_dep
+                        dep["deployed_files"] = list(dep.get("deployed_files") or []) + list(cdc_dep.get("deployed_files") or [])
+                        cdc_line = (
+                            f"SSH customDisplayControl deploy [{platform_label}] succeeded on "
+                            f"{cdc_dep['host']}:{cdc_dep['remote_custom_dir']} ({', '.join(cdc_dep['deployed_files'])}) "
+                            f"| backup: {cdc_dep.get('remote_backup_dir') or 'n/a'}"
+                        )
+                        ctx.log(cdc_line)
+                        _append_summary_line(job_dest_dir / "summary.txt", cdc_line)
                 except Exception as dep_exc:
                     warn_msg = (
                         f"WARNING: Tabular concepts/configs were prepared, but SSH deploy failed: {dep_exc}. "
@@ -3041,6 +3096,8 @@ def run_legacy21_tabular_import_worker(
         config_dir = job_dest_dir / "config"
         merged_dir = config_dir / "merged"
         backup_dir = config_dir / "backup"
+        forms2_dir = config_dir / "forms2"
+        cdc_root_dir = config_dir / "customDisplayControl"
 
         produced_files = sorted(
             list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt")),
@@ -3049,13 +3106,18 @@ def run_legacy21_tabular_import_worker(
         config_files = sorted([f for f in config_dir.iterdir() if f.is_file()], key=lambda p: p.name) if config_dir.is_dir() else []
         merged_files = sorted([f for f in merged_dir.iterdir() if f.is_file()], key=lambda p: p.name) if merged_dir.is_dir() else []
         backup_files = sorted([f for f in backup_dir.iterdir() if f.is_file()], key=lambda p: p.name) if backup_dir.is_dir() else []
+        forms2_files = sorted([f for f in forms2_dir.iterdir() if f.is_file()], key=lambda p: p.name) if forms2_dir.is_dir() else []
+        cdc_files = sorted([f for f in cdc_root_dir.rglob("*") if f.is_file()], key=lambda p: str(p)) if cdc_root_dir.is_dir() else []
 
         prefix = f"legacy21_tabular_{ctx.job_id}"
+        cdc_rels = [f"config/customDisplayControl/{f.relative_to(cdc_root_dir).as_posix()}" for f in cdc_files]
         ctx.artifacts["files"] = (
             [f.name for f in produced_files]
             + [f"config/{f.name}" for f in config_files]
             + [f"config/merged/{f.name}" for f in merged_files]
             + [f"config/backup/{f.name}" for f in backup_files]
+            + [f"config/forms2/{f.name}" for f in forms2_files]
+            + cdc_rels
         )
         if config_files:
             ctx.artifacts["config_files"] = [{"name": f.name, "path": f"{prefix}/config/{f.name}"} for f in config_files]
@@ -3063,12 +3125,18 @@ def run_legacy21_tabular_import_worker(
             ctx.artifacts["merged_config_files"] = [{"name": f.name, "path": f"{prefix}/config/merged/{f.name}"} for f in merged_files]
         if backup_files:
             ctx.artifacts["backup_config_files"] = [{"name": f.name, "path": f"{prefix}/config/backup/{f.name}"} for f in backup_files]
+        if forms2_files:
+            ctx.artifacts["forms2_files"] = [{"name": f.name, "path": f"{prefix}/config/forms2/{f.name}"} for f in forms2_files]
+        if cdc_files:
+            ctx.artifacts["custom_display_control_files"] = [{"name": rel, "path": f"{prefix}/{rel}"} for rel in cdc_rels]
 
         all_output_files = (
             [{"rel": f.name, "path": f"{prefix}/{f.name}"} for f in produced_files]
             + [{"rel": f"config/{f.name}", "path": f"{prefix}/config/{f.name}"} for f in config_files]
             + [{"rel": f"config/merged/{f.name}", "path": f"{prefix}/config/merged/{f.name}"} for f in merged_files]
             + [{"rel": f"config/backup/{f.name}", "path": f"{prefix}/config/backup/{f.name}"} for f in backup_files]
+            + [{"rel": f"config/forms2/{f.name}", "path": f"{prefix}/config/forms2/{f.name}"} for f in forms2_files]
+            + [{"rel": rel, "path": f"{prefix}/{rel}"} for rel in cdc_rels]
         )
         ctx.artifacts["output_files"] = all_output_files
 

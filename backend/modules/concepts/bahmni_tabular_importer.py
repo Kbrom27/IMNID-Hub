@@ -681,6 +681,11 @@ class TabularImportResult:
     backup_app_path: Optional[str] = None
     backup_dashboard_path: Optional[str] = None
     backup_fc_path: Optional[str] = None
+    lcg_html_path: Optional[str] = None
+    lcg_custom_js_path: Optional[str] = None
+    lcg_custom_js_backup_path: Optional[str] = None
+    forms2_json_path: Optional[str] = None
+    forms2_translations_path: Optional[str] = None
     merge_report_path: Optional[str] = None
     summary_path: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
@@ -709,6 +714,7 @@ def run_tabular_import(
     existing_app_text: Optional[str] = None,
     existing_dashboard_text: Optional[str] = None,
     existing_fc_text: Optional[str] = None,
+    existing_custom_control_js: Optional[str] = None,
     config_source_description: str = "",
     log_fn: Optional[Callable[[str], None]] = None,
     cancel_fn: Optional[Callable[[], bool]] = None,
@@ -890,19 +896,45 @@ def run_tabular_import(
         bci.CANCEL_HOOK = prev_cancel
 
     # 3. Extract / synthesize & rename-adapt tabular config snippets
-    dashboard_sections: Dict[str, Dict[str, Any]] = (
-        extract_dashboard_sections(pkg_cfgs.dashboard_raw, table_widget_mode)
-        if pkg_cfgs.dashboard_raw
-        else {}
+    mode_norm = (table_widget_mode or "primary").strip().lower()
+    want_interactive_html = mode_norm in ("interactive_html", "interactive_both")
+    std_widget_mode = "primary" if mode_norm == "interactive_both" else (
+        "primary" if mode_norm == "interactive_html" else mode_norm
     )
+
+    from backend.modules.concepts.bahmni_lcg_builder import (
+        build_lcg_custom_dashboard_section,
+        build_lcg_forms2_json,
+        is_lcg_package,
+        merge_custom_control_js,
+        render_lcg_html_template,
+        resolve_lcg_concept_map,
+    )
+
+    # Detect whether this package is WHO LCG (works in BOTH Full Import and Config-Only modes)
+    pkg_concept_names: List[str] = list(pkg_cfgs.concept_set_ui.keys())
+    if plan is None:
+        try:
+            scan_notes: List[Dict[str, str]] = []
+            scanned_rows = bci.scan_folder(str(folder_path), scan_notes)
+            pkg_concept_names.extend(r.name for r in scanned_rows if getattr(r, "name", None))
+        except Exception:
+            pass
+    lcg_detected = is_lcg_package(plan=plan, concept_names=pkg_concept_names)
+
+    dashboard_sections: Dict[str, Dict[str, Any]] = {}
+    if not want_interactive_html or mode_norm == "interactive_both" or not lcg_detected:
+        if pkg_cfgs.dashboard_raw:
+            dashboard_sections = extract_dashboard_sections(pkg_cfgs.dashboard_raw, std_widget_mode)
+
     concept_set_ui: Dict[str, Any] = dict(pkg_cfgs.concept_set_ui)
 
-    if plan is not None and (not concept_set_ui or not dashboard_sections):
+    if plan is not None and (not concept_set_ui or (not dashboard_sections and (not want_interactive_html or not lcg_detected))):
         synth_ui, synth_dash = synthesize_tabular_configs_from_plan(
             plan,
             need_ui=not concept_set_ui,
-            need_dashboard=not dashboard_sections,
-            table_widget_mode=table_widget_mode,
+            need_dashboard=not dashboard_sections and (not want_interactive_html or not lcg_detected),
+            table_widget_mode=std_widget_mode,
         )
         if not concept_set_ui and synth_ui:
             concept_set_ui = synth_ui
@@ -925,6 +957,70 @@ def run_tabular_import(
         if dashboard_sections
         else {}
     )
+
+    # 3b. Generate Interactive WHO LCG HTML/JS Custom Display Control + Native Forms 2.0 JSON
+    lcg_concept_map: Optional[Dict[str, Dict[str, str]]] = None
+    if lcg_detected:
+        lcg_concept_map = resolve_lcg_concept_map(plan=plan, rename_map=rename_map)
+
+        # Always generate Forms 2.0 (Form Builder) multi-column JSON for LCG packages
+        forms2_dir = os.path.join(config_dir, "forms2")
+        os.makedirs(forms2_dir, exist_ok=True)
+        f2_json, f2_trans = build_lcg_forms2_json(lcg_concept_map)
+        f2_path = os.path.join(forms2_dir, "WHO_Labour_Care_Guide_Form2.json")
+        f2_tr_path = os.path.join(forms2_dir, "WHO_Labour_Care_Guide_translations_en.json")
+        _atomic_write_text(f2_path, json.dumps(f2_json, indent=2, ensure_ascii=False) + "\n")
+        _atomic_write_text(f2_tr_path, json.dumps(f2_trans, indent=2, ensure_ascii=False) + "\n")
+        res.forms2_json_path = f2_path
+        res.forms2_translations_path = f2_tr_path
+        _log(
+            "Generated Bahmni Forms 2.0 JSON (config/forms2/WHO_Labour_Care_Guide_Form2.json) "
+            "— ready for import in /implementer-interface Form Builder."
+        )
+
+        if want_interactive_html:
+            cdc_dir = os.path.join(config_dir, "customDisplayControl")
+            cdc_views_dir = os.path.join(cdc_dir, "views")
+            cdc_js_dir = os.path.join(cdc_dir, "js")
+            os.makedirs(cdc_views_dir, exist_ok=True)
+            os.makedirs(cdc_js_dir, exist_ok=True)
+
+            html_path = os.path.join(cdc_views_dir, "whoLabourCareGuide.html")
+            _atomic_write_text(html_path, render_lcg_html_template())
+            res.lcg_html_path = html_path
+
+            if existing_custom_control_js is not None:
+                os.makedirs(backup_dir, exist_ok=True)
+                b_cdc = os.path.join(backup_dir, "customControl.js")
+                _atomic_write_text(b_cdc, existing_custom_control_js)
+                res.lcg_custom_js_backup_path = b_cdc
+
+            merged_cdc_js, cdc_action = merge_custom_control_js(existing_custom_control_js, lcg_concept_map)
+            js_path = os.path.join(cdc_js_dir, "customControl.js")
+            _atomic_write_text(js_path, merged_cdc_js)
+            js_err = validate_js_syntax(js_path)
+            if js_err:
+                raise ValueError(f"Generated customControl.js failed JS syntax validation: {js_err}")
+            res.lcg_custom_js_path = js_path
+            _log(
+                f"Prepared Interactive WHO LCG Custom Display Control "
+                f"(views/whoLabourCareGuide.html + js/customControl.js [{cdc_action}])."
+            )
+
+            custom_sec = build_lcg_custom_dashboard_section(
+                lcg_concept_map,
+                title=(dedicated_tab_title or "").strip() or "WHO Labour Care Guide",
+                display_order=3,
+            )
+            # Place Interactive HTML section first (plus obsToObsFlowSheet if interactive_both)
+            combined_dash = dict(custom_sec)
+            combined_dash.update(adapted_dashboard)
+            adapted_dashboard = combined_dash
+    elif want_interactive_html:
+        res.warnings.append(
+            "Interactive WHO LCG HTML mode was selected, but package is not WHO LCG; "
+            "fell back to standard obsToObsFlowSheet dashboard table."
+        )
 
     if adapted_ui:
         ui_out = os.path.join(config_dir, "conceptSetUI.json")
@@ -1158,6 +1254,16 @@ def run_tabular_import(
     if fc_stats:
         summary_lines.append(
             f"  merged formConditions.js: {fc_stats['existing_count']} existing + {fc_stats['imnid_count']} package rules"
+        )
+    if res.lcg_html_path and res.lcg_custom_js_path:
+        summary_lines.append(
+            "  Interactive WHO LCG Custom Display Control: config/customDisplayControl/views/whoLabourCareGuide.html "
+            "+ config/customDisplayControl/js/customControl.js"
+        )
+    if res.forms2_json_path:
+        summary_lines.append(
+            "  Bahmni Forms 2.0 (Form Builder) JSON: config/forms2/WHO_Labour_Care_Guide_Form2.json "
+            "(importable via /implementer-interface)"
         )
 
     if res.warnings:

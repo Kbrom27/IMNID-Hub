@@ -155,8 +155,8 @@ const Legacy21ToolsPage = () => {
     cm17_output_dir: '/data/exports/legacy-tabular-import',
     cm17_add_to_obs_templates: true,
     cm17_auto_allow_decimal: true,
-    cm17_table_widget_mode: 'primary',
-    cm17_dashboard_tab_placement: 'general',
+    cm17_table_widget_mode: 'interactive_html',
+    cm17_dashboard_tab_placement: 'dedicated',
     cm17_dedicated_tab_title: '',
     cm17_deploy_configs_ssh: true,
     cm17_delay_ms: 200,
@@ -2296,13 +2296,13 @@ const Legacy21ToolsPage = () => {
                   </div>
                 </div>
 
-                {/* Table View & Dashboard Layout Configuration (Progressive Disclosure) */}
+                {/* Table View & Dashboard Layout Configuration */}
                 <details
-                  open={inputs.cm17_table_widget_mode !== 'primary' || inputs.cm17_dashboard_tab_placement !== 'general' || Boolean(inputs.cm17_dedicated_tab_title)}
+                  open={true}
                   className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40"
                 >
                   <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                    <span>Advanced Table View &amp; Dashboard Placement (clinical/dashboard.json)</span>
+                    <span>Tabular LCG View &amp; Dashboard Placement (HTML Grid + Forms 2.0 + dashboard.json)</span>
                     <span className="font-mono text-[11px] font-normal normal-case text-slate-500 dark:text-slate-400">
                       widget={inputs.cm17_table_widget_mode} · tab={inputs.cm17_dashboard_tab_placement}
                     </span>
@@ -2311,17 +2311,24 @@ const Legacy21ToolsPage = () => {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Dashboard Table Widget Type
+                        Tabular Form &amp; Dashboard Widget Mode
                       </label>
                       <select
                         value={inputs.cm17_table_widget_mode}
                         onChange={(e) => handleInputChange('cm17_table_widget_mode', e.target.value)}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
-                        <option value="primary">Primary: obsToObsFlowSheet (Pivoted Time Columns — Recommended)</option>
+                        <option value="interactive_html">Interactive WHO LCG HTML Grid + Forms 2.0 JSON (Recommended)</option>
+                        <option value="interactive_both">Interactive WHO LCG HTML Grid + obsToObsFlowSheet + Forms 2.0 JSON</option>
+                        <option value="primary">Standard: obsToObsFlowSheet (Pivoted Time Columns + Forms 2.0 JSON)</option>
                         <option value="fallback">Fallback: flowSheet (Grouped by ObsTime)</option>
-                        <option value="both">Install Both Widgets (obsToObsFlowSheet + flowSheet)</option>
+                        <option value="both">Install Both Standard Widgets (obsToObsFlowSheet + flowSheet)</option>
                       </select>
+                      {(inputs.cm17_table_widget_mode === 'interactive_html' || inputs.cm17_table_widget_mode === 'interactive_both') && (
+                        <p className="text-[11px] text-teal-700 dark:text-teal-300">
+                          Deploys an interactive WHO Labour Care Guide HTML/JS grid (Hr 1–12 + 2nd Stage, Alert circling, Cervix X / Descent O plot, inline Add/Edit &amp; Print) via <code>customDisplayControl</code> AND bundles a Form Builder 2.0 JSON in <code>config/forms2/</code>.
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2332,8 +2339,8 @@ const Legacy21ToolsPage = () => {
                         onChange={(e) => handleInputChange('cm17_dashboard_tab_placement', e.target.value)}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
+                        <option value="dedicated">Dedicated Full-Page Dashboard Tab (Recommended for LCG Grid)</option>
                         <option value="general">Default General Dashboard Tab (general.sections)</option>
-                        <option value="dedicated">Dedicated Full-Page Dashboard Tab</option>
                         <option value="both">Both General Tab &amp; Dedicated Tab</option>
                       </select>
                     </div>
