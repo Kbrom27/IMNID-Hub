@@ -555,10 +555,15 @@ def build_attribute_payload(
                 raw_value = extract_row_value(row, "gender")
             elif norm_attr in ("age", "maternal age"):
                 raw_value = extract_row_value(row, "age")
-            elif norm_attr in ("mothers phone number", "primary contact"):
+            elif norm_attr in ("mothers phone number", "mother phone number", "primary contact"):
                 raw_value = extract_row_value(row, "primary_contact")
-            elif norm_attr in ("mothers adress", "mothers address", "address"):
-                raw_value = extract_row_value(row, "address1")
+            elif "adress" in norm_attr or "address" in norm_attr:
+                raw_value = (
+                    extract_row_value(row, "address1")
+                    or extract_row_value(row, "city_village")
+                    or extract_row_value(row, "address2")
+                    or extract_row_value(row, "county_district")
+                )
         discarded_parts: List[str] = []
         value = normalize_import_value(
             raw_value,

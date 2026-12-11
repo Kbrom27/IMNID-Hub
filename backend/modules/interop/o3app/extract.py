@@ -35,6 +35,7 @@ try:
         get_root_obs,
         is_on_or_after_visit,
         normalize_date_filter,
+        preferred_address_line,
         safe_dict,
         sanitize_filename,
         validate_date_range,
@@ -57,6 +58,7 @@ except ImportError:
         get_root_obs,
         is_on_or_after_visit,
         normalize_date_filter,
+        preferred_address_line,
         safe_dict,
         sanitize_filename,
         validate_date_range,
@@ -374,7 +376,7 @@ def extract_maternal_data_for_newborn(
     mother_reg = str(pref_addr.get("stateProvince") or "").strip()
     mother_zone = str(pref_addr.get("countyDistrict") or "").strip()
     mother_wereda = str(pref_addr.get("cityVillage") or "").strip()
-    mother_kebele = str(pref_addr.get("address1") or pref_addr.get("address2") or "").strip()
+    mother_kebele = preferred_address_line(pref_addr)
 
     mother_phone2 = attr_value(mother_person, "secondaryContact")
 
@@ -734,7 +736,7 @@ def build_o3_patient_row(
         str(person.get("birthdate") or ""),
         str(person.get("deathDate") or ""),
         str(cause_of_death or ""),
-        str(preferred_address.get("address1") or ""),
+        preferred_address_line(preferred_address),
         str(preferred_address.get("address2") or ""),
         str(preferred_address.get("address3") or ""),
         str(preferred_address.get("cityVillage") or ""),

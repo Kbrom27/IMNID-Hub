@@ -311,6 +311,42 @@ def _extract_bad_uids_from_report(report: Dict[str, Any]) -> Set[str]:
     return bad
 
 
+_TET_MANDATORY_RE = re.compile(r"is mandatory in tracked entity type", re.IGNORECASE)
+_CASCADE_PERSIST_RE = re.compile(r"cannot be persisted because", re.IGNORECASE)
+
+
+def _is_tet_mandatory_only_rejection(reports: Sequence[Dict[str, Any]]) -> bool:
+    """
+    True when DHIS2 2.41 /api/tracker rejected an entity ONLY because TrackedEntityType-level
+    mandatory attributes were absent (plus the cascading enrollment/event "cannot be persisted"
+    messages). The legacy /api/trackedEntityInstances endpoint historically accepted these rows,
+    so such rows are eligible for a transparent legacy fallback.
+    """
+    saw_mandatory = False
+    for rep in reports or []:
+        msg = str(rep.get("message") or rep.get("errorMessage") or "").strip()
+        if not msg:
+            continue
+        if _TET_MANDATORY_RE.search(msg):
+            saw_mandatory = True
+            continue
+        if _CASCADE_PERSIST_RE.search(msg):
+            continue
+        return False
+    return saw_mandatory
+
+
+def _record_id_lacks_patient_identifier(record_id: str, org_unit_code: str) -> bool:
+    """A blank Record ID, or one equal to the bare facility code, would collide across patients."""
+    rid = str(record_id or "").strip()
+    if not rid:
+        return True
+    ou = str(org_unit_code or "").strip()
+    if ou and rid.casefold() == ou.casefold():
+        return True
+    return False
+
+
 def _submit_tracker_batch_with_self_healing(
     *,
     client: Dhis2Client,
@@ -320,6 +356,7 @@ def _submit_tracker_batch_with_self_healing(
     counts: Dict[str, Any],
     processed_keys: Set[str],
     failed_keys: Set[str],
+    legacy_fallback: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """
     Submit a chunk of tracked entities to DHIS2 2.41 POST /api/tracker?async=false&importStrategy=CREATE_AND_UPDATE&atomicMode=OBJECT.
@@ -543,6 +580,9 @@ def _submit_tracker_batch_with_self_healing(
 
             if stripped_any:
                 next_active.append(entry)
+            elif legacy_fallback is not None and _is_tet_mandatory_only_rejection(reps):
+                # Defer to legacy per-record endpoint (same behaviour as pre-2.41 manual syncs)
+                legacy_fallback.append(entry)
             else:
                 counts["row_errors"] += 1
                 failed_keys.add(_row_cursor_key(entry["row"], entry["record_id"]))
@@ -821,6 +861,22 @@ def import_rows(
                 if not config or not record_id:
                     counts["skipped"] += 1
                     continue
+                if _record_id_lacks_patient_identifier(record_id, extract_row_value(row, "org_unit")):
+                    counts["row_errors"] += 1
+                    failed_keys.add(_row_cursor_key(row, record_id))
+                    add_import_value_issue(
+                        value_issues,
+                        row,
+                        config,
+                        "Row",
+                        "Record ID",
+                        "Record ID",
+                        config.record_id_attribute_id,
+                        record_id,
+                        "Patient has no MRN in the EMR, so a unique Record ID could not be built "
+                        "(only the facility code). Assign an MRN in the EMR and re-run the sync.",
+                    )
+                    continue
 
                 rk = _row_cursor_key(row, record_id)
                 if rk in processed_keys:
@@ -992,6 +1048,7 @@ def import_rows(
                                 )
                                 for it in sub_items
                             ]
+                            fallback_entries: List[Dict[str, Any]] = []
                             _submit_tracker_batch_with_self_healing(
                                 client=client,
                                 batch_entries=bundle_entries,
@@ -1000,8 +1057,52 @@ def import_rows(
                                 counts=counts,
                                 processed_keys=processed_keys,
                                 failed_keys=failed_keys,
+                                legacy_fallback=fallback_entries,
                             )
                             counts["batches_submitted"] += 1
+                            if fallback_entries:
+                                if log_callback:
+                                    log_callback(
+                                        f"Notice: {len(fallback_entries)} record(s) were rejected by /api/tracker only because "
+                                        "TrackedEntityType-level mandatory attributes are missing; retrying them via the "
+                                        "legacy per-record Tracker endpoints."
+                                    )
+                                counts["legacy_fallback_rows"] = int(counts.get("legacy_fallback_rows", 0) or 0) + len(fallback_entries)
+                                for fb in fallback_entries:
+                                    _check_cancel(chunk_start)
+                                    rk = _row_cursor_key(fb["row"], fb["record_id"])
+                                    try:
+                                        _import_single_legacy(
+                                            client=client,
+                                            config=fb["config"],
+                                            row=fb["row"],
+                                            org_unit_id=fb["org_unit_id"],
+                                            record_id=fb["record_id"],
+                                            attributes=list(fb["payload"].get("attributes") or fb["attributes"]),
+                                            enrollment_date=fb["enrollment_date"],
+                                            stage_payloads=fb["stage_payloads"],
+                                            existing=sub_existing_map.get(fb["record_id"]),
+                                            value_issues=value_issues,
+                                            counts=counts,
+                                        )
+                                        counts["processed"] += 1
+                                        processed_keys.add(rk)
+                                        failed_keys.discard(rk)
+                                    except Exception as fb_exc:
+                                        counts["row_errors"] += 1
+                                        failed_keys.add(rk)
+                                        add_import_value_issue(
+                                            value_issues,
+                                            fb["row"],
+                                            fb["config"],
+                                            "Row",
+                                            "Record ID",
+                                            "Record ID",
+                                            fb["config"].record_id_attribute_id,
+                                            fb["record_id"],
+                                            "Row rejected by DHIS2 Tracker API (TrackedEntityType mandatory attributes missing) "
+                                            f"and legacy fallback also failed: {format_dhis2_error(fb_exc)}",
+                                        )
                         _link_neonatal_mothers(items)
                         continue
                     except Dhis2RequestError as exc:

@@ -38,6 +38,16 @@ def safe_dict(value: object) -> Dict:
     return value if isinstance(value, dict) else {}
 
 
+def preferred_address_line(preferred_address: object) -> str:
+    """Resolve the first usable address line, tolerating O3 installs that only populate lower-level fields."""
+    address = safe_dict(preferred_address)
+    for key in ("address1", "cityVillage", "address2", "countyDistrict"):
+        value = str(address.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def normalize_date_filter(raw: str) -> Optional[str]:
     trimmed = raw.strip()
     if not trimmed:
@@ -854,7 +864,7 @@ def build_patient_row(
         str(person.get("birthdate", "")),
         str(person.get("deathDate", "")),
         str(cause_of_death or ""),
-        str(preferred_address.get("address1", "")),
+        preferred_address_line(preferred_address),
         str(preferred_address.get("address2", "")),
         str(preferred_address.get("address3", "")),
         str(preferred_address.get("cityVillage", "")),
