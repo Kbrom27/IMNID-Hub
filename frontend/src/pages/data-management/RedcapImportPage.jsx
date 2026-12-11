@@ -19,6 +19,7 @@ import {
   TextInput,
   Select,
   FileDropzone,
+  FieldLabel,
   JobPanel,
   ConfirmDialog,
   Badge,
@@ -243,9 +244,10 @@ const RedcapImportPage = () => {
           {/* Source Instance Selector */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                Source DHIS2 Instance → Destination REDCap eCRF
-              </label>
+              <FieldLabel
+                label="Source & Destination"
+                tooltip="Choose which DHIS2 instance to pull Newborn Inpatient Data from before pushing to REDCap."
+              />
               <Badge variant="teal">Program: {PROGRAM_NAME}</Badge>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -336,14 +338,16 @@ const RedcapImportPage = () => {
 
             <TextInput
               type="date"
-              label="Start Date (Optional)"
+              label="Start Date"
+              tooltip="Optional earliest enrollment or record date to include in the import."
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
             />
 
             <TextInput
               type="date"
-              label="End Date (Optional)"
+              label="End Date"
+              tooltip="Optional latest enrollment or record date to include in the import."
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
             />
@@ -366,9 +370,11 @@ const RedcapImportPage = () => {
           {/* Optional REDCap Template Dropzone */}
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                REDCap CSV Mapping Template (Optional)
-              </label>
+              <FieldLabel
+                label="REDCap Mapping"
+                tooltip="Optional CSV template mapping DHIS2 data elements to REDCap variable names."
+                className="text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
+              />
               {templateFile && (
                 <button
                   type="button"

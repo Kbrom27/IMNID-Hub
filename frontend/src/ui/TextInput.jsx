@@ -1,8 +1,9 @@
 import React from 'react';
+import FieldLabel from './FieldLabel';
 
 /**
  * TextInput Component
- * Accessible input with bold label support, prefix/suffix icons, mono support, and validation state.
+ * Accessible input with bold label support, optional description tooltip icon, prefix/suffix icons, mono support, and validation state.
  */
 const TextInput = React.forwardRef(
   (
@@ -11,6 +12,9 @@ const TextInput = React.forwardRef(
       label,
       required = false,
       hint,
+      helperText,
+      tooltip,
+      description,
       type = 'text',
       leadingIcon,
       trailingIcon,
@@ -60,13 +64,15 @@ const TextInput = React.forwardRef(
     if (label) {
       return (
         <div className="w-full space-y-1.5">
-          <label
+          <FieldLabel
             htmlFor={inputId}
-            className="block text-sm font-bold text-slate-800 dark:text-slate-200 select-none"
-          >
-            {label}
-            {required && <span className="text-rose-500 ml-1" aria-hidden="true">*</span>}
-          </label>
+            label={label}
+            required={required}
+            tooltip={tooltip}
+            description={description}
+            helperText={helperText}
+            hint={hint}
+          />
           {inputElement}
           {errorMessage && (
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 mt-1">{errorMessage}</p>

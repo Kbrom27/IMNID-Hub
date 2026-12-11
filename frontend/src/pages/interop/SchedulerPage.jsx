@@ -27,7 +27,9 @@ import {
   MetricCard,
   Select,
   TextInput,
-  Checkbox,
+  OptionCard,
+  ScheduleBuilder,
+  describeCronExpression,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -42,26 +44,6 @@ const SCHEDULER_MODULES = [
   'interop_bahmni',
   'interop_o3',
 ];
-
-const CRON_PRESETS = [
-  { value: '0 2 * * *', label: 'Daily at 02:00 AM', desc: 'Runs every night at 02:00' },
-  { value: '0 23 * * *', label: 'Daily at 11:00 PM', desc: 'Runs every night at 23:00' },
-  { value: '0 */6 * * *', label: 'Every 6 Hours', desc: 'Runs at 00:00, 06:00, 12:00, 18:00' },
-  { value: '0 */12 * * *', label: 'Every 12 Hours', desc: 'Runs at 00:00 and 12:00' },
-  { value: '@hourly', label: 'Every Hour (@hourly)', desc: 'Runs at minute 0 of every hour' },
-  { value: '0 2 * * 0', label: 'Weekly (Sunday 02:00 AM)', desc: 'Runs every Sunday at 02:00' },
-  { value: 'custom', label: 'Custom 5-field Cron', desc: 'Enter any standard 5-field cron expression' },
-];
-
-const describeCron = (expr) => {
-  const cleaned = (expr || '').trim();
-  const preset = CRON_PRESETS.find((p) => p.value !== 'custom' && p.value === cleaned);
-  if (preset) return preset.desc;
-  if (cleaned === '@daily' || cleaned === '@midnight') return 'Runs once daily at 00:00';
-  if (cleaned === '@weekly') return 'Runs weekly on Sunday at 00:00';
-  if (cleaned === '@monthly') return 'Runs on the 1st of every month at 00:00';
-  return 'Custom cron schedule (minute hour day month weekday)';
-};
 
 const defaultScheduleForm = (system = 'bahmni', facilityName = 'Adama Teaching Hospital') => ({
   name: system === 'o3' ? 'Nightly OpenMRS 3 Sync' : 'Nightly Bahmni Sync',
@@ -97,7 +79,6 @@ const SchedulerPage = () => {
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
-  const [cronPreset, setCronPreset] = useState('0 2 * * *');
   const [form, setForm] = useState(() => defaultScheduleForm(initialSystem));
 
   const refreshRef = useRef(null);
@@ -175,24 +156,14 @@ const SchedulerPage = () => {
     fetchSchedules();
   }, [fetchSchedules]);
 
-  const handlePresetChange = (val) => {
-    setCronPreset(val);
-    if (val !== 'custom') {
-      setForm((prev) => ({ ...prev, cron_expr: val }));
-    }
-  };
-
   const resetForm = () => {
     setEditingId(null);
     const defaultFac = facilities?.[0]?.name || 'Adama Teaching Hospital';
-    setCronPreset('0 2 * * *');
     setForm(defaultScheduleForm(initialSystem, defaultFac));
   };
 
   const handleStartEdit = (sched) => {
     setEditingId(sched.id);
-    const matchedPreset = CRON_PRESETS.find((p) => p.value !== 'custom' && p.value === sched.cron_expr);
-    setCronPreset(matchedPreset ? matchedPreset.value : 'custom');
     setForm({
       name: sched.name || '',
       system: sched.system || 'bahmni',
@@ -496,27 +467,13 @@ const SchedulerPage = () => {
                 />
               </div>
 
-              <Select
-                label="Schedule Frequency"
-                value={cronPreset}
-                onChange={(e) => handlePresetChange(e.target.value)}
-                options={CRON_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
-              />
-              <div>
-                <TextInput
-                  label="Cron Expression (5-field)"
+              <div className="md:col-span-2 lg:col-span-3">
+                <ScheduleBuilder
                   value={form.cron_expr}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    const match = CRON_PRESETS.find((p) => p.value !== 'custom' && p.value === v.trim());
-                    setCronPreset(match ? match.value : 'custom');
-                    setForm({ ...form, cron_expr: v });
-                  }}
-                  placeholder="0 2 * * *"
+                  onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
+                  timezoneLabel="Server UTC"
+                  idPrefix="interop-sched"
                 />
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  {describeCron(form.cron_expr)}
-                </p>
               </div>
               <TextInput
                 label="Lookback Days"
@@ -570,14 +527,18 @@ const SchedulerPage = () => {
                 />
               </div>
 
-              <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-5 pt-4">
-                <Checkbox
-                  label="Incremental Delta"
+              <div className="md:col-span-2 lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+                <OptionCard
+                  id="sched-opt-incremental"
+                  title="Incremental Delta"
+                  description="Resume from last synced watermark"
                   checked={Boolean(form.incremental)}
                   onChange={(e) => setForm({ ...form, incremental: e.target.checked })}
                 />
-                <Checkbox
-                  label="Emit FHIR R4 Bundle"
+                <OptionCard
+                  id="sched-opt-emit-fhir"
+                  title="Emit FHIR R4 Bundle"
+                  description="Generate HL7 FHIR bundle artifact"
                   checked={Boolean(form.emit_fhir_bundle)}
                   onChange={(e) =>
                     setForm({
@@ -587,8 +548,11 @@ const SchedulerPage = () => {
                     })
                   }
                 />
-                <Checkbox
-                  label="Push to FHIR SHR"
+                <OptionCard
+                  id="sched-opt-push-shr"
+                  title="Push to FHIR SHR"
+                  description="Forward bundle to External SHR"
+                  badge="Auto-enables FHIR"
                   checked={Boolean(form.push_fhir_shr)}
                   onChange={(e) =>
                     setForm({
@@ -598,8 +562,10 @@ const SchedulerPage = () => {
                     })
                   }
                 />
-                <Checkbox
-                  label="Dry-Run Only"
+                <OptionCard
+                  id="sched-opt-dry-run"
+                  title="Dry-Run Only"
+                  description="Validate without writing to DHIS2"
                   checked={Boolean(form.dry_run)}
                   onChange={(e) => setForm({ ...form, dry_run: e.target.checked })}
                 />
@@ -640,7 +606,7 @@ const SchedulerPage = () => {
                   <th className="p-3">Schedule</th>
                   <th className="p-3">EMR</th>
                   <th className="p-3">Facility / Visit Type</th>
-                  <th className="p-3">Cron</th>
+                  <th className="p-3">Cron Expression</th>
                   <th className="p-3">Last Run</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Actions</th>
@@ -680,7 +646,7 @@ const SchedulerPage = () => {
                       </td>
                       <td className="p-3">
                         <div className="font-mono text-teal-700 dark:text-teal-400">{s.cron_expr}</div>
-                        <div className="text-[10px] text-slate-400">{describeCron(s.cron_expr)}</div>
+                        <div className="text-[10px] text-slate-400">{describeCronExpression(s.cron_expr)}</div>
                       </td>
                       <td className="p-3 text-slate-500 dark:text-slate-400 font-mono text-[11px]">
                         {s.last_run_at ? String(s.last_run_at).slice(0, 19).replace('T', ' ') : 'Never'}

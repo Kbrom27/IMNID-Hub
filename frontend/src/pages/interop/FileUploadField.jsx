@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { UploadCloud } from 'lucide-react';
+import { FieldLabel } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
 
@@ -14,6 +15,8 @@ export const FileUploadField = ({
   accept = '.csv',
   placeholder = 'Select or upload file...',
   hint,
+  tooltip,
+  description,
   disabled = false,
 }) => {
   const fileInputRef = useRef(null);
@@ -56,7 +59,10 @@ export const FileUploadField = ({
   return (
     <div className="space-y-1.5">
       <div className="flex justify-between items-center">
-        <label className="font-bold text-slate-800 dark:text-slate-200 text-sm">{label}</label>
+        <FieldLabel
+          label={label}
+          tooltip={tooltip || description || hint}
+        />
       </div>
       <div className="flex items-center gap-2.5">
         <input

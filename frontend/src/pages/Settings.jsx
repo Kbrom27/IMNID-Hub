@@ -19,7 +19,7 @@ import {
   Terminal,
   Users
 } from 'lucide-react';
-import { PageHeader, Skeleton } from '../ui';
+import { FieldLabel, PageHeader, Skeleton } from '../ui';
 import UserManagementPanel from './UserManagementPanel';
 import AuditLogPanel from './AuditLogPanel';
 import useUnsavedChangesGuard from '../hooks/useUnsavedChangesGuard';
@@ -422,15 +422,15 @@ const Settings = () => {
                   )}
 
                   <div>
-                    <label htmlFor={`settings-${c.system}-url`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      {c.system === 'bahmni_ssh'
-                        ? getSshPlatformMode(c.base_url) === 'windows_docker'
-                          ? 'SSH Host, Port & Config Target (Windows Docker)'
-                          : getSshPlatformMode(c.base_url) === 'docker'
-                          ? 'SSH Host, Port & Config Target (Ubuntu Docker)'
-                          : 'SSH Host, Port & Remote Clinical Dir'
-                        : 'Base Server URL'}
-                    </label>
+                    <FieldLabel
+                      htmlFor={`settings-${c.system}-url`}
+                      label={c.system === 'bahmni_ssh' ? 'SSH Connection' : 'Server URL'}
+                      tooltip={
+                        c.system === 'bahmni_ssh'
+                          ? 'Host, port, and remote config folder target (e.g. ssh://user@host:22/path).'
+                          : 'Web address (URL) of this external server or API endpoint.'
+                      }
+                    />
                     <input
                       id={`settings-${c.system}-url`}
                       type="text"
@@ -512,15 +512,25 @@ const Settings = () => {
 
                   {c.system !== 'mediator' && (
                     <div>
-                      <label htmlFor={`settings-${c.system}-secret`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {c.system === 'redcap'
-                          ? 'API Token (Encrypted)'
-                          : c.system === 'bahmni_ssh'
-                          ? isLocalWindowsDockerConn(c)
-                            ? 'SSH Password (Optional for Local Windows Docker)'
-                            : 'SSH Password (Encrypted)'
-                          : 'Password (Encrypted)'}
-                      </label>
+                      <FieldLabel
+                        htmlFor={`settings-${c.system}-secret`}
+                        label={
+                          c.system === 'redcap'
+                            ? 'API Token'
+                            : c.system === 'bahmni_ssh'
+                            ? 'SSH Password'
+                            : 'Password'
+                        }
+                        tooltip={
+                          c.system === 'redcap'
+                            ? 'Secret REDCap API token (stored encrypted on the server).'
+                            : c.system === 'bahmni_ssh'
+                            ? isLocalWindowsDockerConn(c)
+                              ? 'SSH password (optional when using Local Windows Docker; stored encrypted).'
+                              : 'SSH password for server deployment (stored encrypted).'
+                            : 'Account password for this connection (stored encrypted on the server).'
+                        }
+                      />
 
                       {c.has_secret && !changingSecret[c.system] ? (
                         <div className="flex items-center justify-between p-2.5 px-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-[14px]">
@@ -632,9 +642,13 @@ const Settings = () => {
                             Private hospital LAN servers with self-signed certificates connect automatically unless a custom CA certificate is pinned below.
                           </p>
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                              Custom Facility / Institution CA Certificate (PEM, optional)
-                            </label>
+                          <div className="mb-1">
+                            <FieldLabel
+                              label="Custom CA Certificate"
+                              tooltip="Optional PEM-format SSL certificate for self-signed or institution-signed HTTPS servers."
+                              className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 select-none"
+                            />
+                          </div>
                             <textarea
                               rows={3}
                               disabled={!isOperator}

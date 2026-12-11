@@ -202,12 +202,14 @@ const DataDictionaryPage = () => {
 
             <DirectoryPicker
               label="Output Directory"
+              tooltip="Folder where the generated Data Dictionary Excel workbook will be saved."
               value={outputDir}
               onChange={setOutputDir}
             />
 
             <TextInput
-              label="Output File Name (Optional)"
+              label="Output Filename"
+              tooltip="Optional custom Excel filename (leave blank for automatic naming)."
               value={filename}
               onChange={(e) => setFilename(e.target.value)}
               placeholder="e.g. data_dictionary.xlsx"

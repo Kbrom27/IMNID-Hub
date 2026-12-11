@@ -28,6 +28,7 @@ import {
   Alert,
   Modal,
   Badge,
+  FieldLabel,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -364,12 +365,14 @@ const ValueMappingsPage = () => {
 
               {availableFiles.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-amber-200/60 dark:border-amber-800/60">
-                  <label htmlFor="select-avail-mapping" className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                    Select Available Mapping:
-                  </label>
+                  <FieldLabel
+                    htmlFor="select-avail-mapping"
+                    label="Mapping File"
+                    tooltip="Choose an existing non-empty mapping spreadsheet saved in the system to view or edit."
+                  />
                   <select
                     id="select-avail-mapping"
-                    aria-label="Select Available Mapping"
+                    aria-label="Mapping File"
                     className="text-xs rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 py-1 px-2.5 font-medium"
                     value={customPath}
                     onChange={(e) => handleSelectAlternativeFile(e.target.value)}

@@ -42,6 +42,7 @@ import {
   Alert,
   Switch,
   Tabs,
+  FieldLabel,
 } from '../ui';
 import StatusBadge from '../ui/StatusBadge';
 import { useToast } from '../ui/ToastProvider';
@@ -599,13 +600,12 @@ const SmartcarePage = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
               {/* Preset Selector */}
               <div className="p-4 bg-slate-50 dark:bg-slate-850/60 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between min-h-[130px]">
-                <label
+                <FieldLabel
                   htmlFor="smartcare-preset-select"
-                  className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2"
-                >
-                  <FileSpreadsheet className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                  <span>Preset Server File</span>
-                </label>
+                  label="Preset File"
+                  leadingIcon={<FileSpreadsheet className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+                  tooltip="Choose a SmartCare CSV file already stored on the server instead of uploading a new one."
+                />
                 <select
                   id="smartcare-preset-select"
                   aria-label="Select Available File"
@@ -739,12 +739,11 @@ const SmartcarePage = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {/* Row Limit */}
               <div className="p-3.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between shadow-xs">
-                <label
+                <FieldLabel
                   htmlFor="smartcare-limit-select"
-                  className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block"
-                >
-                  Row Limit for Testing
-                </label>
+                  label="Row Limit"
+                  tooltip="Limit how many patient rows are processed for a quick test run before running the full dataset."
+                />
                 <div className="mt-2.5">
                   <select
                     id="smartcare-limit-select"
@@ -847,10 +846,11 @@ const SmartcarePage = () => {
                     {/* Primary Identifier (MRN) */}
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                          Primary Identifier (MRN)
-                          <span className="text-rose-500">*</span>
-                        </label>
+                        <FieldLabel
+                          label="Primary ID (MRN)"
+                          required
+                          tooltip="Spreadsheet column holding each patient's primary Medical Record Number (validated with a Luhn check digit)."
+                        />
                         <Badge variant="primary" size="xs">Luhn Check Digit</Badge>
                       </div>
                       <select
@@ -868,9 +868,10 @@ const SmartcarePage = () => {
                     {/* Secondary / Legacy Identifier */}
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          Legacy Identifier (Legacy ID)
-                        </label>
+                        <FieldLabel
+                          label="Legacy ID"
+                          tooltip="Optional older identifier column from SmartCare to preserve as a secondary patient ID."
+                        />
                         <Badge variant="neutral" size="xs">Optional</Badge>
                       </div>
                       <select
@@ -887,10 +888,11 @@ const SmartcarePage = () => {
 
                     {/* Gender / Sex */}
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                        Gender / Sex
-                        <span className="text-rose-500">*</span>
-                      </label>
+                      <FieldLabel
+                        label="Sex / Gender"
+                        required
+                        tooltip="Spreadsheet column containing each patient's sex or gender."
+                      />
                       <select
                         value={fieldMappings.gender}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, gender: e.target.value }))}
@@ -907,10 +909,11 @@ const SmartcarePage = () => {
                   {/* Name Fields */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                        Given Name (First Name)
-                        <span className="text-rose-500">*</span>
-                      </label>
+                      <FieldLabel
+                        label="First Name"
+                        required
+                        tooltip="Spreadsheet column containing the patient's given (first) name."
+                      />
                       <select
                         value={fieldMappings.given_name}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, given_name: e.target.value }))}
@@ -924,9 +927,10 @@ const SmartcarePage = () => {
                     </div>
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        Middle Name
-                      </label>
+                      <FieldLabel
+                        label="Middle Name"
+                        tooltip="Optional column containing the patient's middle or father's name."
+                      />
                       <select
                         value={fieldMappings.middle_name}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, middle_name: e.target.value }))}
@@ -940,10 +944,11 @@ const SmartcarePage = () => {
                     </div>
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                        Family Name (Last Name)
-                        <span className="text-rose-500">*</span>
-                      </label>
+                      <FieldLabel
+                        label="Last Name"
+                        required
+                        tooltip="Spreadsheet column containing the patient's family (last or grandfather's) name."
+                      />
                       <select
                         value={fieldMappings.family_name}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, family_name: e.target.value }))}
@@ -961,11 +966,12 @@ const SmartcarePage = () => {
                 {/* Part 2: OpenMRS 3 Date of Birth (DOB) Field Mapping */}
                 <div className="p-3.5 bg-white dark:bg-slate-900 rounded-xl border border-teal-200/80 dark:border-teal-900/60 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-                    <label className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                      <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                      <span>Date of Birth</span>
-                      <span className="text-rose-500">*</span>
-                    </label>
+                    <FieldLabel
+                      label="Date of Birth"
+                      required
+                      leadingIcon={<Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+                      tooltip="Select whether date of birth is in one full column or split across separate year, month, and day columns."
+                    />
 
                     {/* Mode Toggle Pills */}
                     <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
@@ -997,9 +1003,11 @@ const SmartcarePage = () => {
                   {fieldMappings.birthdate_mode === 'all_in_one' ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                       <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                          Date of Birth Column: <span className="text-rose-500">*</span>
-                        </label>
+                        <FieldLabel
+                          label="Birth Date Column"
+                          required
+                          tooltip="Column containing each patient's full date of birth."
+                        />
                         <select
                           value={fieldMappings.birthdate}
                           onChange={(e) => setFieldMappings((prev) => ({ ...prev, birthdate: e.target.value }))}
@@ -1013,9 +1021,10 @@ const SmartcarePage = () => {
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                          Age at Registration / Enrollment:
-                        </label>
+                        <FieldLabel
+                          label="Registration Age"
+                          tooltip="Optional age column used to estimate birth year when a patient's birth date is blank."
+                        />
                         <select
                           value={fieldMappings.age_enrollment}
                           onChange={(e) => setFieldMappings((prev) => ({ ...prev, age_enrollment: e.target.value }))}
@@ -1032,9 +1041,11 @@ const SmartcarePage = () => {
                     <div className="space-y-3 pt-1">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                            Birth Year Column: <span className="text-rose-500">*</span>
-                          </label>
+                          <FieldLabel
+                            label="Birth Year"
+                            required
+                            tooltip="Column containing the patient's numeric birth year when dates are stored across separate columns."
+                          />
                           <select
                             value={fieldMappings.birth_year}
                             onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_year: e.target.value }))}
@@ -1048,9 +1059,10 @@ const SmartcarePage = () => {
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                            Birth Month Column:
-                          </label>
+                          <FieldLabel
+                            label="Birth Month"
+                            tooltip="Optional column containing the patient's birth month."
+                          />
                           <select
                             value={fieldMappings.birth_month}
                             onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_month: e.target.value }))}
@@ -1064,9 +1076,10 @@ const SmartcarePage = () => {
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                            Birth Day Column:
-                          </label>
+                          <FieldLabel
+                            label="Birth Day"
+                            tooltip="Optional column containing the patient's birth day of the month."
+                          />
                           <select
                             value={fieldMappings.birth_day}
                             onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_day: e.target.value }))}
@@ -1082,9 +1095,10 @@ const SmartcarePage = () => {
 
                       <div className="pt-1">
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                            Age at Registration / Enrollment (Fallback):
-                          </label>
+                          <FieldLabel
+                            label="Fallback Age"
+                            tooltip="Optional age column used to estimate birth year when birth year/date columns are blank."
+                          />
                           <select
                             value={fieldMappings.age_enrollment}
                             onChange={(e) => setFieldMappings((prev) => ({ ...prev, age_enrollment: e.target.value }))}
@@ -1116,9 +1130,10 @@ const SmartcarePage = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 mt-3 pt-3 border-t border-slate-200/70 dark:border-slate-800">
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          Phone Number
-                        </label>
+                        <FieldLabel
+                          label="Phone Number"
+                          tooltip="Optional column containing the patient's telephone or mobile number."
+                        />
                         <Badge variant="neutral" size="xs">Attribute</Badge>
                       </div>
                       <select
@@ -1135,10 +1150,11 @@ const SmartcarePage = () => {
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-teal-600" />
-                          Woreda (City / Village)
-                        </label>
+                        <FieldLabel
+                          label="Woreda"
+                          leadingIcon={<MapPin className="w-3.5 h-3.5 text-teal-600" />}
+                          tooltip="Optional column for Woreda, city, or village address."
+                        />
                         <Badge variant="neutral" size="xs">Address</Badge>
                       </div>
                       <select
@@ -1155,10 +1171,11 @@ const SmartcarePage = () => {
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-teal-600" />
-                          Zone (County / District)
-                        </label>
+                        <FieldLabel
+                          label="Zone"
+                          leadingIcon={<MapPin className="w-3.5 h-3.5 text-teal-600" />}
+                          tooltip="Optional column for Zone, county, or district address."
+                        />
                         <Badge variant="neutral" size="xs">Address</Badge>
                       </div>
                       <select
@@ -1175,10 +1192,11 @@ const SmartcarePage = () => {
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-teal-600" />
-                          Region (State / Province)
-                        </label>
+                        <FieldLabel
+                          label="Region"
+                          leadingIcon={<MapPin className="w-3.5 h-3.5 text-teal-600" />}
+                          tooltip="Optional column for Region, state, or province address."
+                        />
                         <Badge variant="neutral" size="xs">Address</Badge>
                       </div>
                       <select
@@ -1195,10 +1213,11 @@ const SmartcarePage = () => {
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-teal-600" />
-                          Kebele (Address 3)
-                        </label>
+                        <FieldLabel
+                          label="Kebele"
+                          leadingIcon={<MapPin className="w-3.5 h-3.5 text-teal-600" />}
+                          tooltip="Optional column for Kebele (mapped to OpenMRS Address 3)."
+                        />
                         <Badge variant="neutral" size="xs">Address</Badge>
                       </div>
                       <select
@@ -1215,10 +1234,11 @@ const SmartcarePage = () => {
 
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-teal-600" />
-                          House Number (Address 1)
-                        </label>
+                        <FieldLabel
+                          label="House Number"
+                          leadingIcon={<MapPin className="w-3.5 h-3.5 text-teal-600" />}
+                          tooltip="Optional column for house number or street address (mapped to OpenMRS Address 1)."
+                        />
                         <Badge variant="neutral" size="xs">Address</Badge>
                       </div>
                       <select

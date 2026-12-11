@@ -692,7 +692,8 @@ const EnterpriseGovernancePanels = () => {
                   <div className="flex items-end gap-2 flex-1 min-w-[240px]">
                     <div className="flex-1">
                       <TextInput
-                        label="Ethiopia MFR FHIR / REST URL"
+                        label="MFR Server URL"
+                        tooltip="Ethiopia Master Facility Registry (MFR) FHIR or REST base URL."
                         value={mfrUrl}
                         onChange={(e) => setMfrUrl(e.target.value)}
                         placeholder="https://mfr-api.moh.gov.et/fhir/Location"
@@ -719,7 +720,13 @@ const EnterpriseGovernancePanels = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
                   <TextInput label="Facility Name" value={newFac.name} onChange={(e) => setNewFac({ ...newFac, name: e.target.value })} placeholder="Tikur Anbessa Hospital" />
                   <TextInput label="Code" value={newFac.code} onChange={(e) => setNewFac({ ...newFac, code: e.target.value })} placeholder="TAH" />
-                  <TextInput label="DHIS2 OrgUnit UID" value={newFac.dhis2_org_unit_id} onChange={(e) => setNewFac({ ...newFac, dhis2_org_unit_id: e.target.value })} placeholder="Optional" />
+                  <TextInput
+                    label="OrgUnit UID"
+                    tooltip="Unique 11-character DHIS2 organisation unit ID matching this hospital or clinic."
+                    value={newFac.dhis2_org_unit_id}
+                    onChange={(e) => setNewFac({ ...newFac, dhis2_org_unit_id: e.target.value })}
+                    placeholder="Optional"
+                  />
                   <TextInput label="MFR Code" value={newFac.mfr_code} onChange={(e) => setNewFac({ ...newFac, mfr_code: e.target.value })} placeholder="Optional" />
                   <div className="flex items-end">
                     <Button
@@ -829,7 +836,13 @@ const EnterpriseGovernancePanels = () => {
                 />
                 <TextInput label="Source Code" value={newBinding.source_code} onChange={(e) => setNewBinding({ ...newBinding, source_code: e.target.value })} placeholder="5085" />
                 <TextInput label="Concept Display" value={newBinding.source_display} onChange={(e) => setNewBinding({ ...newBinding, source_display: e.target.value })} placeholder="Systolic BP" />
-                <TextInput label="DHIS2 Data Element UID" value={newBinding.dhis2_data_element_uid} onChange={(e) => setNewBinding({ ...newBinding, dhis2_data_element_uid: e.target.value })} placeholder="abc123UID99" />
+                <TextInput
+                  label="Data Element ID"
+                  tooltip="Optional DHIS2 data element UID linked to this clinical terminology concept."
+                  value={newBinding.dhis2_data_element_uid}
+                  onChange={(e) => setNewBinding({ ...newBinding, dhis2_data_element_uid: e.target.value })}
+                  placeholder="abc123UID99"
+                />
                 <TextInput label="DHIS2 Field Name" value={newBinding.dhis2_field_name} onChange={(e) => setNewBinding({ ...newBinding, dhis2_field_name: e.target.value })} placeholder="Optional" />
                 <div className="flex items-end">
                   <Button
@@ -867,13 +880,15 @@ const EnterpriseGovernancePanels = () => {
                 />
                 <TextInput label="OCL Source / Collection" value={oclForm.source} onChange={(e) => setOclForm({ ...oclForm, source: e.target.value })} />
                 <TextInput
-                  label="OCL Base URL (optional)"
+                  label="OCL Server URL"
+                  tooltip="Optional custom Open Concept Lab server URL (defaults to api.openconceptlab.org)."
                   value={oclForm.ocl_url}
                   onChange={(e) => setOclForm({ ...oclForm, ocl_url: e.target.value })}
                   placeholder="https://api.openconceptlab.org"
                 />
                 <TextInput
-                  label="OCL Token (optional)"
+                  label="OCL API Token"
+                  tooltip="Optional API token required only when pulling private Open Concept Lab sources."
                   type="password"
                   value={oclForm.token}
                   onChange={(e) => setOclForm({ ...oclForm, token: e.target.value })}
@@ -1214,7 +1229,8 @@ const EnterpriseGovernancePanels = () => {
                   onChange={(e) => setNewAlert({ ...newAlert, secret: e.target.value })}
                 />
                 <TextInput
-                  label="Error Rate Alert (0–1)"
+                  label="Error Threshold"
+                  tooltip="Failure rate (from 0 to 1, where 0.2 means 20%) that triggers an alert notification."
                   type="number"
                   step="0.05"
                   min={0}

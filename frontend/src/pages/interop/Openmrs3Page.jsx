@@ -10,7 +10,6 @@ import {
   FileCheck,
   CheckCircle2,
   AlertCircle,
-  SlidersHorizontal,
   Clock,
 } from 'lucide-react';
 import {
@@ -24,7 +23,8 @@ import {
   Select,
   DateInput,
   TextInput,
-  Checkbox,
+  OptionCard,
+  RunSummaryBar,
   JobPanel,
   ConfirmDialog,
   Alert,
@@ -37,6 +37,7 @@ import DirectoryPicker from './DirectoryPicker';
 import FileUploadField from './FileUploadField';
 import Dhis2TargetSelector from './Dhis2TargetSelector';
 import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
+import TrackerEngineOptionsPanel from './TrackerEngineOptionsPanel';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
 
 const SUB_TABS = [
@@ -490,7 +491,8 @@ const Openmrs3Page = () => {
                 ]}
               />
               <Select
-                label="Output Format (HL7 FHIR R4 / Offline LAN)"
+                label="Output Format"
+                tooltip="Choose FHIR R4 JSON, CSV, or both (recommended for offline LAN sharing)."
                 value={exportForm.output_format}
                 onChange={(e) => setExportForm({ ...exportForm, output_format: e.target.value })}
                 options={[
@@ -525,7 +527,8 @@ const Openmrs3Page = () => {
           </CardHeader>
           <CardContent className="space-y-4">
             <FileUploadField
-              label="O3 Export (HL7 FHIR R4 Bundle .json or .csv)"
+              label="Exported O3 File"
+              tooltip="Exported FHIR R4 (.json) or CSV data produced in Part 1."
               value={transformForm.input_csv}
               onChange={(val) => setTransformForm({ ...transformForm, input_csv: val })}
               placeholder="/data/exports/openmrs3_export.fhir.json"
@@ -539,13 +542,15 @@ const Openmrs3Page = () => {
                 onChange={(dir) => setTransformForm({ ...transformForm, output_dir: dir })}
               />
               <TextInput
-                label="Output File Base Name"
+                label="Output Filename"
+                tooltip="Base filename used for generated transformed files (without file extension)."
                 value={transformForm.filename}
                 onChange={(e) => setTransformForm({ ...transformForm, filename: e.target.value })}
               />
               <div className="col-span-1 md:col-span-2">
                 <Select
-                  label="Transformed Output Format"
+                  label="Output Format"
+                  tooltip="Choose whether to save DHIS2 Tracker JSON, companion CSV, or both formats."
                   value={transformForm.output_format}
                   onChange={(e) => setTransformForm({ ...transformForm, output_format: e.target.value })}
                   options={[
@@ -641,54 +646,32 @@ const Openmrs3Page = () => {
             />
 
             <FileUploadField
-              label="Transformed DHIS2 Tracker File (.dhis2.json or .csv)"
+              label="Transformed Tracker File"
+              tooltip="Converted .dhis2.json or .csv file from Part 2 ready to import into DHIS2."
               value={importForm.input_csv}
               onChange={(val) => setImportForm({ ...importForm, input_csv: val })}
               placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
               accept=".json,.csv"
             />
 
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowAdvancedOptions((v) => !v)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/40 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-              >
-                <span className="flex items-center gap-1.5">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600" />
-                  Advanced DHIS2 Tracker Engine Options (Batch Size: {importForm.batch_size}, Atomic: {importForm.atomic_mode})
-                </span>
-                <span className="text-[11px] text-teal-600 dark:text-teal-400">{showAdvancedOptions ? 'Hide' : 'Configure'}</span>
-              </button>
-              {showAdvancedOptions && (
-                <div className="p-3.5 grid grid-cols-1 md:grid-cols-3 gap-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center">
-                    <Checkbox
-                      label="Use DHIS2 2.41 Batched Tracker API"
-                      checked={Boolean(importForm.use_tracker_api)}
-                      onChange={(e) => setImportForm({ ...importForm, use_tracker_api: e.target.checked })}
-                    />
-                  </div>
-                  <TextInput
-                    label="Batch Size (1–200)"
-                    type="number"
-                    min={1}
-                    max={200}
-                    value={String(importForm.batch_size)}
-                    onChange={(e) => setImportForm({ ...importForm, batch_size: Math.min(200, Math.max(1, Number(e.target.value) || 50)) })}
-                  />
-                  <Select
-                    label="Atomic Mode"
-                    value={importForm.atomic_mode}
-                    onChange={(e) => setImportForm({ ...importForm, atomic_mode: e.target.value })}
-                    options={[
-                      { value: 'OBJECT', label: 'OBJECT (Partial batch commit + self-heal)' },
-                      { value: 'ALL', label: 'ALL (All-or-nothing batch)' },
-                    ]}
-                  />
-                </div>
-              )}
-            </div>
+            <TrackerEngineOptionsPanel
+              form={importForm}
+              setForm={setImportForm}
+              isOpen={showAdvancedOptions}
+              onToggle={() => setShowAdvancedOptions((v) => !v)}
+              idPrefix="o3-import"
+            />
+
+            <RunSummaryBar
+              items={[
+                {
+                  label: 'Destination',
+                  value: importTarget === 'offline' ? 'Offline DHIS2' : importTarget === 'online' ? 'Online DHIS2' : 'Select destination',
+                  tone: importTarget ? 'accent' : 'warning',
+                },
+                { label: 'Engine', value: `${importForm.use_tracker_api ? 'Tracker 2.41' : 'Legacy'} · Batch ${importForm.batch_size} · ${importForm.atomic_mode}` },
+              ]}
+            />
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -905,36 +888,39 @@ const Openmrs3Page = () => {
                   { value: 'rest', label: 'OpenMRS REST v1 Only' },
                 ]}
               />
-              <div className="flex items-end pb-2">
-                <Checkbox
-                  label="Use DHIS2 2.41 Batched Tracker API (POST /api/tracker)"
-                  checked={syncForm.use_tracker_api}
-                  onChange={(e) => setSyncForm({ ...syncForm, use_tracker_api: e.target.checked })}
-                />
-              </div>
-              <div className="flex items-end pb-2">
-                <Checkbox
-                  label="Incremental Delta Sync (resume from watermark)"
-                  checked={Boolean(syncForm.incremental)}
-                  onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
-                />
-              </div>
-              <div className="flex items-end pb-2">
-                <Checkbox
-                  label="Emit Validated HL7 FHIR R4 Transaction Bundle"
-                  checked={Boolean(syncForm.emit_fhir_bundle)}
-                  onChange={(e) =>
-                    setSyncForm({
-                      ...syncForm,
-                      emit_fhir_bundle: e.target.checked,
-                      push_fhir_shr: e.target.checked ? syncForm.push_fhir_shr : false,
-                    })
-                  }
-                />
-              </div>
-              <div className="col-span-1 md:col-span-2 flex items-end pb-1">
-                <Checkbox
-                  label="Push Validated FHIR R4 Transaction Bundle to External FHIR SHR (configured in Settings)"
+              <div className="col-span-1 md:col-span-2 space-y-2.5 pt-1">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <OptionCard
+                    id="o3-sync-incremental"
+                    title="Incremental Delta Sync"
+                    description="Sync only records created or updated since the last facility watermark"
+                    tooltip="Speeds up repeat runs by resuming from the last clean facility checkpoint."
+                    checked={Boolean(syncForm.incremental)}
+                    onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
+                  />
+                  <OptionCard
+                    id="o3-sync-emit-fhir"
+                    title="Emit FHIR R4 Bundle"
+                    description="Generate a validated HL7 FHIR R4 transaction bundle alongside DHIS2 sync"
+                    tooltip="Includes Patient, Encounter, Observation, Condition, MedicationRequest & Provenance."
+                    badge="Recommended"
+                    checked={Boolean(syncForm.emit_fhir_bundle)}
+                    onChange={(e) =>
+                      setSyncForm({
+                        ...syncForm,
+                        emit_fhir_bundle: e.target.checked,
+                        push_fhir_shr: e.target.checked ? syncForm.push_fhir_shr : false,
+                      })
+                    }
+                  />
+                </div>
+                <OptionCard
+                  id="o3-sync-push-shr"
+                  indented={true}
+                  title="Push to External FHIR SHR"
+                  description="Auto-enables FHIR bundle export and forwards it to your External SHR server"
+                  badge={shrConfigured ? 'SHR Ready' : 'Not Configured'}
+                  badgeVariant={shrConfigured ? 'primary' : 'warning'}
                   checked={Boolean(syncForm.push_fhir_shr)}
                   onChange={(e) =>
                     setSyncForm({
@@ -943,16 +929,15 @@ const Openmrs3Page = () => {
                       emit_fhir_bundle: e.target.checked ? true : syncForm.emit_fhir_bundle,
                     })
                   }
+                  footer={
+                    !shrConfigured ? (
+                      <span>
+                        Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">External FHIR R4 Server (fhir_shr) in Settings</Link> to push externally (currently skipped if unchecked).
+                      </span>
+                    ) : null
+                  }
                 />
               </div>
-              {syncForm.push_fhir_shr && !shrConfigured && (
-                <div className="col-span-1 md:col-span-2">
-                  <Alert
-                    variant="warning"
-                    description="External FHIR R4 Server (fhir_shr) is not configured in Settings yet — SHR push will be skipped until configured."
-                  />
-                </div>
-              )}
               <div className="col-span-1 md:col-span-2">
                 <NeonatalTargetSelector
                   value={syncForm.neonatal_target}
@@ -964,39 +949,42 @@ const Openmrs3Page = () => {
                   namePrefix="o3_sync"
                 />
               </div>
-              <div className="col-span-1 md:col-span-2 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedOptions((v) => !v)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/40 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-teal-600" />
-                    Advanced DHIS2 Tracker Batch Options (Batch Size: {syncForm.batch_size}, Atomic: {syncForm.atomic_mode})
-                  </span>
-                  <span className="text-[11px] text-teal-600 dark:text-teal-400">{showAdvancedOptions ? 'Hide' : 'Configure'}</span>
-                </button>
-                {showAdvancedOptions && (
-                  <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3 border-t border-slate-200 dark:border-slate-800">
-                    <TextInput
-                      label="Batch Size (1–200)"
-                      type="number"
-                      min={1}
-                      max={200}
-                      value={String(syncForm.batch_size)}
-                      onChange={(e) => setSyncForm({ ...syncForm, batch_size: Math.min(200, Math.max(1, Number(e.target.value) || 50)) })}
-                    />
-                    <Select
-                      label="Atomic Mode"
-                      value={syncForm.atomic_mode}
-                      onChange={(e) => setSyncForm({ ...syncForm, atomic_mode: e.target.value })}
-                      options={[
-                        { value: 'OBJECT', label: 'OBJECT (Partial batch commit + self-heal)' },
-                        { value: 'ALL', label: 'ALL (All-or-nothing batch)' },
-                      ]}
-                    />
-                  </div>
-                )}
+              <div className="col-span-1 md:col-span-2">
+                <TrackerEngineOptionsPanel
+                  form={syncForm}
+                  setForm={setSyncForm}
+                  isOpen={showAdvancedOptions}
+                  onToggle={() => setShowAdvancedOptions((v) => !v)}
+                  idPrefix="o3-sync"
+                />
+              </div>
+              <div className="col-span-1 md:col-span-2">
+                <RunSummaryBar
+                  items={[
+                    {
+                      label: 'Target',
+                      value: syncTarget === 'offline' ? 'Offline DHIS2' : syncTarget === 'online' ? 'Online DHIS2' : 'Select destination',
+                      tone: syncTarget ? 'accent' : 'warning',
+                    },
+                    { label: 'Facility', value: syncForm.facility_code || syncForm.facility_name },
+                    { label: 'Visit', value: syncForm.visit_type_name },
+                    ...(canUseNeonatalNidTarget({
+                      facilities,
+                      facilityCode: syncForm.facility_code,
+                      facilityName: syncForm.facility_name,
+                      visitTypeName: syncForm.visit_type_name,
+                    })
+                      ? [{ label: 'Neonatal Target', value: syncForm.neonatal_target === 'nid' ? 'EMR -> NID (2-Stage)' : 'To NCF', tone: syncForm.neonatal_target === 'nid' ? 'accent' : 'default' }]
+                      : []),
+                    { label: 'Window', value: syncForm.incremental ? 'Incremental Delta' : `${syncForm.start_date}..${syncForm.end_date}` },
+                    { label: 'Engine', value: `Batch ${syncForm.batch_size} · ${syncForm.atomic_mode}` },
+                  ]}
+                  warnings={[
+                    syncForm.push_fhir_shr && !shrConfigured
+                      ? 'External SHR push enabled but fhir_shr is not configured in Settings (push will be skipped).'
+                      : '',
+                  ]}
+                />
               </div>
             </div>
 

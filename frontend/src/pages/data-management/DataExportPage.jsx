@@ -345,25 +345,29 @@ const DataExportPage = () => {
             />
 
             <DateInput
-              label="Start Date (Enrollment)"
+              label="Start Date"
+              tooltip="Only include patient enrollments starting on or after this date (optional)."
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
             />
 
             <DateInput
-              label="End Date (Enrollment)"
+              label="End Date"
+              tooltip="Only include patient enrollments up to this date (optional)."
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
             />
 
             <DirectoryPicker
               label="Output Directory"
+              tooltip="Folder where the exported tracker CSV file will be saved."
               value={outputDir}
               onChange={setOutputDir}
             />
 
             <TextInput
-              label="Output File Name"
+              label="Output Filename"
+              tooltip="Name of the exported CSV file created in the output folder."
               value={filename}
               onChange={(e) => setFilename(e.target.value)}
               placeholder="dhis2_export_sync.csv"

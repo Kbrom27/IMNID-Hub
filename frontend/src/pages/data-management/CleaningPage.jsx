@@ -15,6 +15,7 @@ import {
   FileDropzone,
   JobPanel,
   Badge,
+  FieldLabel,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -94,9 +95,10 @@ const CleaningPage = () => {
         <CardContent className="space-y-6">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                Input Tracker CSV Extract
-              </label>
+              <FieldLabel
+                label="Tracker CSV File"
+                tooltip="Upload the exported DHIS2 tracker CSV file to pivot into one row per tracked entity (patient)."
+              />
               {selectedFile && (
                 <button
                   type="button"

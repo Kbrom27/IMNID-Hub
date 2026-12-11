@@ -246,7 +246,8 @@ const NhReportPage = () => {
               />
             </div>
             <Checkbox
-              label="Generate separate Excel worksheet per facility"
+              label="Split by Facility"
+              tooltip="Generate a separate Excel worksheet tab for each health facility."
               checked={sheetPerFacility}
               onChange={(e) => setSheetPerFacility(e.target.checked)}
             />
@@ -272,12 +273,14 @@ const NhReportPage = () => {
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <TextInput
-                label="Neonatal Program UID or Name"
+                label="Program UID / Name"
+                tooltip="DHIS2 Neonatal Care Form tracker program UID or exact name."
                 value={programUid}
                 onChange={(e) => setProgramUid(e.target.value)}
               />
               <TextInput
-                label="Target Org Unit (Facility UID)"
+                label="Facility UID"
+                tooltip="Optional DHIS2 Organisation Unit UID to limit export to one hospital (leave blank for all)."
                 placeholder="Leave blank for entire hierarchy"
                 value={facility}
                 onChange={(e) => setFacility(e.target.value)}
@@ -298,7 +301,8 @@ const NhReportPage = () => {
               />
             </div>
             <Checkbox
-              label="Generate separate Excel worksheet per facility"
+              label="Split by Facility"
+              tooltip="Generate a separate Excel worksheet tab for each health facility."
               checked={sheetPerFacility}
               onChange={(e) => setSheetPerFacility(e.target.checked)}
             />
@@ -324,19 +328,22 @@ const NhReportPage = () => {
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <TextInput
-                label="Reporting Period (YYYYMM)"
+                label="Reporting Period"
+                tooltip="Month to report in YYYYMM format (for example, 201806)."
                 value={period}
                 onChange={(e) => setPeriod(e.target.value)}
               />
               <TextInput
-                label="Facility Org Unit UID"
+                label="Facility ID"
+                tooltip="11-character DHIS2 organisation unit UID for the reporting hospital or health center."
                 placeholder="Target facility UID"
                 value={facility}
                 onChange={(e) => setFacility(e.target.value)}
               />
             </div>
             <TextInput
-              label="Aggregate Dataset UID (04.2)"
+              label="Dataset UID"
+              tooltip="DHIS2 monthly Aggregate Dataset UID for HMIS 04.2 indicators."
               placeholder="e.g. ds042Uid..."
               value={datasetUid}
               onChange={(e) => setDatasetUid(e.target.value)}

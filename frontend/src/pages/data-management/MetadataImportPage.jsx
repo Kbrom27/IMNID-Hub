@@ -20,6 +20,7 @@ import {
   Select,
   Switch,
   FileDropzone,
+  FieldLabel,
   JobPanel,
   ConfirmDialog,
   Modal,
@@ -314,9 +315,12 @@ const MetadataImportPage = () => {
           {/* Metadata File Selection */}
           <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center justify-between">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Metadata Package File (.json or .zip)
-              </label>
+              <FieldLabel
+                htmlFor="metadata-file-dropzone"
+                label="Metadata File"
+                tooltip="Select or drop a DHIS2 metadata package (.json or .zip) containing programs, data elements, and option sets."
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
+              />
               {file && (
                 <Button
                   variant="ghost"

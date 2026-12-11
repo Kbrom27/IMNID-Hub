@@ -364,7 +364,8 @@ const DeliveryRegisterPage = () => {
               id="dhis2-sheet-split"
               checked={sheetPerFacility}
               onChange={(e) => setSheetPerFacility(e.target.checked)}
-              label="Separate sheet per facility"
+              label="Split by Facility"
+              tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
             <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="primary" onClick={handleRunDhis2} disabled={isViewer || isStreaming}>
@@ -416,7 +417,12 @@ const DeliveryRegisterPage = () => {
               </div>
             ) : (
               <div className="space-y-3">
-                <FileDropzone label="Upload Delivery CSV" accept=".csv" onFileSelect={handleOpenmrsCsvSelect} />
+                <FileDropzone
+                  label="Delivery CSV"
+                  tooltip="Upload an OpenMRS 3 delivery register CSV extract to format into the MOH register template."
+                  accept=".csv"
+                  onFileSelect={handleOpenmrsCsvSelect}
+                />
                 {openmrsCsvFile && (
                   <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
                     <span className="font-medium truncate">{openmrsCsvFile.name}</span>
@@ -439,7 +445,8 @@ const DeliveryRegisterPage = () => {
               id="openmrs-sheet-split"
               checked={sheetPerFacility}
               onChange={(e) => setSheetPerFacility(e.target.checked)}
-              label="Separate sheet per facility"
+              label="Split by Facility"
+              tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
             <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="primary" onClick={handleRunOpenmrs} disabled={isViewer || isStreaming}>
@@ -496,7 +503,12 @@ const DeliveryRegisterPage = () => {
               </div>
             ) : (
               <div className="space-y-3">
-                <FileDropzone label="Upload Bahmni Delivery CSV" accept=".csv" onFileSelect={handleBahmniCsvSelect} />
+                <FileDropzone
+                  label="Bahmni Delivery CSV"
+                  tooltip="Upload a Bahmni delivery CSV export to generate the MOH delivery register."
+                  accept=".csv"
+                  onFileSelect={handleBahmniCsvSelect}
+                />
                 {bahmniCsvFile && (
                   <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
                     <span className="font-medium truncate">{bahmniCsvFile.name}</span>
@@ -519,7 +531,8 @@ const DeliveryRegisterPage = () => {
               id="bahmni-delivery-sheet-split"
               checked={sheetPerFacility}
               onChange={(e) => setSheetPerFacility(e.target.checked)}
-              label="Separate sheet per facility"
+              label="Split by Facility"
+              tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
             <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -539,7 +552,12 @@ const DeliveryRegisterPage = () => {
       {sourceTab === 'csv' && (
         <Card>
           <CardContent className="space-y-4">
-            <FileDropzone label="Upload Delivery CSV Extract" accept=".csv" onFileSelect={handleTrackerCsvSelect} />
+            <FileDropzone
+              label="Delivery CSV File"
+              tooltip="Upload a tracker CSV extract exported from DHIS2 or an EMR to build the delivery register."
+              accept=".csv"
+              onFileSelect={handleTrackerCsvSelect}
+            />
             {trackerCsvFile && (
               <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
                 <span className="font-medium truncate">{trackerCsvFile.name}</span>
@@ -548,16 +566,40 @@ const DeliveryRegisterPage = () => {
             )}
             {renderPeriodSelector()}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-              <TextInput label="Facility (optional)" value={facility} onChange={(e) => setFacility(e.target.value)} placeholder="Leave blank for all" />
-              <TextInput label="Region (optional)" value={region} onChange={(e) => setRegion(e.target.value)} placeholder="e.g. Amhara" />
-              <DirectoryPicker label="Output Directory" value={outputDir} onChange={setOutputDir} />
-              <TextInput label="Output Filename" value={outputFilename} onChange={(e) => setOutputFilename(e.target.value)} placeholder="delivery_register.xlsx" />
+              <TextInput
+                label="Facility"
+                tooltip="Optional facility name filter written into the generated register header."
+                value={facility}
+                onChange={(e) => setFacility(e.target.value)}
+                placeholder="Leave blank for all"
+              />
+              <TextInput
+                label="Region"
+                tooltip="Optional region filter written into the generated register header."
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                placeholder="e.g. Amhara"
+              />
+              <DirectoryPicker
+                label="Output Directory"
+                tooltip="Folder where the generated Excel register file will be saved."
+                value={outputDir}
+                onChange={setOutputDir}
+              />
+              <TextInput
+                label="Output Filename"
+                tooltip="Name of the generated Excel workbook."
+                value={outputFilename}
+                onChange={(e) => setOutputFilename(e.target.value)}
+                placeholder="delivery_register.xlsx"
+              />
             </div>
             <Checkbox
               id="csv-sheet-split"
               checked={sheetPerFacility}
               onChange={(e) => setSheetPerFacility(e.target.checked)}
-              label="Separate sheet per facility"
+              label="Split by Facility"
+              tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
             <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="primary" onClick={handleRunCsv} disabled={isViewer || isStreaming || (!trackerCsvFile && !trackerCsvPath)}>

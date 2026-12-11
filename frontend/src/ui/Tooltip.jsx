@@ -33,7 +33,7 @@ const Tooltip = ({ content, position = 'top', children, className = '' }) => {
       {visible && (
         <div
           role="tooltip"
-          className={`absolute z-50 px-2 py-1 text-[11px] font-medium text-white bg-slate-900 dark:bg-slate-800 rounded shadow-md whitespace-nowrap pointer-events-none transition-opacity animate-in fade-in duration-100 ${positions[position] || positions.top}`}
+          className={`absolute z-50 px-2.5 py-1.5 text-[11px] font-normal leading-relaxed text-left text-white bg-slate-900 dark:bg-slate-800 border border-slate-700/60 rounded-lg shadow-lg w-max max-w-[260px] whitespace-normal pointer-events-none transition-opacity animate-in fade-in duration-100 ${positions[position] || positions.top}`}
         >
           {content}
         </div>

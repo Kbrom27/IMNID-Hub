@@ -670,7 +670,8 @@ const UserManagementPanel = () => {
           />
           <div>
             <TextInput
-              label="Initial Password (min 8 characters)"
+              label="Initial Password"
+              tooltip="Minimum 8 characters required for new user accounts."
               type="password"
               required
               value={createForm.password}
@@ -692,7 +693,8 @@ const UserManagementPanel = () => {
             facilities={facilities}
           />
           <Checkbox
-            label="Require password change on first sign-in"
+            label="Change on First Login"
+            tooltip="Forces the user to choose a personal password the first time they sign in."
             checked={createForm.must_change_password}
             onChange={(e) => setCreateForm({ ...createForm, must_change_password: e.target.checked })}
           />
@@ -735,7 +737,8 @@ const UserManagementPanel = () => {
           />
           <div>
             <TextInput
-              label="Reset Password (optional — leave blank to keep current)"
+              label="New Password"
+              tooltip="Optional. Leave blank to keep the user's current password unchanged."
               type="password"
               value={editForm.new_password}
               onChange={(e) => setEditForm({ ...editForm, new_password: e.target.value })}
@@ -745,7 +748,8 @@ const UserManagementPanel = () => {
             {editForm.new_password.length > 0 && renderStrengthBar(editPwStrength)}
           </div>
           <Checkbox
-            label="Force password change on next login"
+            label="Force Password Change"
+            tooltip="Prompts the user to set a new password on their next login."
             checked={editForm.must_change_password}
             onChange={(e) => setEditForm({ ...editForm, must_change_password: e.target.checked })}
           />

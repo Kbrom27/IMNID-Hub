@@ -6,6 +6,7 @@ import Modal from '../ui/Modal';
 import JobPanel from '../ui/JobPanel';
 import LogViewer from '../ui/LogViewer';
 import { ToastProvider } from '../ui/ToastProvider';
+import { TextInput, Select, Checkbox, FileDropzone, DirectoryPicker, FieldLabel } from '../ui';
 import { TrendBarAreaChart, DonutMetricChart, HorizontalBreakdownChart } from '../ui/Charts';
 import SearchableFacilitySelect from '../pages/interop/SearchableFacilitySelect';
 import { I18nProvider, useI18n } from '../context/I18nContext';
@@ -18,6 +19,8 @@ import ValueMappingsPage from '../pages/interop/ValueMappingsPage';
 import BahmniPage from '../pages/interop/BahmniPage';
 import Openmrs3Page from '../pages/interop/Openmrs3Page';
 import SchedulerPage from '../pages/interop/SchedulerPage';
+import Legacy21ToolsPage from '../pages/concepts/Legacy21ToolsPage';
+import Openmrs3xToolsPage from '../pages/concepts/Openmrs3xToolsPage';
 import Dhis2SyncSchedulerPage from '../pages/data-management/Dhis2SyncSchedulerPage';
 import AnalysisExportPage from '../pages/data-management/AnalysisExportPage';
 import ActiveJobsContext from '../context/ActiveJobsContext';
@@ -1050,5 +1053,245 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('displays visible AdvancedOptionsPanel summary chips, Modified/Reset state, RunSummaryBar, and concise OptionCards in Interop & Concept tools', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/facilities')) {
+        return { ok: true, json: async () => ({ facilities: [{ name: 'Adama Teaching Hospital', code: 'ADMT', is_learning_site: true }] }) };
+      }
+      if (u.includes('/visit-types')) {
+        return { ok: true, json: async () => ({ source: 'live', visit_types: [{ name: 'Delivery', uuid: 'vt-1' }] }) };
+      }
+      if (u.includes('/connections')) {
+        return { ok: true, json: async () => ({ connections: { online: { base_url: 'https://dhis2.org', username: 'admin' } } }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    try {
+      // 1. BahmniPage Sync Engine summary chips + Modified + Reset + nested External SHR OptionCard
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <BahmniPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /4\. Full Sync Pipeline/i }));
+      await screen.findByText(/Sync Engine & Batch Tuning/i);
+      expect(screen.getByText('Standard Defaults')).toBeInTheDocument();
+      expect(screen.getByText('Run Summary:')).toBeInTheDocument();
+      expect(screen.getByLabelText(/Push to External FHIR SHR/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Customize/i }));
+      const batchInput = await screen.findByLabelText(/Batch Size \(1–200\)/i);
+      fireEvent.change(batchInput, { target: { value: '25' } });
+      expect(screen.getByText('Modified')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
+      expect(screen.getByText('Standard Defaults')).toBeInTheDocument();
+      expect(batchInput.value).toBe('50');
+
+      // 2. Legacy21ToolsPage CM-13 OptionCards, throttling chips, preset & Reset
+      cleanup();
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <Legacy21ToolsPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText(/Bulk Concept Importer/i));
+      expect(await screen.findByLabelText(/Add to Observation Templates/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Deploy Configs via SSH/i)).toBeInTheDocument();
+      expect(screen.getByText(/Validation & API Throttling/i)).toBeInTheDocument();
+      expect(screen.getByText('Run Summary:')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Gentle Server \(500ms\)/i }));
+      expect(screen.getAllByText('Modified').length).toBeGreaterThanOrEqual(1);
+      fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
+      expect(screen.queryByRole('button', { name: /Reset/i })).not.toBeInTheDocument();
+
+      // 3. Openmrs3xToolsPage CM-06 exposes Output Directory directly + Schema Overrides panel
+      cleanup();
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <Openmrs3xToolsPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText(/DHIS2 to OpenMRS 3 Form Schema Generator/i));
+      expect(await screen.findByText(/Schema Overrides/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/Output Directory/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('Run Summary:')).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('hides cron expression input in scheduler forms, lets users pick frequency/hour/minute/days like Zoom, and displays Cron Expression column after saving', async () => {
+    const origFetch = globalThis.fetch;
+    const interopSchedules = [];
+    const dhis2Schedules = [];
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/facilities')) {
+        return { ok: true, json: async () => ({ facilities: [{ name: 'Adama Teaching Hospital', code: 'ADMT', is_learning_site: true }] }) };
+      }
+      if (u.includes('/visit-types')) {
+        return { ok: true, json: async () => ({ source: 'live', visit_types: [{ name: 'Delivery', uuid: 'd1' }] }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules') && opts.method === 'POST') {
+        const created = { id: 'sched_zoom_1', ...JSON.parse(opts.body) };
+        interopSchedules.unshift(created);
+        return { ok: true, json: async () => ({ status: 'created', schedule: created }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules')) {
+        return { ok: true, json: async () => ({ schedules: [...interopSchedules] }) };
+      }
+      if (u.endsWith('/api/data-management/dhis2-sync/schedules') && opts.method === 'POST') {
+        const created = { id: 'dsched_zoom_1', ...JSON.parse(opts.body) };
+        dhis2Schedules.unshift(created);
+        return { ok: true, json: async () => ({ status: 'created', schedule: created }) };
+      }
+      if (u.endsWith('/api/data-management/dhis2-sync/schedules')) {
+        return { ok: true, json: async () => ({ schedules: [...dhis2Schedules] }) };
+      }
+      if (u.includes('/api/data-management/dhis2/programs')) {
+        return { ok: true, json: async () => ({ ok: true, programs: [{ id: 'pLk3Ht2XMKl', name: 'Newborn Inpatient Data' }] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const jobCtxValue = {
+      activeJobs: [],
+      subscribeToJob: vi.fn(),
+      unsubscribeFromJob: vi.fn(),
+      cancelJob: vi.fn(),
+    };
+
+    try {
+      // 1. Interop Scheduler: Weekly Mon & Fri at 14:37 -> 37 14 * * 1,5
+      render(
+        <MemoryRouter initialEntries={['/interop/scheduler']}>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <SchedulerPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      expect(screen.queryByLabelText(/Cron Expression/i)).not.toBeInTheDocument();
+      fireEvent.change(await screen.findByLabelText(/Schedule Frequency/i), { target: { value: 'weekly' } });
+      fireEvent.change(screen.getByLabelText(/^Hour$/i), { target: { value: '14' } });
+      fireEvent.change(screen.getByLabelText(/^Minute$/i), { target: { value: '37' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Mon' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Fri' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Sun' }));
+
+      expect(screen.getByText(/Runs weekly \(Mon, Fri\) at 02:37 PM/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Add Schedule/i }));
+
+      expect(await screen.findByText('37 14 * * 1,5')).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /Cron Expression/i })).toBeInTheDocument();
+
+      // 2. DHIS2 Sync Scheduler: Daily at 08:25 -> 25 8 * * *
+      cleanup();
+      render(
+        <MemoryRouter initialEntries={['/data-management/dhis2-sync-scheduler']}>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <Dhis2SyncSchedulerPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      expect(screen.queryByLabelText(/Cron Expression/i)).not.toBeInTheDocument();
+      fireEvent.change(await screen.findByLabelText(/Schedule Frequency/i), { target: { value: 'daily' } });
+      fireEvent.change(screen.getByLabelText(/^Hour$/i), { target: { value: '8' } });
+      fireEvent.change(screen.getByLabelText(/^Minute$/i), { target: { value: '25' } });
+      fireEvent.click(screen.getByRole('button', { name: /Add DHIS2 Schedule/i }));
+
+      expect(await screen.findByText('25 8 * * *')).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /Cron Expression/i })).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('FieldLabel short labels and (i) description tooltips', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('keeps accessible short labels intact and shows plain-language (i) tooltips on focus/hover', () => {
+    render(
+      <ToastProvider>
+        <div>
+          <TextInput
+            id="t-url"
+            label="Server URL"
+            tooltip="Web address of the target server."
+            value=""
+            onChange={() => {}}
+          />
+          <Select
+            id="t-fmt"
+            label="Output Format"
+            tooltip="Choose CSV or JSON format."
+            value="csv"
+            onChange={() => {}}
+            options={[{ value: 'csv', label: 'CSV' }]}
+          />
+          <Checkbox
+            id="t-split"
+            label="Split by Facility"
+            tooltip="Creates one sheet per facility."
+            checked={false}
+            onChange={() => {}}
+          />
+          <FileDropzone
+            id="t-file"
+            label="Mapping File"
+            tooltip="Upload spreadsheet mapping items."
+            onFileSelect={() => {}}
+          />
+          <DirectoryPicker
+            label="Output Directory"
+            tooltip="Folder where exports are saved."
+            value="/data/exports"
+            onChange={() => {}}
+          />
+          <FieldLabel label="Custom Field" tooltip="Extra plain description." />
+        </div>
+      </ToastProvider>
+    );
+
+    // Short labels resolve cleanly via accessible form queries
+    expect(screen.getByLabelText('Server URL')).toBeInTheDocument();
+    expect(screen.getByLabelText('Output Format')).toBeInTheDocument();
+    expect(screen.getByLabelText('Split by Facility')).toBeInTheDocument();
+
+    // Every field renders an info (i) button with its description accessible on hover/focus
+    const infoButtons = screen.getAllByRole('button', { name: 'Field description' });
+    expect(infoButtons).toHaveLength(6);
+
+    fireEvent.focus(infoButtons[0]);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Web address of the target server.');
+
+    fireEvent.mouseEnter(infoButtons[4]);
+    expect(screen.getAllByRole('tooltip').some((el) => el.textContent.includes('Folder where exports are saved.'))).toBe(true);
   });
 });

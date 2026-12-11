@@ -24,6 +24,7 @@ import {
   Button,
   TextInput,
   Select,
+  FieldLabel,
   JobPanel,
   ConfirmDialog,
   Badge,
@@ -384,9 +385,10 @@ const MotherNeonateLinkerPage = () => {
 
           {/* Facility & Relationship Type Grid */}
           <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Facility & Relationship Type
-            </label>
+            <FieldLabel
+              label="Facility & Link Type"
+              tooltip="Choose the hospital or health center and the DHIS2 relationship linking mothers to newborns."
+            />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <TextInput
@@ -449,10 +451,11 @@ const MotherNeonateLinkerPage = () => {
           {/* Date Range Filtering */}
           <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-teal-600" />
-                Enrollment Date Range (Optional)
-              </label>
+              <FieldLabel
+                label="Enrollment Dates"
+                leadingIcon={<Calendar className="w-3.5 h-3.5 text-teal-600" />}
+                tooltip="Optional date range to limit which mother and neonate enrollments are checked for linking."
+              />
               <div className="flex items-center gap-1 text-[11px]">
                 <button
                   type="button"
@@ -504,9 +507,12 @@ const MotherNeonateLinkerPage = () => {
           {/* Fuzzy Matching Threshold */}
           <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex justify-between items-center">
-              <label htmlFor="fuzzy-match-threshold" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Fuzzy Match Threshold (0.10 - 1.00)
-              </label>
+              <FieldLabel
+                htmlFor="fuzzy-match-threshold"
+                label="Match Threshold"
+                tooltip="Minimum name similarity score (0.10 to 1.00) required to link a mother and newborn record. Higher values require closer spelling."
+                className="text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
+              />
               <div className="flex items-center gap-2">
                 <input
                   type="number"

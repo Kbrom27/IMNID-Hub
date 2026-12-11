@@ -147,7 +147,8 @@ const MohAggregatePage = () => {
             system={dhis2System}
             value={dataElementUid}
             onChange={setDataElementUid}
-            label="MOH Aggregate Data Element"
+            label="Data Element"
+            tooltip="Search and select the MOH DHIS2 aggregate data element to export."
           />
 
           {/* Facility Scope Selection */}
@@ -251,7 +252,7 @@ const MohAggregatePage = () => {
                   <MappingFileSelect
                     value={mappingFilePath}
                     onChange={setMappingFilePath}
-                    label="Selected Custom Mapping File"
+                    label="Custom Mapping"
                   />
                 </div>
               )}
@@ -318,7 +319,8 @@ const MohAggregatePage = () => {
                 <div className="flex flex-wrap items-end gap-4">
                   <div className="w-36">
                     <TextInput
-                      label="Year (YYYY)"
+                      label="Year"
+                      tooltip="Four-digit reporting year (for example, 2018)."
                       value={targetYear}
                       onChange={(e) => setTargetYear(e.target.value)}
                       placeholder="2018"
@@ -393,11 +395,13 @@ const MohAggregatePage = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <DirectoryPicker
               label="Output Directory"
+              tooltip="Folder where the exported MOH aggregate workbook will be saved."
               value={outputDir}
               onChange={setOutputDir}
             />
             <TextInput
-              label="Output Workbook Name"
+              label="Workbook Name"
+              tooltip="Filename created for the exported Excel report."
               value={outputFilename}
               onChange={(e) => setOutputFilename(e.target.value)}
               placeholder={

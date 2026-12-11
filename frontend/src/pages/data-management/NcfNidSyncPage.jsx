@@ -30,6 +30,7 @@ import {
   JobPanel,
   ConfirmDialog,
   Badge,
+  FieldLabel,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -389,9 +390,10 @@ const NcfNidSyncPage = () => {
 
           {/* Scope & Facility Filters */}
           <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Facility Scope & Filters
-            </label>
+            <FieldLabel
+              label="Facility Scope"
+              tooltip="Run NCF-to-NID sync for all accessible facilities or focus on one specific facility."
+            />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <Select
                 label="Organization Unit Scope"
@@ -457,10 +459,11 @@ const NcfNidSyncPage = () => {
           {/* Date Range Filtering */}
           <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-teal-600" />
-                Enrollment Date Range (Optional)
-              </label>
+              <FieldLabel
+                label="Enrollment Dates"
+                leadingIcon={<Calendar className="w-3.5 h-3.5 text-teal-600" />}
+                tooltip="Optional enrollment date window to limit which NICU patient records are synced."
+              />
               <div className="flex items-center gap-1 text-[11px]">
                 <button
                   type="button"

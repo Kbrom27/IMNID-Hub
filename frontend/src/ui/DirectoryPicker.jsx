@@ -7,6 +7,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import Button from './Button';
+import FieldLabel from './FieldLabel';
 import {
   setStoredDirectoryHandle,
   clearStoredDirectoryHandle,
@@ -27,6 +28,8 @@ const DirectoryPicker = ({
   onChange,
   label = 'Output Directory',
   helperText,
+  tooltip,
+  description,
   className = '',
   presetDirs = null,
   allowFileUpload = false,
@@ -331,10 +334,11 @@ const DirectoryPicker = ({
 
       {/* Label and Source indicator */}
       <div className="flex items-center justify-between">
-        <label className="block text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-          <FolderOpen className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          <span>{label}</span>
-        </label>
+        <FieldLabel
+          label={label}
+          tooltip={tooltip || description || helperText}
+          leadingIcon={<FolderOpen className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />}
+        />
         {isUploading ? (
           <span className="text-xs font-semibold text-teal-600 dark:text-teal-400 flex items-center gap-1.5 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 rounded-lg animate-pulse">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />

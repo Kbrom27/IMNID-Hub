@@ -25,6 +25,7 @@ import {
   JobPanel,
   ConfirmDialog,
   Alert,
+  FieldLabel,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -322,9 +323,10 @@ const Dhis2SyncPage = () => {
           {/* Topology Direction Selector */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                Synchronization Direction
-              </label>
+              <FieldLabel
+                label="Sync Direction"
+                tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
+              />
               <Button
                 variant="ghost"
                 size="sm"
@@ -388,9 +390,10 @@ const Dhis2SyncPage = () => {
           {/* Program Checklist */}
           <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center justify-between">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Programs to Sync ({selectedPrograms.length} of {programs.length})
-              </label>
+              <FieldLabel
+                label={`Programs (${selectedPrograms.length}/${programs.length})`}
+                tooltip="Select which DHIS2 tracker programs will be synchronized."
+              />
               {programs.length > 0 && (
                 <div className="flex items-center gap-2">
                   <button

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio } from '../../ui';
+import { Radio, FieldLabel } from '../../ui';
 
 export const LEARNING_SITE_CODES_UPPER = new Set([
   // Phase 1 Learning Site EMR (10)
@@ -124,9 +124,11 @@ export const NeonatalTargetSelector = ({
   return (
     <div className="p-4 bg-teal-50/40 dark:bg-teal-950/20 border border-teal-200 dark:border-teal-800/80 rounded-xl space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
-          Neonatal Sync Destination (Learning Site)
-        </label>
+        <FieldLabel
+          label="Neonatal Sync Destination"
+          tooltip="Choose whether NICU records from this learning site go to Neonatal Care Form (NCF) or are merged into Neonatal Intensive Data (NID)."
+          className="[&_label]:uppercase [&_label]:tracking-wider [&_label]:font-bold"
+        />
         <span className="inline-flex items-center px-2 py-0.5 rounded bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200 text-[10px] font-semibold">
           Phase 1 Learning Site · NICU
         </span>

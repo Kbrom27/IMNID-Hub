@@ -14,7 +14,7 @@ import {
   Calendar,
   FileSpreadsheet,
 } from 'lucide-react';
-import { Button } from '../../ui';
+import { Button, FieldLabel } from '../../ui';
 
 /**
  * HmisConnectionCard
@@ -542,7 +542,8 @@ export const BahmniVisitTypeSelect = ({
 export const OpenmrsLocationSelect = ({
   value,
   onChange,
-  label = 'Location / Ward (Optional)',
+  label = 'Location / Ward',
+  tooltip = 'Optional ward or care unit filter within OpenMRS.',
 }) => {
   const { authHeader } = useAuth();
   const [locations, setLocations] = useState([]);
@@ -573,13 +574,14 @@ export const OpenmrsLocationSelect = ({
 
   return (
     <div className="space-y-1.5">
-      <label className="block text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-        <span className="flex items-center gap-2">
-          <MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          {label}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <FieldLabel
+          label={label}
+          leadingIcon={<MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+          tooltip={tooltip}
+        />
         {loading && <span className="text-xs text-teal-600 dark:text-teal-400 animate-pulse font-medium">Loading...</span>}
-      </label>
+      </div>
       <select
         value={value || ''}
         onChange={(e) => onChange(e.target.value)}
@@ -604,7 +606,8 @@ export const MohDataElementSelect = ({
   system = 'dhis2_moh',
   value,
   onChange,
-  label = 'MOH Aggregate Data Element',
+  label = 'Data Element',
+  tooltip = 'Search and choose the DHIS2 MOH aggregate data element to export.',
 }) => {
   const { authHeader } = useAuth();
   const [elements, setElements] = useState([]);
@@ -642,13 +645,14 @@ export const MohDataElementSelect = ({
 
   return (
     <div className="space-y-2">
-      <label className="block text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-        <span className="flex items-center gap-2">
-          <Database className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          {label}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <FieldLabel
+          label={label}
+          leadingIcon={<Database className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+          tooltip={tooltip}
+        />
         {loading && <span className="text-xs text-teal-600 dark:text-teal-400 animate-pulse font-medium">Searching...</span>}
-      </label>
+      </div>
 
       <div className="space-y-2">
         <div className="relative">
@@ -749,10 +753,11 @@ export const MappingFileSelect = ({
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between">
-        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-          <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-          {label}
-        </label>
+        <FieldLabel
+          label={label}
+          leadingIcon={<FileSpreadsheet className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />}
+          tooltip="Spreadsheet mapping IMNID health facilities to DHIS2 MOH organisation units."
+        />
         <label className="text-xs text-teal-600 dark:text-teal-400 hover:underline cursor-pointer font-medium">
           {uploading ? 'Uploading...' : '+ Upload Custom'}
           <input

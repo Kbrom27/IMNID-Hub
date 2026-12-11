@@ -1,9 +1,10 @@
 import React from 'react';
 import { ChevronDown } from 'lucide-react';
+import FieldLabel from './FieldLabel';
 
 /**
  * Select Component
- * Styled native select element with custom arrow and consistent focus styling.
+ * Styled native select element with custom arrow, optional info tooltip icon, and consistent focus styling.
  */
 const Select = React.forwardRef(
   (
@@ -12,6 +13,9 @@ const Select = React.forwardRef(
       label,
       required = false,
       hint,
+      helperText,
+      tooltip,
+      description,
       options,
       error = false,
       disabled = false,
@@ -57,13 +61,15 @@ const Select = React.forwardRef(
     if (label) {
       return (
         <div className="w-full space-y-1.5">
-          <label
+          <FieldLabel
             htmlFor={selectId}
-            className="block text-sm font-bold text-slate-800 dark:text-slate-200 select-none"
-          >
-            {label}
-            {required && <span className="text-rose-500 ml-1" aria-hidden="true">*</span>}
-          </label>
+            label={label}
+            required={required}
+            tooltip={tooltip}
+            description={description}
+            helperText={helperText}
+            hint={hint}
+          />
           {selectElement}
           {errorMessage && (
             <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 mt-1">{errorMessage}</p>

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { Lock, User, AlertCircle, KeyRound, CheckCircle2, Languages } from 'lucide-react';
+import { FieldLabel } from '../ui';
 
 const Login = () => {
   const [username, setUsername] = useState('');
@@ -193,9 +194,14 @@ const Login = () => {
               </div>
 
               <div>
-                <label htmlFor="login-new-password" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  New Password (min 8 characters)
-                </label>
+                <div className="mb-2">
+                  <FieldLabel
+                    htmlFor="login-new-password"
+                    label="New Password"
+                    tooltip="Choose a secure password with at least 8 characters."
+                    className="block text-xs font-semibold text-slate-300 uppercase tracking-wider select-none"
+                  />
+                </div>
                 <input
                   id="login-new-password"
                   type="password"

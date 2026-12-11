@@ -214,11 +214,22 @@ const RmhReportPage = () => {
               onChange={handleFileChange}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <TextInput label="Region Filter (Optional)" value={region} onChange={(e) => setRegion(e.target.value)} />
-              <TextInput label="Facility Filter (Optional)" value={facility} onChange={(e) => setFacility(e.target.value)} />
+              <TextInput
+                label="Region Filter"
+                tooltip="Optional region name filter (leave blank to include all regions)."
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+              />
+              <TextInput
+                label="Facility Filter"
+                tooltip="Optional facility name or code filter (leave blank to include all)."
+                value={facility}
+                onChange={(e) => setFacility(e.target.value)}
+              />
             </div>
             <Checkbox
-              label="Split into one worksheet per facility"
+              label="Split by Facility"
+              tooltip="Generate a separate Excel worksheet tab for each health facility."
               checked={sheetPerFacility}
               onChange={setSheetPerFacility}
             />
@@ -246,16 +257,23 @@ const RmhReportPage = () => {
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <TextInput
-                label="Maternal Inpatient Program UID"
+                label="Program UID"
+                tooltip="DHIS2 Maternal Inpatient Data tracker program UID."
                 value={programUid}
                 onChange={(e) => setProgramUid(e.target.value)}
               />
-              <TextInput label="Facility Filter (Optional)" value={facility} onChange={(e) => setFacility(e.target.value)} />
-              <TextInput label="Start Date (Gregorian)" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-              <TextInput label="End Date (Gregorian)" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+              <TextInput
+                label="Facility Filter"
+                tooltip="Optional DHIS2 facility name or UID filter (leave blank for all)."
+                value={facility}
+                onChange={(e) => setFacility(e.target.value)}
+              />
+              <TextInput label="Start Date" tooltip="Report start date in Gregorian calendar." value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              <TextInput label="End Date" tooltip="Report end date in Gregorian calendar." value={endDate} onChange={(e) => setEndDate(e.target.value)} />
             </div>
             <Checkbox
-              label="Split into one worksheet per facility"
+              label="Split by Facility"
+              tooltip="Generate a separate Excel worksheet tab for each health facility."
               checked={sheetPerFacility}
               onChange={setSheetPerFacility}
             />
@@ -283,20 +301,23 @@ const RmhReportPage = () => {
           <CardContent className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <TextInput
-                label="DHIS2 Aggregate Dataset UID"
+                label="Dataset UID"
+                tooltip="DHIS2 HMIS 01.2 monthly Aggregate Dataset UID."
                 value={datasetUid}
                 onChange={(e) => setDatasetUid(e.target.value)}
                 placeholder="e.g. b5Xb7B9h3Qv"
               />
               <TextInput
-                label="Reporting Period Code"
+                label="Reporting Period"
+                tooltip="DHIS2 period code, e.g. 201702."
                 value={period}
                 onChange={(e) => setPeriod(e.target.value)}
                 placeholder="201702"
               />
             </div>
             <Checkbox
-              label="Dry-run simulation only (Compute indicators without committing to DHIS2)"
+              label="Dry-Run Simulation Only"
+              tooltip="Compute indicators locally and preview without saving any numbers to DHIS2."
               checked={dryRun}
               onChange={setDryRun}
             />

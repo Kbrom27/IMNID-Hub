@@ -31,6 +31,8 @@ import {
   Select,
   TextInput,
   Checkbox,
+  ScheduleBuilder,
+  describeCronExpression,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -42,26 +44,6 @@ const DEFAULT_PROGRAMS = [
   { id: 'aLoraiFNkng', name: 'Maternal Inpatient Data' },
   { id: 'QYJKpoUeg9F', name: 'Neonatal Care Form' },
 ];
-
-const CRON_PRESETS = [
-  { value: '0 2 * * *', label: 'Daily at 02:00 AM', desc: 'Runs every night at 02:00' },
-  { value: '0 23 * * *', label: 'Daily at 11:00 PM', desc: 'Runs every night at 23:00' },
-  { value: '0 */6 * * *', label: 'Every 6 Hours', desc: 'Runs at 00:00, 06:00, 12:00, 18:00' },
-  { value: '0 */12 * * *', label: 'Every 12 Hours', desc: 'Runs at 00:00 and 12:00' },
-  { value: '@hourly', label: 'Every Hour (@hourly)', desc: 'Runs at minute 0 of every hour' },
-  { value: '0 2 * * 0', label: 'Weekly (Sunday 02:00 AM)', desc: 'Runs every Sunday at 02:00' },
-  { value: 'custom', label: 'Custom 5-field Cron', desc: 'Enter any standard 5-field cron expression' },
-];
-
-const describeCron = (expr) => {
-  const cleaned = (expr || '').trim();
-  const preset = CRON_PRESETS.find((p) => p.value !== 'custom' && p.value === cleaned);
-  if (preset) return preset.desc;
-  if (cleaned === '@daily' || cleaned === '@midnight') return 'Runs once daily at 00:00';
-  if (cleaned === '@weekly') return 'Runs weekly on Sunday at 00:00';
-  if (cleaned === '@monthly') return 'Runs on the 1st of every month at 00:00';
-  return 'Custom cron schedule (minute hour day month weekday)';
-};
 
 const defaultForm = () => ({
   name: 'Nightly Offline → Online DHIS2 Sync',
@@ -97,7 +79,6 @@ const Dhis2SyncSchedulerPage = () => {
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
-  const [cronPreset, setCronPreset] = useState('0 2 * * *');
   const [form, setForm] = useState(defaultForm);
 
   const [programs, setPrograms] = useState(DEFAULT_PROGRAMS);
@@ -180,24 +161,14 @@ const Dhis2SyncSchedulerPage = () => {
     });
   }, [orgUnits, orgSearchQuery]);
 
-  const handlePresetChange = (val) => {
-    setCronPreset(val);
-    if (val !== 'custom') {
-      setForm((prev) => ({ ...prev, cron_expr: val }));
-    }
-  };
-
   const resetForm = () => {
     setEditingId(null);
-    setCronPreset('0 2 * * *');
     setOrgSearchQuery('');
     setForm(defaultForm());
   };
 
   const handleStartEdit = (sched) => {
     setEditingId(sched.id);
-    const matchedPreset = CRON_PRESETS.find((p) => p.value !== 'custom' && p.value === sched.cron_expr);
-    setCronPreset(matchedPreset ? matchedPreset.value : 'custom');
     setForm({
       name: sched.name || '',
       direction: sched.direction || 'offline_to_online',
@@ -426,12 +397,14 @@ const Dhis2SyncSchedulerPage = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <TextInput
                 label="Schedule Name"
+                tooltip="Short friendly name to identify this recurring DHIS2 sync schedule in the table below."
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 placeholder="Nightly Offline → Online DHIS2 Sync"
               />
               <Select
-                label="Synchronization Direction"
+                label="Sync Direction"
+                tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
                 value={form.direction}
                 onChange={(e) => {
                   const nextDir = e.target.value;
@@ -447,27 +420,13 @@ const Dhis2SyncSchedulerPage = () => {
                   { value: 'online_to_offline', label: 'Pull: Online → Offline DHIS2' },
                 ]}
               />
-              <Select
-                label="Schedule Frequency"
-                value={cronPreset}
-                onChange={(e) => handlePresetChange(e.target.value)}
-                options={CRON_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
-              />
-              <div>
-                <TextInput
-                  label="Cron Expression (5-field)"
+              <div className="md:col-span-2 lg:col-span-3">
+                <ScheduleBuilder
                   value={form.cron_expr}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    const match = CRON_PRESETS.find((p) => p.value !== 'custom' && p.value === v.trim());
-                    setCronPreset(match ? match.value : 'custom');
-                    setForm({ ...form, cron_expr: v });
-                  }}
-                  placeholder="0 2 * * *"
+                  onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
+                  timezoneLabel="Local server time (Africa/Addis_Ababa)"
+                  idPrefix="dhis2-sched"
                 />
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  {describeCron(form.cron_expr)} (local server TZ)
-                </p>
               </div>
 
               <Select
@@ -667,7 +626,7 @@ const Dhis2SyncSchedulerPage = () => {
                   <th className="p-3">Schedule</th>
                   <th className="p-3">Direction</th>
                   <th className="p-3">Programs &amp; Scope</th>
-                  <th className="p-3">Cron &amp; Window</th>
+                  <th className="p-3">Cron Expression</th>
                   <th className="p-3">Last Run</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Actions</th>
@@ -701,13 +660,13 @@ const Dhis2SyncSchedulerPage = () => {
                       <td className="p-3 text-slate-600 dark:text-slate-400">
                         <div className="font-medium text-slate-800 dark:text-slate-200">{s.org_unit_name || s.org_unit_id}</div>
                         <div className="text-[11px] text-slate-500">
-                          {(s.program_ids || []).map((id) => programNameMap[id] || id).join(', ')}
+                          {(s.program_ids || []).map((id) => programNameMap[id] || id).join(', ')} · {s.date_window_mode === 'all' ? 'All Time' : `${s.lookback_days}d lookback`}
                         </div>
                       </td>
                       <td className="p-3">
                         <div className="font-mono text-teal-700 dark:text-teal-400">{s.cron_expr}</div>
                         <div className="text-[10px] text-slate-400">
-                          {describeCron(s.cron_expr)} · {s.date_window_mode === 'all' ? 'All Time' : `${s.lookback_days}d lookback`}
+                          {describeCronExpression(s.cron_expr)}
                         </div>
                       </td>
                       <td className="p-3 text-slate-500 dark:text-slate-400 font-mono text-[11px]">

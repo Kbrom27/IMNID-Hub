@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, CheckCircle2, X, AlertCircle } from 'lucide-react';
 import Button from './Button';
 import Spinner from './Spinner';
+import FieldLabel from './FieldLabel';
 
 /**
  * FileDropzone Component
@@ -23,6 +24,8 @@ const FileDropzone = ({
   label,
   hint,
   helperText,
+  tooltip,
+  description,
   error,
   compact = false,
   disabled = false,
@@ -92,9 +95,11 @@ const FileDropzone = ({
     return (
       <div className={`space-y-1.5 ${className}`}>
         {label && (
-          <label htmlFor={id} className="block font-bold text-sm text-slate-800 dark:text-slate-200">
-            {label}
-          </label>
+          <FieldLabel
+            htmlFor={id}
+            label={label}
+            tooltip={tooltip || description || activeHint}
+          />
         )}
         <div
           onDragOver={handleDragOver}
@@ -183,9 +188,12 @@ const FileDropzone = ({
   return (
     <div className={`space-y-2 ${className}`}>
       {label && (
-        <label htmlFor={id} className="block font-semibold text-sm text-slate-800 dark:text-slate-200">
-          {label}
-        </label>
+        <FieldLabel
+          htmlFor={id}
+          label={label}
+          tooltip={tooltip || description || activeHint}
+          className="block font-semibold text-sm text-slate-800 dark:text-slate-200 select-none"
+        />
       )}
 
       <div

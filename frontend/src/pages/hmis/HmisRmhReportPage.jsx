@@ -410,7 +410,8 @@ const HmisRmhReportPage = () => {
             ) : (
               <div className="space-y-2">
                 <FileDropzone
-                  label="Upload OpenMRS Delivery Encounters CSV"
+                  label="OpenMRS Delivery CSV"
+                  tooltip="Upload the Delivery encounters CSV exported from OpenMRS."
                   accept=".csv"
                   onFileSelect={handleCsvSelect}
                 />
@@ -501,7 +502,8 @@ const HmisRmhReportPage = () => {
             ) : (
               <div className="space-y-2">
                 <FileDropzone
-                  label="Upload Bahmni Delivery Encounters CSV"
+                  label="Bahmni Delivery CSV"
+                  tooltip="Upload the Delivery encounters CSV exported from Bahmni."
                   accept=".csv"
                   onFileSelect={handleBahmniCsvSelect}
                 />

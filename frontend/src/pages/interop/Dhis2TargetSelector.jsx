@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio } from '../../ui';
+import { Radio, FieldLabel } from '../../ui';
 
 /**
  * Dhis2TargetSelector Component
@@ -21,9 +21,11 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
   return (
     <div className="p-4 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
       <div className="flex items-center justify-between">
-        <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
-          DHIS2 Destination Instance
-        </label>
+        <FieldLabel
+          label="DHIS2 Destination Instance"
+          tooltip="Select whether to send synced records to the Online central DHIS2 server or your local Offline DHIS2 instance."
+          className="[&_label]:uppercase [&_label]:tracking-wider [&_label]:font-bold"
+        />
         <span className="text-[11px] text-slate-500">Using Vault Credentials</span>
       </div>
       <div role="radiogroup" aria-label="DHIS2 Destination Instance" className="grid grid-cols-1 sm:grid-cols-2 gap-3">

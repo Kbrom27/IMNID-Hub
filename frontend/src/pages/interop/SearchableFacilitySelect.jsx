@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, ChevronDown, Check, X } from 'lucide-react';
+import { FieldLabel } from '../../ui';
 
 /**
  * SearchableFacilitySelect
@@ -13,6 +14,8 @@ const SearchableFacilitySelect = ({
   onSelect,
   id = 'searchable-facility-select',
   disabled = false,
+  tooltip,
+  description,
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -83,9 +86,12 @@ const SearchableFacilitySelect = ({
   return (
     <div className="space-y-1.5 relative" ref={containerRef}>
       {label && (
-        <label htmlFor={id} className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-          {label}
-        </label>
+        <FieldLabel
+          htmlFor={id}
+          label={label}
+          tooltip={tooltip || description}
+          className="block text-sm font-medium text-slate-700 dark:text-slate-300 select-none"
+        />
       )}
       <button
         id={id}
