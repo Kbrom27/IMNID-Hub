@@ -2773,6 +2773,59 @@ def test_emr_to_nid_router_and_scheduler_endpoints(monkeypatch):
     assert submitted[-1]["worker_args"]["neonatal_target"] == "nid"
 
 
+def test_interop_scheduler_tick_uses_local_timezone_not_utc():
+    """Cron 06:25 must fire at 06:25 EAT (03:25 UTC) for OpenMRS 3 -> Offline DHIS2 with 120d lookback."""
+    from datetime import timedelta
+    from backend.modules.interop import scheduler as interop_sched_mod
+    from backend.core.jobs.engine import job_engine
+
+    init_db()
+    sched = create_schedule(
+        name="O3 Offline 06:25 Local",
+        system="o3",
+        facility_name="Adama Teaching Hospital",
+        visit_type_name="Delivery",
+        dhis2_target="offline",
+        cron_expr="25 6 * * *",
+        lookback_days=120,
+        enabled=True,
+        created_by="pytest",
+    )
+    sid = sched["id"]
+    submitted_calls: List[Dict[str, Any]] = []
+
+    def _fake_submit(**kwargs):
+        submitted_calls.append(kwargs)
+        return "o3_sched_tz_job_1"
+
+    try:
+        eat_0625 = datetime(2026, 12, 11, 6, 25, tzinfo=timezone(timedelta(hours=3)))
+        runner = interop_sched_mod.InteropScheduler(poll_seconds=30)
+
+        with patch.object(interop_sched_mod, "get_local_now", return_value=eat_0625), \
+             patch.object(job_engine, "submit_job", side_effect=_fake_submit):
+            dispatched = runner.tick()
+            assert len(dispatched) == 1
+            assert dispatched[0]["schedule_id"] == sid
+            assert dispatched[0]["job_id"] == "o3_sched_tz_job_1"
+            assert dispatched[0]["start_date"] == "2026-08-13"
+            assert dispatched[0]["end_date"] == "2026-12-11"
+            assert len(submitted_calls) == 1
+            assert submitted_calls[0]["module"] == "interop_o3_scheduled"
+            assert submitted_calls[0]["worker_args"]["start_date"] == "2026-08-13"
+            assert submitted_calls[0]["worker_args"]["end_date"] == "2026-12-11"
+
+            updated = interop_sched_mod.get_schedule(sid)
+            assert updated is not None
+            assert updated["last_run_at"].startswith("2026-12-11T06:25")
+            assert updated["last_status"] == "submitted"
+
+            # Same minute must not double-fire
+            assert runner.tick() == []
+    finally:
+        delete_schedule(sid)
+
+
 
 
 

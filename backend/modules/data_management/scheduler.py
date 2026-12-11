@@ -7,24 +7,14 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from zoneinfo import ZoneInfo
 
 from backend.core.config import settings
 from backend.core.connections import normalize_container_url
 from backend.core.database import get_db_connection
 from backend.core.jobs.engine import job_engine
-from backend.modules.interop.scheduler import cron_matches, validate_cron_expr
+from backend.modules.interop.scheduler import cron_matches, get_local_now, validate_cron_expr
 
 logger = logging.getLogger("imnid.data_management.scheduler")
-
-
-def _local_now() -> datetime:
-    """Return timezone-aware current time in the configured facility/app timezone."""
-    tz_name = (os.getenv("APP_TIMEZONE") or os.getenv("TZ") or "Africa/Addis_Ababa").strip()
-    try:
-        return datetime.now(ZoneInfo(tz_name))
-    except Exception:
-        return datetime.now(timezone.utc)
 
 
 def _normalize_direction(raw: Any) -> str:
@@ -304,7 +294,7 @@ def trigger_dhis2_schedule_now(schedule_id: str, triggered_by: str = "dhis2_sche
         end_date = ""
         window_label = "all time"
     else:
-        today = _local_now().date()
+        today = get_local_now().date()
         lb = max(0, int(sched.get("lookback_days") or 0))
         start_date = (today - timedelta(days=lb)).isoformat()
         end_date = today.isoformat()
@@ -334,7 +324,7 @@ def trigger_dhis2_schedule_now(schedule_id: str, triggered_by: str = "dhis2_sche
     )
     job_id = str(job.job_id)
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = get_local_now().isoformat()
     conn = get_db_connection()
     conn.execute(
         "UPDATE dhis2_sync_schedules SET last_run_at = ?, last_job_id = ?, last_status = ?, updated_at = ? WHERE id = ?",
@@ -377,7 +367,7 @@ class Dhis2SyncScheduler:
 
     def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """Evaluate all enabled DHIS2 sync cron schedules for the given minute."""
-        current = now or _local_now()
+        current = now or get_local_now()
         minute_key = current.strftime("%Y-%m-%d %H:%M")
         dispatched: List[Dict[str, Any]] = []
         for sched in list_dhis2_schedules():
@@ -403,7 +393,8 @@ class Dhis2SyncScheduler:
                 self.tick()
             except Exception as exc:
                 logger.warning("DHIS2 sync scheduler tick error: %s", exc)
-            self._stop_event.wait(self.poll_seconds)
+            wait_secs = min(self.poll_seconds, max(1.0, 60.0 - get_local_now().second))
+            self._stop_event.wait(wait_secs)
 
 
 dhis2_sync_scheduler = Dhis2SyncScheduler(poll_seconds=settings.SCHEDULER_POLL_SECONDS)

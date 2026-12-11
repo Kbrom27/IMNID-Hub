@@ -1191,6 +1191,7 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
       );
 
       expect(screen.queryByLabelText(/Cron Expression/i)).not.toBeInTheDocument();
+      expect(await screen.findByText(/Local server time \(Africa\/Addis_Ababa\)/i)).toBeInTheDocument();
       fireEvent.change(await screen.findByLabelText(/Schedule Frequency/i), { target: { value: 'weekly' } });
       fireEvent.change(screen.getByLabelText(/^Hour$/i), { target: { value: '14' } });
       fireEvent.change(screen.getByLabelText(/^Minute$/i), { target: { value: '37' } });

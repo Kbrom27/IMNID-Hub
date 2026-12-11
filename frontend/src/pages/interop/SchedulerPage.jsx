@@ -30,6 +30,7 @@ import {
   OptionCard,
   ScheduleBuilder,
   describeCronExpression,
+  formatScheduleTimestamp,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -154,6 +155,10 @@ const SchedulerPage = () => {
 
   useEffect(() => {
     fetchSchedules();
+    const timer = setInterval(() => {
+      fetchSchedules({ silent: true });
+    }, 15000);
+    return () => clearInterval(timer);
   }, [fetchSchedules]);
 
   const resetForm = () => {
@@ -471,7 +476,7 @@ const SchedulerPage = () => {
                 <ScheduleBuilder
                   value={form.cron_expr}
                   onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
-                  timezoneLabel="Server UTC"
+                  timezoneLabel="Local server time (Africa/Addis_Ababa)"
                   idPrefix="interop-sched"
                 />
               </div>
@@ -649,7 +654,10 @@ const SchedulerPage = () => {
                         <div className="text-[10px] text-slate-400">{describeCronExpression(s.cron_expr)}</div>
                       </td>
                       <td className="p-3 text-slate-500 dark:text-slate-400 font-mono text-[11px]">
-                        {s.last_run_at ? String(s.last_run_at).slice(0, 19).replace('T', ' ') : 'Never'}
+                        <div>{formatScheduleTimestamp(s.last_run_at)}</div>
+                        {s.last_status && (
+                          <div className="text-[10px] uppercase text-slate-400">{s.last_status}</div>
+                        )}
                       </td>
                       <td className="p-3">
                         <Badge variant={s.enabled ? 'success' : 'neutral'}>

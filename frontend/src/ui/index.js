@@ -12,7 +12,7 @@ export { default as Checkbox } from './Checkbox';
 export { default as OptionCard } from './OptionCard';
 export { default as AdvancedOptionsPanel } from './AdvancedOptionsPanel';
 export { default as RunSummaryBar } from './RunSummaryBar';
-export { default as ScheduleBuilder, describeCronExpression } from './ScheduleBuilder';
+export { default as ScheduleBuilder, describeCronExpression, formatScheduleTimestamp } from './ScheduleBuilder';
 export { default as Radio } from './Radio';
 export { default as Switch } from './Switch';
 export { default as DateInput } from './DateInput';

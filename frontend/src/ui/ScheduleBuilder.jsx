@@ -194,6 +194,22 @@ export const describeCronExpression = (expr) => {
   return `Custom schedule (${state.rawCron})`;
 };
 
+export const formatScheduleTimestamp = (iso) => {
+  if (!iso) return 'Never';
+  const raw = String(iso).trim();
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    return raw.slice(0, 19).replace('T', ' ');
+  }
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  const hh = String(parsed.getHours()).padStart(2, '0');
+  const mi = String(parsed.getMinutes()).padStart(2, '0');
+  const ss = String(parsed.getSeconds()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+};
+
 /**
  * Zoom-style Recurrence Builder
  * Replaces technical 5-field cron inputs with plain Frequency, Hour, Minute, and Weekday/Day selectors

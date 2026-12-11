@@ -33,6 +33,7 @@ import {
   Checkbox,
   ScheduleBuilder,
   describeCronExpression,
+  formatScheduleTimestamp,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -109,6 +110,10 @@ const Dhis2SyncSchedulerPage = () => {
 
   useEffect(() => {
     fetchSchedules();
+    const timer = setInterval(() => {
+      fetchSchedules({ silent: true });
+    }, 15000);
+    return () => clearInterval(timer);
   }, [fetchSchedules]);
 
   useEffect(() => {
@@ -670,7 +675,7 @@ const Dhis2SyncSchedulerPage = () => {
                         </div>
                       </td>
                       <td className="p-3 text-slate-500 dark:text-slate-400 font-mono text-[11px]">
-                        <div>{s.last_run_at ? String(s.last_run_at).slice(0, 19).replace('T', ' ') : 'Never'}</div>
+                        <div>{formatScheduleTimestamp(s.last_run_at)}</div>
                         {s.last_status && (
                           <div className="text-[10px] uppercase text-slate-400">{s.last_status}</div>
                         )}

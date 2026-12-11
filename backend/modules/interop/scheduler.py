@@ -125,12 +125,19 @@ def cron_matches(expr: str, dt: datetime) -> bool:
     )
 
 
-def _local_today():
+def get_local_now() -> datetime:
+    """Return timezone-aware current time in the configured app/server timezone (default Africa/Addis_Ababa)."""
     tz_name = (os.getenv("APP_TIMEZONE") or os.getenv("TZ") or "Africa/Addis_Ababa").strip()
     try:
-        return datetime.now(ZoneInfo(tz_name)).date()
+        return datetime.now(ZoneInfo(tz_name))
     except Exception:
-        return datetime.now(timezone.utc).date()
+        if tz_name == "Africa/Addis_Ababa":
+            return datetime.now(timezone(timedelta(hours=3)))
+        return datetime.now().astimezone()
+
+
+def _local_today():
+    return get_local_now().date()
 
 
 def _normalize_dhis2_target_label(raw: Any) -> str:
@@ -414,7 +421,7 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         )
     )
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = get_local_now().isoformat()
     conn = get_db_connection()
     conn.execute(
         "UPDATE interop_schedules SET last_run_at = ?, last_job_id = ?, last_status = ?, updated_at = ? WHERE id = ?",
@@ -459,7 +466,7 @@ class InteropScheduler:
 
     def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """Evaluate all enabled cron schedules for the given minute and run periodic PHI TTL cleanup."""
-        current = now or datetime.now(timezone.utc)
+        current = now or get_local_now()
         hour_key = current.strftime("%Y-%m-%d %H")
         if int(settings.PHI_RETENTION_HOURS or 0) > 0 and self._last_phi_purge_hour != hour_key:
             self._last_phi_purge_hour = hour_key
@@ -493,7 +500,8 @@ class InteropScheduler:
                 self.tick()
             except Exception as exc:
                 logger.warning("Interop scheduler tick error: %s", exc)
-            self._stop_event.wait(self.poll_seconds)
+            wait_secs = min(self.poll_seconds, max(1.0, 60.0 - get_local_now().second))
+            self._stop_event.wait(wait_secs)
 
 
 interop_scheduler = InteropScheduler(poll_seconds=settings.SCHEDULER_POLL_SECONDS)
