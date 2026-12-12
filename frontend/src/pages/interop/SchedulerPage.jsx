@@ -22,6 +22,7 @@ import {
   CardContent,
   Button,
   Badge,
+  StatusBadge,
   JobPanel,
   ConfirmDialog,
   MetricCard,
@@ -38,6 +39,7 @@ import { useInteropJob } from './useInteropJob';
 import { useVisitTypes } from './useVisitTypes';
 import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
+import TrackerEngineOptionsPanel from './TrackerEngineOptionsPanel';
 
 const SCHEDULER_MODULES = [
   'interop_bahmni_scheduled',
@@ -58,6 +60,8 @@ const defaultScheduleForm = (system = 'bahmni', facilityName = 'Adama Teaching H
   lookback_days: 1,
   dry_run: false,
   use_tracker_api: true,
+  batch_size: 50,
+  atomic_mode: 'OBJECT',
   incremental: true,
   emit_fhir_bundle: true,
   push_fhir_shr: false,
@@ -80,6 +84,7 @@ const SchedulerPage = () => {
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
+  const [showEngineOptions, setShowEngineOptions] = useState(false);
   const [form, setForm] = useState(() => defaultScheduleForm(initialSystem));
 
   const refreshRef = useRef(null);
@@ -181,6 +186,8 @@ const SchedulerPage = () => {
       lookback_days: Number.isFinite(Number(sched.lookback_days)) ? Number(sched.lookback_days) : 1,
       dry_run: Boolean(sched.dry_run),
       use_tracker_api: sched.use_tracker_api !== false,
+      batch_size: Number(sched.batch_size) || 50,
+      atomic_mode: sched.atomic_mode === 'ALL' ? 'ALL' : 'OBJECT',
       incremental: Boolean(sched.incremental),
       emit_fhir_bundle: Boolean(sched.emit_fhir_bundle),
       push_fhir_shr: Boolean(sched.push_fhir_shr),
@@ -575,6 +582,15 @@ const SchedulerPage = () => {
                   onChange={(e) => setForm({ ...form, dry_run: e.target.checked })}
                 />
               </div>
+              <div className="md:col-span-2 lg:col-span-4">
+                <TrackerEngineOptionsPanel
+                  form={form}
+                  setForm={setForm}
+                  isOpen={showEngineOptions}
+                  onToggle={() => setShowEngineOptions((v) => !v)}
+                  idPrefix="sched"
+                />
+              </div>
             </div>
 
             <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -637,6 +653,7 @@ const SchedulerPage = () => {
                         <div className="font-semibold text-slate-800 dark:text-slate-200">{s.name}</div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           {s.dhis2_target === 'offline' ? 'Offline DHIS2' : 'Online DHIS2'}
+                          {s.use_tracker_api === false ? ' · Legacy 2.3x' : ''}
                           {s.neonatal_target === 'nid' ? ' · EMR → NID' : ''}
                           {s.incremental ? ' · Incremental' : ' · Full'}
                           {s.dry_run ? ' · Dry-Run' : ''}
@@ -655,8 +672,27 @@ const SchedulerPage = () => {
                       </td>
                       <td className="p-3 text-slate-500 dark:text-slate-400 font-mono text-[11px]">
                         <div>{formatScheduleTimestamp(s.last_run_at)}</div>
-                        {s.last_status && (
-                          <div className="text-[10px] uppercase text-slate-400">{s.last_status}</div>
+                        {(s.last_status || s.last_job_id) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {s.last_status && (
+                              <StatusBadge status={s.last_status} size="xs" />
+                            )}
+                            {Number.isFinite(s.last_success_count) && (
+                              <span className="text-[10px] font-sans text-slate-600 dark:text-slate-300">
+                                {s.last_success_count} synced
+                                {Number(s.last_fail_count) > 0 ? ` · ${s.last_fail_count} err` : ''}
+                              </span>
+                            )}
+                            {s.last_job_id && (
+                              <Link
+                                to="/jobs"
+                                className="text-[10px] text-teal-600 dark:text-teal-400 hover:underline"
+                                title={s.last_job_message || `Inspect job ${s.last_job_id}`}
+                              >
+                                #{s.last_job_id}
+                              </Link>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="p-3">

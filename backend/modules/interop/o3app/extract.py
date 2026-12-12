@@ -348,7 +348,13 @@ def extract_maternal_data_for_newborn(
         if raw_age and raw_age != "0":
             mother_age = raw_age
 
-    mother_phone = attr_value(mother_person, "primaryContact") or attr_value(mother_person, "secondaryContact")
+    mother_phone = (
+        attr_value(mother_person, "primaryContact")
+        or attr_value(mother_person, "Telephone Number")
+        or attr_value(mother_person, "Phone Number")
+        or attr_value(mother_person, "Mobile Number")
+        or attr_value(mother_person, "secondaryContact")
+    )
     mother_edu = attr_value(mother_person, "Education Details") or attr_value(mother_person, "education_details")
     mother_occ = attr_value(mother_person, "occupation")
     mother_rel = attr_value(mother_person, "caste") or attr_value(mother_person, "religion")
@@ -569,6 +575,7 @@ def build_o3_patient_row(
     visit_end_date: Optional[str] = None,
     fhir_client=None,
     extraction_mode: str = "auto",
+    require_form_completion: bool = True,
 ) -> Tuple[List[str], Dict[str, str]]:
     mode = (extraction_mode or "auto").strip().lower()
     use_fhir = fhir_client is not None and mode in ("auto", "fhir")
@@ -703,6 +710,13 @@ def build_o3_patient_row(
         standalone_obs_entries.append((concept, column, value))
 
     combined_obs_entries = encounter_obs_entries + standalone_obs_entries
+    if require_form_completion and program_value in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
+        try:
+            from backend.modules.hmis.eligibility import has_required_form_obs
+            if not has_required_form_obs(combined_obs_entries, program_value):
+                return [], {}
+        except ImportError:
+            pass
     diagnoses = extract_diagnoses(combined_obs_entries)
     orders, medications, lab_results = collect_orders_and_medications(direct_orders, encounters)
 
@@ -748,9 +762,14 @@ def build_o3_patient_row(
         middle_name_val,
         attr_value(person, "caste"),
         attr_value(person, "class"),
-        attr_value(person, "Education Details"),
+        attr_value(person, "Education Details") or attr_value(person, "education_details"),
         attr_value(person, "occupation"),
-        attr_value(person, "primaryContact"),
+        (
+            attr_value(person, "primaryContact")
+            or attr_value(person, "Telephone Number")
+            or attr_value(person, "Phone Number")
+            or attr_value(person, "Mobile Number")
+        ),
         attr_value(person, "secondaryContact"),
         father_husband_val,
         attr_value(person, "Secondary Identifier"),
@@ -797,16 +816,25 @@ def build_o3_patient_row(
         append_unique_value(obs_values, f"Date [{enc_form_name}]", enc_date)
         append_unique_value(obs_values, f"Date and Time [{enc_form_name}]", enc_datetime)
 
-        if enc_form_name == "NICU Admission Careform":
+        enc_low = enc_form_name.casefold()
+        try:
+            from backend.modules.hmis.eligibility import is_nicu_admission_label
+            _is_nicu_adm_form = is_nicu_admission_label(enc_form_name)
+        except ImportError:
+            _is_nicu_adm_form = enc_form_name == "NICU Admission Careform"
+
+        if _is_nicu_adm_form:
+            append_unique_value(obs_values, f"Date of Admission [{enc_form_name}]", enc_date)
             append_unique_value(obs_values, "Date of Admission [NICU Admission Careform]", enc_date)
             if enc_time:
+                append_unique_value(obs_values, f"Time of Admission [{enc_form_name}]", enc_time)
                 append_unique_value(obs_values, "Time of Admission [NICU Admission Careform]", enc_time)
-        elif "Discharge" in enc_form_name:
+        elif "discharge" in enc_low:
             append_unique_value(obs_values, f"Date and time of discharge [{enc_form_name}]", enc_datetime)
             append_unique_value(obs_values, f"Date of Discharge [{enc_form_name}]", enc_date)
-        elif "Progress" in enc_form_name:
+        elif "progress" in enc_low:
             append_unique_value(obs_values, f"Date progress [{enc_form_name}]", enc_date)
-        elif "Referral" in enc_form_name:
+        elif "referral" in enc_low:
             append_unique_value(obs_values, f"Date of referral [{enc_form_name}]", enc_date)
 
     # For newborns: resolve mother relationship via OpenMRS REST v1 and/or FHIR R4 RelatedPerson

@@ -63,7 +63,7 @@ FIELD_SOURCE_ALIASES = {
 def canonical_stage_label(label: str) -> str:
     cleaned = normalize_stage_name(label)
     norm = normalize_label(cleaned)
-    tokens = [t for t in norm.split() if t not in ("neonatal", "nicu", "o3")]
+    tokens = [t for t in norm.split() if t not in ("mch", "maternal", "neonatal", "nicu", "o3")]
     return " ".join(tokens)
 
 

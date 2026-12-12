@@ -102,6 +102,20 @@ def _find_col(df: pd.DataFrame, candidates: List[str]) -> Optional[str]:
             idx = df_cols_lower.index(cand_lower)
             return df_cols[idx]
 
+    # 2b. Hospital prefix (MCH / NICU) normalized exact match
+    try:
+        from backend.core.form_naming import expand_header_candidates, strip_hospital_prefix_from_key
+        expanded = expand_header_candidates(candidates)
+        stripped_cols = [strip_hospital_prefix_from_key(str(c)).strip().lower() for c in df_cols]
+        for cand in expanded:
+            cl = cand.strip().lower()
+            if cl in df_cols_lower:
+                return df_cols[df_cols_lower.index(cl)]
+            if cl in stripped_cols:
+                return df_cols[stripped_cols.index(cl)]
+    except Exception:
+        pass
+
     # 3. Keyword / substring match
     for cand in candidates:
         cand_clean = re.sub(r"[^\w\s]", "", cand).strip().lower()
@@ -158,7 +172,11 @@ def normalize_openmrs_maternal_df(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=list(RMH_RAW.values()))
 
-    df = df.copy()
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program="Maternal Inpatient Data")
+    except Exception:
+        df = df.copy()
 
     mapping_rules = {
         "facility": ["org_unit", "location", "facility", "facility_name"],
@@ -383,7 +401,11 @@ def normalize_openmrs_neonatal_df(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=list(NH_RAW.values()))
 
-    df = df.copy()
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program="Neonatal Care Form")
+    except Exception:
+        df = df.copy()
 
     mapping_rules = {
         "facility": ["org_unit", "location", "facility", "facility_name"],

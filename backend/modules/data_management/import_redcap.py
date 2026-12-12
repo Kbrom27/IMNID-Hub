@@ -158,12 +158,13 @@ def fetch_org_units(base_api: str, sess: requests.Session, log) -> List[Tuple[st
 
 #def fetch_teis(base_api: str, sess: requests.Session, program_id: str, ou: str, log) -> List[Dict[str, Any]]:
 def fetch_teis(base_api: str, sess: requests.Session, program_id: str, ou: str, log, start_date: str = '', end_date: str = '') -> List[Dict[str, Any]]:
-    log(f"Fetching TEIs for program={program_id}, OU={ou} …")
-    #params = [f"program={program_id}", f"ou={ou}", "fields=:all", "paging=false", "pageSize=10000"]
-    #url = _join(base_api, f"trackedEntityInstances.json?{'&'.join(params)}")
-    #r = fetch_with_retry(sess, url, log=log)
+    ou_clean = str(ou or "").strip()
+    log(f"Fetching TEIs for program={program_id}, OU={ou_clean or 'ALL'} …")
 
-    params = [f"program={program_id}", f"ou={ou}", "fields=:all", "paging=false", "pageSize=10000"]
+    if not ou_clean or ou_clean.upper() == "ALL":
+        params = [f"program={program_id}", "ouMode=ALL", "fields=:all", "paging=false", "pageSize=10000"]
+    else:
+        params = [f"program={program_id}", f"ou={ou_clean}", "fields=:all", "paging=false", "pageSize=10000"]
 
     # Add optional program/enrollment date filtering if provided (DHIS2 expects YYYY-MM-DD)
     if start_date:

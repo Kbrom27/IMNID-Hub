@@ -152,6 +152,19 @@ def _find_col(df: pd.DataFrame, candidates: List[str]) -> Optional[str]:
         if cl in df_cols_lower:
             return df_cols[df_cols_lower.index(cl)]
 
+    try:
+        from backend.core.form_naming import expand_header_candidates, strip_hospital_prefix_from_key
+        expanded = expand_header_candidates(candidates)
+        stripped_cols = [strip_hospital_prefix_from_key(str(c)).strip().lower() for c in df_cols]
+        for cand in expanded:
+            cl = cand.strip().lower()
+            if cl in df_cols_lower:
+                return df_cols[df_cols_lower.index(cl)]
+            if cl in stripped_cols:
+                return df_cols[stripped_cols.index(cl)]
+    except Exception:
+        pass
+
     for cand in candidates:
         cand_clean = re.sub(r"[^\w\s]", "", cand).strip().lower()
         if not cand_clean:
@@ -295,17 +308,28 @@ def _apply_bahmni_system_mapping(df: pd.DataFrame, program_value: str) -> pd.Dat
 
 def _detect_stage_presence(df: pd.DataFrame, stage_keywords: List[str]) -> pd.Series:
     """Return a Series with 'present' on rows where any column belonging to the given form/stage is non-empty."""
+    try:
+        from backend.core.form_naming import strip_hospital_prefix_from_key
+    except ImportError:
+        strip_hospital_prefix_from_key = lambda s, **_kw: str(s or "")  # noqa: E731
+
     target_forms = {normalize_form_label(k) for k in stage_keywords if k}
     mask = pd.Series(False, index=df.index)
     for col in df.columns:
         col_str = str(col)
+        col_canonical = strip_hospital_prefix_from_key(col_str)
         br = extract_bracket_label(col_str)
         matched = False
         if br and normalize_form_label(br) in target_forms:
             matched = True
         else:
             for kw in stage_keywords:
-                if col_str.startswith(f"{kw}_") or col_str.startswith(f"{kw} :: "):
+                if (
+                    col_str.startswith(f"{kw}_")
+                    or col_str.startswith(f"{kw} :: ")
+                    or col_canonical.startswith(f"{kw}_")
+                    or col_canonical.startswith(f"{kw} :: ")
+                ):
                     matched = True
                     break
         if matched:
@@ -330,6 +354,11 @@ def normalize_bahmni_maternal_df(df: pd.DataFrame, default_facility: str = "") -
     if df.empty:
         return pd.DataFrame(columns=list(RMH_RAW.values()))
 
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program=MATERNAL_PROGRAM)
+    except Exception:
+        pass
     df = _apply_bahmni_system_mapping(df, MATERNAL_PROGRAM)
 
     alias_rules: Dict[str, List[str]] = {
@@ -532,6 +561,11 @@ def normalize_bahmni_neonatal_df(df: pd.DataFrame, default_facility: str = "") -
     if df.empty:
         return pd.DataFrame(columns=list(NH_RAW.values()))
 
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program=NEONATAL_PROGRAM)
+    except Exception:
+        pass
     df = _apply_bahmni_system_mapping(df, NEONATAL_PROGRAM)
 
     alias_rules: Dict[str, List[str]] = {

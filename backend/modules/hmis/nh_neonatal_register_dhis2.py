@@ -746,6 +746,12 @@ def generate_excel(df: pd.DataFrame, args, meta: MetadataResolver,
     facility_col = RAW.get("facility", "org_unit")
     region_col   = RAW.get("region",   "parent_org_unit")
 
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program="Neonatal Care Form")
+    except Exception:
+        pass
+
     # ── Reconcile API column names → names expected by RAW ────────────────────
     # The API builds columns exactly like RAW does ({Stage}_{DE name}), so no
     # renaming is normally needed.  This exists only for odd cases where a CSV

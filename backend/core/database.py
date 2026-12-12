@@ -233,6 +233,8 @@ def init_db():
         mapping_mode TEXT NOT NULL DEFAULT 'upload',
         dry_run INTEGER NOT NULL DEFAULT 0,
         use_tracker_api INTEGER NOT NULL DEFAULT 1,
+        batch_size INTEGER NOT NULL DEFAULT 50,
+        atomic_mode TEXT NOT NULL DEFAULT 'OBJECT',
         enabled INTEGER NOT NULL DEFAULT 1,
         last_run_at TEXT,
         last_job_id TEXT,
@@ -268,6 +270,8 @@ def init_db():
         "ALTER TABLE interop_schedules ADD COLUMN emit_fhir_bundle INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE interop_schedules ADD COLUMN push_fhir_shr INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE interop_schedules ADD COLUMN neonatal_target TEXT NOT NULL DEFAULT 'ncf'",
+        "ALTER TABLE interop_schedules ADD COLUMN batch_size INTEGER NOT NULL DEFAULT 50",
+        "ALTER TABLE interop_schedules ADD COLUMN atomic_mode TEXT NOT NULL DEFAULT 'OBJECT'",
     ):
         try:
             cursor.execute(_sched_col)
@@ -278,6 +282,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS dhis2_sync_schedules (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        task_type TEXT NOT NULL DEFAULT 'dhis2_sync',
+        source_system TEXT NOT NULL DEFAULT 'dhis2_offline',
         direction TEXT NOT NULL DEFAULT 'offline_to_online',
         program_ids_json TEXT NOT NULL DEFAULT '[]',
         org_unit_id TEXT NOT NULL DEFAULT 'ALL',
@@ -285,6 +291,8 @@ def init_db():
         cron_expr TEXT NOT NULL DEFAULT '0 2 * * *',
         date_window_mode TEXT NOT NULL DEFAULT 'lookback',
         lookback_days INTEGER NOT NULL DEFAULT 7,
+        verbose INTEGER NOT NULL DEFAULT 0,
+        template_path TEXT DEFAULT '',
         dry_run INTEGER NOT NULL DEFAULT 0,
         enabled INTEGER NOT NULL DEFAULT 1,
         last_run_at TEXT,
@@ -295,6 +303,17 @@ def init_db():
         updated_at TEXT NOT NULL
     );
     """)
+
+    for _dm_sched_col in (
+        "ALTER TABLE dhis2_sync_schedules ADD COLUMN task_type TEXT NOT NULL DEFAULT 'dhis2_sync'",
+        "ALTER TABLE dhis2_sync_schedules ADD COLUMN source_system TEXT NOT NULL DEFAULT 'dhis2_offline'",
+        "ALTER TABLE dhis2_sync_schedules ADD COLUMN verbose INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE dhis2_sync_schedules ADD COLUMN template_path TEXT DEFAULT ''",
+    ):
+        try:
+            cursor.execute(_dm_sched_col)
+        except Exception:
+            pass
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS security_audit_logs (

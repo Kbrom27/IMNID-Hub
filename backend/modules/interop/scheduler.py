@@ -147,16 +147,67 @@ def _normalize_dhis2_target_label(raw: Any) -> str:
     return "online"
 
 
+def _derive_effective_job_status(job_status: str, success_count: int, fail_count: int) -> str:
+    norm = str(job_status or "").strip().lower()
+    if norm == "completed":
+        if fail_count > 0:
+            return "failed" if success_count <= 0 else "completed_with_errors"
+        return "completed"
+    return norm or "submitted"
+
+
 def _row_to_schedule(row) -> Dict[str, Any]:
     d = dict(row)
     d["dry_run"] = bool(d.get("dry_run", 0))
     d["use_tracker_api"] = bool(d.get("use_tracker_api", 1))
+    try:
+        d["batch_size"] = max(1, min(200, int(d.get("batch_size") or 50)))
+    except (TypeError, ValueError):
+        d["batch_size"] = 50
+    raw_atomic = str(d.get("atomic_mode") or "OBJECT").strip().upper()
+    d["atomic_mode"] = raw_atomic if raw_atomic in ("OBJECT", "ALL") else "OBJECT"
     d["incremental"] = bool(d.get("incremental", 0))
     d["emit_fhir_bundle"] = bool(d.get("emit_fhir_bundle", 0))
     d["push_fhir_shr"] = bool(d.get("push_fhir_shr", 0))
     d["enabled"] = bool(d.get("enabled", 1))
     d["neonatal_target"] = str(d.get("neonatal_target") or "ncf").strip().lower() or "ncf"
+
+    d["last_success_count"] = None
+    d["last_fail_count"] = None
+    d["last_job_message"] = ""
+    last_job_id = str(d.get("last_job_id") or "").strip()
+    if last_job_id:
+        try:
+            job = job_engine.get_job(last_job_id)
+            if job:
+                succ = int(job.get("success_count") or 0)
+                errs = int(job.get("fail_count") or 0)
+                d["last_status"] = _derive_effective_job_status(job.get("status"), succ, errs)
+                d["last_success_count"] = succ
+                d["last_fail_count"] = errs
+                d["last_job_message"] = str(job.get("message") or "")
+        except Exception:
+            pass
     return d
+
+
+def sync_schedule_last_status(job_id: str, status: str) -> None:
+    """Persist terminal status on any schedule linked to the given job_id."""
+    jid = str(job_id or "").strip()
+    norm_status = str(status or "").strip().lower()
+    if not jid or not norm_status:
+        return
+    try:
+        now_iso = get_local_now().isoformat()
+        conn = get_db_connection()
+        conn.execute(
+            "UPDATE interop_schedules SET last_status = ?, updated_at = ? WHERE last_job_id = ?",
+            (norm_status, now_iso, jid),
+        )
+        conn.commit()
+        conn.close()
+    except Exception as exc:
+        logger.debug("Could not sync schedule status for job %s: %s", jid, exc)
 
 
 def list_schedules() -> List[Dict[str, Any]]:
@@ -187,6 +238,8 @@ def create_schedule(
     mapping_mode: str = "upload",
     dry_run: bool = False,
     use_tracker_api: bool = True,
+    batch_size: int = 50,
+    atomic_mode: str = "OBJECT",
     incremental: bool = False,
     emit_fhir_bundle: bool = False,
     push_fhir_shr: bool = False,
@@ -207,15 +260,20 @@ def create_schedule(
     sid = f"sched_{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
     lb_days = max(0, int(1 if lookback_days is None else lookback_days))
+    norm_batch = max(1, min(200, int(50 if batch_size is None else batch_size)))
+    norm_atomic = str(atomic_mode or "OBJECT").strip().upper()
+    if norm_atomic not in ("OBJECT", "ALL"):
+        norm_atomic = "OBJECT"
     conn = get_db_connection()
     conn.execute(
         """
         INSERT INTO interop_schedules (
             id, name, system, extraction_mode, facility_name, facility_code, visit_type_name,
             dhis2_target, cron_expr, lookback_days, mapping_mode, dry_run, use_tracker_api,
+            batch_size, atomic_mode,
             incremental, emit_fhir_bundle, push_fhir_shr, neonatal_target, enabled, created_by, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             sid,
@@ -231,6 +289,8 @@ def create_schedule(
             (mapping_mode or "upload").strip().lower(),
             int(bool(dry_run)),
             int(bool(use_tracker_api)),
+            norm_batch,
+            norm_atomic,
             int(bool(incremental)),
             int(bool(emit_fhir_bundle)),
             int(bool(push_fhir_shr)),
@@ -255,8 +315,8 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
     allowed = {
         "name", "system", "extraction_mode", "facility_name", "facility_code",
         "visit_type_name", "dhis2_target", "cron_expr", "lookback_days",
-        "mapping_mode", "dry_run", "use_tracker_api", "incremental",
-        "emit_fhir_bundle", "push_fhir_shr", "neonatal_target", "enabled",
+        "mapping_mode", "dry_run", "use_tracker_api", "batch_size", "atomic_mode",
+        "incremental", "emit_fhir_bundle", "push_fhir_shr", "neonatal_target", "enabled",
     }
     norm_updates = dict(updates)
     if "facility_name" in norm_updates and norm_updates["facility_name"] is not None and not norm_updates.get("facility_code"):
@@ -306,6 +366,11 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
             v = int(bool(v))
         elif k == "lookback_days":
             v = max(0, int(v))
+        elif k == "batch_size":
+            v = max(1, min(200, int(v)))
+        elif k == "atomic_mode":
+            raw_at = str(v).strip().upper()
+            v = raw_at if raw_at in ("OBJECT", "ALL") else "OBJECT"
         elif k == "system":
             v = "o3" if str(v).strip().lower() in ("o3", "openmrs3", "openmrs 3.x") else "bahmni"
         elif k == "dhis2_target":
@@ -395,6 +460,8 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         "dhis2_tls_verify": dhis2_creds.get("tls_verify", True),
         "dry_run": bool(sched["dry_run"]),
         "use_tracker_api": bool(sched.get("use_tracker_api", True)),
+        "batch_size": max(1, min(200, int(sched.get("batch_size") or 50))),
+        "atomic_mode": str(sched.get("atomic_mode") or "OBJECT").upper(),
         "incremental": bool(sched.get("incremental", False)),
         "emit_fhir_bundle": bool(sched.get("emit_fhir_bundle", False)),
         "push_fhir_shr": bool(sched.get("push_fhir_shr", False)),

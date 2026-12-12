@@ -712,6 +712,12 @@ def fetch_tracker_df(client: DHIS2Client, program_uid: str, ou_uid: str,
             rows.append(row)
 
     df = pd.DataFrame(rows)
+    if not df.empty:
+        try:
+            from backend.core.form_naming import alias_prefixed_stage_columns
+            df = alias_prefixed_stage_columns(df, program="Neonatal Care Form")
+        except Exception:
+            pass
 
     # Keep only enrollments that have a filled NICU Admission Care Form stage
     if not df.empty:
@@ -1424,6 +1430,12 @@ def compute_indicators(df: pd.DataFrame) -> dict[str, Any]:
                 values[norm(sno)] = val
             values[f"row_{r_idx}"] = val
         return values
+
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program="Neonatal Care Form")
+    except Exception:
+        pass
 
     n_records = len(df)
 

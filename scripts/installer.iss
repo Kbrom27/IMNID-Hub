@@ -39,6 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "autostart"; Description: "Run IMNID Hub automatically in the background when Windows starts (recommended for scheduled syncs)"; GroupDescription: "Background Execution"
 
 [Files]
 Source: "..\dist\IMNID-Hub\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -54,15 +55,18 @@ Name: "{app}\data\exports"; Permissions: users-modify
 Name: "{app}\data\uploads"; Permissions: users-modify
 
 [Icons]
-Name: "{group}\Start {#MyAppName}"; Filename: "{app}\start-imnid-hub.bat"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "Start IMNID Hub Service and Open Web Interface"
+Name: "{group}\Start {#MyAppName}"; Filename: "{app}\start-imnid-hub.bat"; IconFilename: "{app}\{#MyAppExeName}"; Flags: runminimized; Comment: "Start IMNID Hub Background Service and Open Web Interface"
 Name: "{group}\Stop {#MyAppName}"; Filename: "{app}\stop-imnid-hub.bat"; IconFilename: "shell32.dll"; IconIndex: 27; Comment: "Stop IMNID Hub Background Service"
 Name: "{group}\Open {#MyAppName} in Browser"; Filename: "http://localhost:8085"; Comment: "Open IMNID Hub in Web Browser"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Start {#MyAppName}"; Filename: "{app}\start-imnid-hub.bat"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "Start IMNID Hub Service"
+Name: "{autodesktop}\Start {#MyAppName}"; Filename: "{app}\start-imnid-hub.bat"; IconFilename: "{app}\{#MyAppExeName}"; Flags: runminimized; Tasks: desktopicon; Comment: "Start IMNID Hub Service"
 Name: "{autodesktop}\Stop {#MyAppName}"; Filename: "{app}\stop-imnid-hub.bat"; IconFilename: "shell32.dll"; IconIndex: 27; Tasks: desktopicon; Comment: "Stop IMNID Hub Service"
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "IMNIDHub"; ValueData: """{app}\{#MyAppExeName}"" --port 8085 --no-browser"; Flags: uninsdeletevalue; Tasks: autostart
+
 [Run]
-Filename: "{app}\start-imnid-hub.bat"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: shellexec postinstall nowait skipifsilent
+Filename: "{app}\start-imnid-hub.bat"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: shellexec postinstall nowait skipifsilent runhidden
 
 [UninstallRun]
 Filename: "{app}\stop-imnid-hub.bat"; Flags: runhidden

@@ -23,6 +23,7 @@ try:
         today_date,
     )
     from backend.modules.interop.config import (
+        FACILITY_CODES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
         SPECIAL_COLUMNS,
@@ -34,6 +35,7 @@ try:
         build_stage_payloads,
         extract_row_value,
         infer_enrollment_date,
+        resolve_enrollment_completion_status,
     )
     from backend.modules.interop.models import ImportValueIssue, ProgramConfig
     from backend.modules.interop.utils import raise_csv_field_limit
@@ -48,6 +50,7 @@ except ImportError:
         today_date,
     )
     from config import (
+        FACILITY_CODES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
         SPECIAL_COLUMNS,
@@ -59,6 +62,7 @@ except ImportError:
         build_stage_payloads,
         extract_row_value,
         infer_enrollment_date,
+        resolve_enrollment_completion_status,
     )
     from models import ImportValueIssue, ProgramConfig
     from utils import raise_csv_field_limit
@@ -222,6 +226,7 @@ def _build_tracker_tei_entry(
         str(existing_enrollment.get("enrollment") or "").strip() if existing_enrollment else ""
     ) or generate_dhis2_uid()
     existing_events = (existing_enrollment.get("events") or []) if existing_enrollment else []
+    target_status = resolve_enrollment_completion_status(config, stage_payloads, existing_tei)
 
     tracker_events: List[Dict[str, Any]] = []
     event_meta_by_uid: Dict[str, Dict[str, Any]] = {}
@@ -238,6 +243,8 @@ def _build_tracker_tei_entry(
         ev_uid = (
             str(matched_event.get("event") or "").strip() if matched_event else ""
         ) or generate_dhis2_uid()
+        existing_ev_status = str((matched_event or {}).get("status") or "").strip().upper()
+        ev_status = "COMPLETED" if (target_status == "COMPLETED" or existing_ev_status == "COMPLETED") else "ACTIVE"
 
         ev_obj: Dict[str, Any] = {
             "event": ev_uid,
@@ -247,13 +254,14 @@ def _build_tracker_tei_entry(
             "enrollment": enr_uid,
             "orgUnit": org_unit_id,
             "occurredAt": ev_date,
-            "status": "ACTIVE",
+            "status": ev_status,
             "dataValues": [dict(dv) for dv in stage_payload["dataValues"]],
         }
         tracker_events.append(ev_obj)
         event_meta_by_uid[ev_uid] = {
             "stage_name": str(stage_payload.get("stage_name") or ""),
             "data_value_fields": stage_payload.get("data_value_fields") or {},
+            "existing_status": existing_ev_status,
         }
 
     tei_obj: Dict[str, Any] = {
@@ -269,7 +277,7 @@ def _build_tracker_tei_entry(
                 "orgUnit": org_unit_id,
                 "enrolledAt": enrollment_date,
                 "occurredAt": enrollment_date,
-                "status": "ACTIVE",
+                "status": target_status,
                 "events": tracker_events,
             }
         ],
@@ -280,6 +288,7 @@ def _build_tracker_tei_entry(
         "enrollment_uid": enr_uid,
         "is_update": is_update,
         "had_enrollment": existing_enrollment is not None,
+        "existing_tei": existing_tei,
         "record_id": record_id,
         "row": row,
         "config": config,
@@ -313,6 +322,7 @@ def _extract_bad_uids_from_report(report: Dict[str, Any]) -> Set[str]:
 
 _TET_MANDATORY_RE = re.compile(r"is mandatory in tracked entity type", re.IGNORECASE)
 _CASCADE_PERSIST_RE = re.compile(r"cannot be persisted because", re.IGNORECASE)
+_FACILITY_CODE_CF_SET = {str(c).strip().casefold() for c in FACILITY_CODES.values() if str(c).strip()}
 
 
 def _is_tet_mandatory_only_rejection(reports: Sequence[Dict[str, Any]]) -> bool:
@@ -324,27 +334,56 @@ def _is_tet_mandatory_only_rejection(reports: Sequence[Dict[str, Any]]) -> bool:
     """
     saw_mandatory = False
     for rep in reports or []:
+        err_code = str(rep.get("errorCode") or "").strip().upper()
         msg = str(rep.get("message") or rep.get("errorMessage") or "").strip()
-        if not msg:
+        if not msg and not err_code:
             continue
-        if _TET_MANDATORY_RE.search(msg):
+        if err_code == "E1090" or _TET_MANDATORY_RE.search(msg):
             saw_mandatory = True
             continue
-        if _CASCADE_PERSIST_RE.search(msg):
+        if err_code == "E5000" or _CASCADE_PERSIST_RE.search(msg):
             continue
         return False
     return saw_mandatory
 
 
 def _record_id_lacks_patient_identifier(record_id: str, org_unit_code: str) -> bool:
-    """A blank Record ID, or one equal to the bare facility code, would collide across patients."""
+    """A blank Record ID, or one equal to a bare facility code without an MRN, would collide across patients."""
     rid = str(record_id or "").strip()
     if not rid:
         return True
     ou = str(org_unit_code or "").strip()
     if ou and rid.casefold() == ou.casefold():
         return True
+    if not re.search(r"\d", rid) and rid.casefold() in _FACILITY_CODE_CF_SET:
+        return True
     return False
+
+
+def _healed_stage_payloads_for_legacy(fb_entry: Dict[str, Any]) -> List[Dict[str, object]]:
+    """Return stage_payloads filtered to the surviving dataValues kept after Tracker self-healing."""
+    orig_stages = list(fb_entry.get("stage_payloads") or [])
+    enrs = (fb_entry.get("payload") or {}).get("enrollments") or []
+    if not enrs:
+        return orig_stages
+    surviving_events = enrs[0].get("events") or []
+    by_key: Dict[Tuple[str, str], List[Dict[str, str]]] = {}
+    for ev in surviving_events:
+        st_id = str(ev.get("programStage") or "").strip()
+        occ = str(ev.get("occurredAt") or "").strip()
+        dvs = [dict(dv) for dv in (ev.get("dataValues") or []) if dv.get("dataElement")]
+        if st_id and dvs:
+            by_key[(st_id, occ)] = dvs
+    healed: List[Dict[str, object]] = []
+    for sp in orig_stages:
+        key = (str(sp.get("programStage") or "").strip(), str(sp.get("eventDate") or "").strip())
+        dvs = by_key.get(key)
+        if not dvs:
+            continue
+        sp_copy = dict(sp)
+        sp_copy["dataValues"] = dvs
+        healed.append(sp_copy)
+    return healed
 
 
 def _submit_tracker_batch_with_self_healing(
@@ -579,6 +618,15 @@ def _submit_tracker_batch_with_self_healing(
             entry["payload"]["enrollments"][0]["events"] = new_events
 
             if stripped_any:
+                healed_status = resolve_enrollment_completion_status(
+                    entry["config"],
+                    new_events,
+                    existing_tei=entry.get("existing_tei"),
+                )
+                entry["payload"]["enrollments"][0]["status"] = healed_status
+                for ev in entry["payload"]["enrollments"][0]["events"]:
+                    prev_st = str((entry["event_meta_by_uid"].get(ev.get("event"), {})).get("existing_status") or "").upper()
+                    ev["status"] = "COMPLETED" if (healed_status == "COMPLETED" or prev_st == "COMPLETED") else "ACTIVE"
                 next_active.append(entry)
             elif legacy_fallback is not None and _is_tet_mandatory_only_rejection(reps):
                 # Defer to legacy per-record endpoint (same behaviour as pre-2.41 manual syncs)
@@ -658,7 +706,8 @@ def _import_single_legacy(
         reference_id(enrollment.get("program")) == config.program_uid
         for enrollment in (tei.get("enrollments") or [])
     )
-    enrollment = client.ensure_enrollment(tei, config, org_unit_id, enrollment_date)
+    target_status = resolve_enrollment_completion_status(config, stage_payloads, tei)
+    enrollment = client.ensure_enrollment(tei, config, org_unit_id, enrollment_date, status="ACTIVE")
     if not had_enrollment:
         counts["created_enrollments"] += 1
 
@@ -674,6 +723,7 @@ def _import_single_legacy(
             config=config,
             row=row,
             issues=value_issues,
+            status=target_status,
         )
         if event_upserted:
             counts["upserted_events"] += 1
@@ -681,6 +731,8 @@ def _import_single_legacy(
             failed_events += 1
     if failed_events > 0:
         raise RuntimeError(f"{failed_events} stage event(s) were rejected by DHIS2 during legacy import.")
+    if target_status == "COMPLETED" and str(enrollment.get("status") or "").strip().upper() != "COMPLETED":
+        client.ensure_enrollment(tei, config, org_unit_id, enrollment_date, status="COMPLETED")
 
 
 def import_rows(
@@ -1080,7 +1132,7 @@ def import_rows(
                                             record_id=fb["record_id"],
                                             attributes=list(fb["payload"].get("attributes") or fb["attributes"]),
                                             enrollment_date=fb["enrollment_date"],
-                                            stage_payloads=fb["stage_payloads"],
+                                            stage_payloads=_healed_stage_payloads_for_legacy(fb),
                                             existing=sub_existing_map.get(fb["record_id"]),
                                             value_issues=value_issues,
                                             counts=counts,

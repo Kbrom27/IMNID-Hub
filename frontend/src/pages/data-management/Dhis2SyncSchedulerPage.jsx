@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Clock,
   Play,
@@ -15,6 +15,8 @@ import {
   Search,
   CheckSquare,
   Square,
+  Layers,
+  Database,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -25,6 +27,7 @@ import {
   CardContent,
   Button,
   Badge,
+  StatusBadge,
   JobPanel,
   ConfirmDialog,
   MetricCard,
@@ -46,8 +49,28 @@ const DEFAULT_PROGRAMS = [
   { id: 'QYJKpoUeg9F', name: 'Neonatal Care Form' },
 ];
 
-const defaultForm = () => ({
-  name: 'Nightly Offline → Online DHIS2 Sync',
+const TASK_TYPE_META = {
+  dhis2_sync: {
+    label: 'Offline ↔ Online DHIS2',
+    badgeVariant: 'info',
+    defaultName: 'Nightly Offline → Online DHIS2 Sync',
+  },
+  ncf_to_nid: {
+    label: 'NCF → NID Sync',
+    badgeVariant: 'teal',
+    defaultName: 'Nightly NCF → NID Sync',
+  },
+  dhis2_to_redcap: {
+    label: 'DHIS2 → REDCap',
+    badgeVariant: 'warning',
+    defaultName: 'Nightly DHIS2 → REDCap Sync',
+  },
+};
+
+const defaultForm = (taskType = 'dhis2_sync') => ({
+  name: TASK_TYPE_META[taskType]?.defaultName || 'Nightly Offline → Online DHIS2 Sync',
+  task_type: taskType,
+  source_system: 'dhis2_offline',
   direction: 'offline_to_online',
   program_ids: ['pLk3Ht2XMKl', 'aLoraiFNkng', 'QYJKpoUeg9F'],
   org_unit_id: 'ALL',
@@ -55,11 +78,16 @@ const defaultForm = () => ({
   cron_expr: '0 2 * * *',
   date_window_mode: 'lookback',
   lookback_days: 7,
+  verbose: false,
+  template_path: '',
   dry_run: false,
   enabled: true,
 });
 
 const Dhis2SyncSchedulerPage = () => {
+  const [searchParams] = useSearchParams();
+  const initialTaskParam = searchParams.get('task_type');
+  const initialTaskType = TASK_TYPE_META[initialTaskParam] ? initialTaskParam : 'dhis2_sync';
   const { user } = useAuth();
   const isViewer = user?.role === 'viewer';
   const { showToast } = useToast();
@@ -80,7 +108,7 @@ const Dhis2SyncSchedulerPage = () => {
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
-  const [form, setForm] = useState(defaultForm);
+  const [form, setForm] = useState(() => defaultForm(initialTaskType));
 
   const [programs, setPrograms] = useState(DEFAULT_PROGRAMS);
   const [orgUnits, setOrgUnits] = useState([]);
@@ -122,7 +150,10 @@ const Dhis2SyncSchedulerPage = () => {
     }
   }, [jobState?.status]);
 
-  const sourceSystemKey = form.direction === 'online_to_offline' ? 'dhis2_online' : 'dhis2_offline';
+  const sourceSystemKey =
+    form.task_type === 'dhis2_sync'
+      ? (form.direction === 'online_to_offline' ? 'dhis2_online' : 'dhis2_offline')
+      : (form.source_system || 'dhis2_offline');
 
   const fetchSourceMetadata = useCallback(async (sysKey) => {
     setLoadingMetadata(true);
@@ -166,16 +197,19 @@ const Dhis2SyncSchedulerPage = () => {
     });
   }, [orgUnits, orgSearchQuery]);
 
-  const resetForm = () => {
+  const resetForm = (nextTaskType = form.task_type || 'dhis2_sync') => {
     setEditingId(null);
     setOrgSearchQuery('');
-    setForm(defaultForm());
+    setForm(defaultForm(nextTaskType));
   };
 
   const handleStartEdit = (sched) => {
     setEditingId(sched.id);
+    const ttype = TASK_TYPE_META[sched.task_type] ? sched.task_type : 'dhis2_sync';
     setForm({
       name: sched.name || '',
+      task_type: ttype,
+      source_system: sched.source_system || (sched.direction === 'online_to_offline' ? 'dhis2_online' : 'dhis2_offline'),
       direction: sched.direction || 'offline_to_online',
       program_ids: Array.isArray(sched.program_ids) && sched.program_ids.length > 0
         ? sched.program_ids
@@ -185,8 +219,26 @@ const Dhis2SyncSchedulerPage = () => {
       cron_expr: sched.cron_expr || '0 2 * * *',
       date_window_mode: sched.date_window_mode || 'lookback',
       lookback_days: Number.isFinite(Number(sched.lookback_days)) ? Number(sched.lookback_days) : 7,
+      verbose: Boolean(sched.verbose),
+      template_path: sched.template_path || '',
       dry_run: Boolean(sched.dry_run),
       enabled: Boolean(sched.enabled),
+    });
+  };
+
+  const handleTaskTypeChange = (nextTaskType) => {
+    setForm((prev) => {
+      const currentDefaults = Object.values(TASK_TYPE_META).map((m) => m.defaultName);
+      const shouldSwapDefaultName = !prev.name?.trim() || currentDefaults.includes(prev.name.trim());
+      return {
+        ...prev,
+        task_type: nextTaskType,
+        name: shouldSwapDefaultName
+          ? (TASK_TYPE_META[nextTaskType]?.defaultName || prev.name)
+          : prev.name,
+        org_unit_id: 'ALL',
+        org_unit_name: 'All Accessible Units',
+      };
     });
   };
 
@@ -207,7 +259,7 @@ const Dhis2SyncSchedulerPage = () => {
       showToast('Please enter a schedule name.', 'error');
       return;
     }
-    if (!form.program_ids || form.program_ids.length === 0) {
+    if (form.task_type === 'dhis2_sync' && (!form.program_ids || form.program_ids.length === 0)) {
       showToast('Please select at least one tracker program to schedule.', 'error');
       return;
     }
@@ -318,13 +370,27 @@ const Dhis2SyncSchedulerPage = () => {
           { label: 'DHIS2 Sync Scheduler' },
         ]}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link
               to="/data-management/dhis2-sync"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
               DHIS2 Direct Sync
+            </Link>
+            <Link
+              to="/data-management/ncf-nid-sync"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+              NCF → NID
+            </Link>
+            <Link
+              to="/data-management/redcap-import"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              <Database className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              DHIS2 → REDCap
             </Link>
             <Button
               variant="secondary"
@@ -342,7 +408,7 @@ const Dhis2SyncSchedulerPage = () => {
         <MetricCard
           title="Configured DHIS2 Schedules"
           value={schedules.length}
-          subtitle="Automated Offline ↔ Online DHIS2 jobs"
+          subtitle="DHIS2 ↔ DHIS2, NCF → NID & DHIS2 → REDCap"
           icon={<Calendar className="w-5 h-5" />}
         />
         <MetricCard
@@ -385,46 +451,95 @@ const Dhis2SyncSchedulerPage = () => {
             <div>
               <CardTitle className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                {editingId ? 'Edit DHIS2 Sync Schedule' : 'Create Automated DHIS2 Sync Schedule'}
+                {editingId ? 'Edit Automated Data Sync Schedule' : 'Create Automated Data Sync Schedule'}
               </CardTitle>
               <CardDescription>
-                Schedule recurring direct Tracker synchronizations between Offline and Online DHIS2 instances ({directionSummary}).
+                {form.task_type === 'ncf_to_nid'
+                  ? `Automatically sync Neonatal Care Form (NCF) records into Newborn Inpatient Data (NID) on ${form.source_system === 'dhis2_online' ? 'Online DHIS2' : 'Offline DHIS2'}.`
+                  : form.task_type === 'dhis2_to_redcap'
+                  ? `Automatically push Newborn Inpatient Data from ${form.source_system === 'dhis2_online' ? 'Online DHIS2' : 'Offline DHIS2'} to REDCap (${vaultConns?.redcap?.effective_url || 'Settings > Vault'}).`
+                  : `Schedule recurring direct Tracker synchronizations between Offline and Online DHIS2 instances (${directionSummary}).`}
               </CardDescription>
             </div>
             {editingId && (
-              <Button variant="secondary" size="sm" icon={<X className="w-3.5 h-3.5" />} onClick={resetForm}>
+              <Button variant="secondary" size="sm" icon={<X className="w-3.5 h-3.5" />} onClick={() => resetForm()}>
                 Cancel Edit
               </Button>
             )}
           </CardHeader>
 
           <CardContent className="space-y-5">
+            {/* Pipeline Type Selector Tabs */}
+            <div className="flex flex-wrap gap-2 p-1 bg-slate-100 dark:bg-slate-800/70 rounded-xl border border-slate-200/80 dark:border-slate-700/80 w-fit">
+              {[
+                { key: 'dhis2_sync', label: 'Offline ↔ Online DHIS2', icon: ArrowRightLeft },
+                { key: 'ncf_to_nid', label: 'NCF → NID Sync', icon: Layers },
+                { key: 'dhis2_to_redcap', label: 'DHIS2 Tracker → REDCap', icon: Database },
+              ].map(({ key, label, icon: Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleTaskTypeChange(key)}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all ${
+                    form.task_type === key
+                      ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <TextInput
                 label="Schedule Name"
-                tooltip="Short friendly name to identify this recurring DHIS2 sync schedule in the table below."
+                tooltip="Short friendly name to identify this recurring sync schedule in the table below."
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 placeholder="Nightly Offline → Online DHIS2 Sync"
               />
-              <Select
-                label="Sync Direction"
-                tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
-                value={form.direction}
-                onChange={(e) => {
-                  const nextDir = e.target.value;
-                  setForm((prev) => ({
-                    ...prev,
-                    direction: nextDir,
-                    org_unit_id: 'ALL',
-                    org_unit_name: 'All Accessible Units',
-                  }));
-                }}
-                options={[
-                  { value: 'offline_to_online', label: 'Push: Offline → Online DHIS2' },
-                  { value: 'online_to_offline', label: 'Pull: Online → Offline DHIS2' },
-                ]}
-              />
+              {form.task_type === 'dhis2_sync' ? (
+                <Select
+                  label="Sync Direction"
+                  tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
+                  value={form.direction}
+                  onChange={(e) => {
+                    const nextDir = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      direction: nextDir,
+                      source_system: nextDir === 'online_to_offline' ? 'dhis2_online' : 'dhis2_offline',
+                      org_unit_id: 'ALL',
+                      org_unit_name: 'All Accessible Units',
+                    }));
+                  }}
+                  options={[
+                    { value: 'offline_to_online', label: 'Push: Offline → Online DHIS2' },
+                    { value: 'online_to_offline', label: 'Pull: Online → Offline DHIS2' },
+                  ]}
+                />
+              ) : (
+                <Select
+                  label={form.task_type === 'ncf_to_nid' ? 'DHIS2 Instance' : 'Source DHIS2 Instance'}
+                  tooltip="Choose whether to run this sync against your local Offline DHIS2 or central Online DHIS2 instance."
+                  value={form.source_system}
+                  onChange={(e) => {
+                    const nextSys = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      source_system: nextSys,
+                      org_unit_id: 'ALL',
+                      org_unit_name: 'All Accessible Units',
+                    }));
+                  }}
+                  options={[
+                    { value: 'dhis2_offline', label: 'Offline DHIS2' },
+                    { value: 'dhis2_online', label: 'Online DHIS2' },
+                  ]}
+                />
+              )}
               <div className="md:col-span-2 lg:col-span-3">
                 <ScheduleBuilder
                   value={form.cron_expr}
@@ -530,60 +645,99 @@ const Dhis2SyncSchedulerPage = () => {
               )}
             </div>
 
-            <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="flex items-center justify-between">
-                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Programs to Sync ({form.program_ids.length} of {programs.length})
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, program_ids: programs.map((p) => p.id) }))}
-                    className="text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium"
-                  >
-                    All
-                  </button>
-                  <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <button
-                    type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, program_ids: [] }))}
-                    className="text-xs text-slate-400 hover:underline"
-                  >
-                    Clear
-                  </button>
+            {form.task_type === 'dhis2_sync' ? (
+              <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between">
+                  <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Programs to Sync ({form.program_ids.length} of {programs.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, program_ids: programs.map((p) => p.id) }))}
+                      className="text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium"
+                    >
+                      All
+                    </button>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, program_ids: [] }))}
+                      className="text-xs text-slate-400 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                  {programs.map((p) => {
+                    const isChecked = form.program_ids.includes(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => toggleProgram(p.id)}
+                        className={`flex items-center gap-2 p-2 rounded-md border cursor-pointer transition text-left ${
+                          isChecked
+                            ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 text-slate-900 dark:text-slate-100'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <div className="flex-shrink-0">
+                          {isChecked ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 truncate">
+                          <span className="text-xs font-semibold truncate block">{p.displayName || p.name}</span>
+                          <span className="text-[10px] font-mono text-slate-400 block">{p.id}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                {programs.map((p) => {
-                  const isChecked = form.program_ids.includes(p.id);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => toggleProgram(p.id)}
-                      className={`flex items-center gap-2 p-2 rounded-md border cursor-pointer transition text-left ${
-                        isChecked
-                          ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 text-slate-900 dark:text-slate-100'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                      }`}
-                    >
-                      <div className="flex-shrink-0">
-                        {isChecked ? (
-                          <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                        ) : (
-                          <Square className="w-3.5 h-3.5 text-slate-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1 truncate">
-                        <span className="text-xs font-semibold truncate block">{p.displayName || p.name}</span>
-                        <span className="text-[10px] font-mono text-slate-400 block">{p.id}</span>
-                      </div>
-                    </button>
-                  );
-                })}
+            ) : form.task_type === 'ncf_to_nid' ? (
+              <div className="p-3 rounded-lg bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/50 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <span className="font-semibold text-teal-900 dark:text-teal-200">
+                    Fixed Program Mapping:
+                  </span>{' '}
+                  <span className="text-teal-800 dark:text-teal-300">
+                    Neonatal Care Form (<code className="font-mono">QYJKpoUeg9F</code>) → Newborn Inpatient Data (<code className="font-mono">pLk3Ht2XMKl</code>)
+                  </span>
+                </div>
+                <Checkbox
+                  label="Verbose Diagnostic Logs"
+                  checked={Boolean(form.verbose)}
+                  onChange={(e) => setForm({ ...form, verbose: e.target.checked })}
+                />
               </div>
-            </div>
+            ) : (
+              <div className="p-3 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/50 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-amber-900 dark:text-amber-200">
+                      REDCap Target:
+                    </span>{' '}
+                    <span className="font-mono text-amber-800 dark:text-amber-300">
+                      {vaultConns?.redcap?.effective_url || 'Configure REDCap URL & Token in Settings → Vault'}
+                    </span>
+                  </div>
+                  <Badge variant="warning">Newborn Inpatient Data (pLk3Ht2XMKl)</Badge>
+                </div>
+                <TextInput
+                  label="Optional REDCap Template CSV Path"
+                  tooltip="Leave blank to infer headers automatically, or enter a server CSV template filepath under uploads."
+                  placeholder="Optional: e.g. /data/uploads/redcap_template.csv"
+                  value={form.template_path}
+                  onChange={(e) => setForm({ ...form, template_path: e.target.value })}
+                />
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-5">
@@ -654,18 +808,32 @@ const Dhis2SyncSchedulerPage = () => {
                   schedules.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="p-3">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">{s.name}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">{s.name}</span>
+                          <Badge variant={TASK_TYPE_META[s.task_type]?.badgeVariant || 'neutral'} className="text-[10px]">
+                            {TASK_TYPE_META[s.task_type]?.label || 'DHIS2 Sync'}
+                          </Badge>
+                        </div>
                         {s.dry_run && (
                           <div className="text-[11px] text-amber-600 dark:text-amber-400">Dry-Run Only</div>
                         )}
                       </td>
                       <td className="p-3 text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                        {s.direction === 'online_to_offline' ? 'Pull: Online → Offline' : 'Push: Offline → Online'}
+                        {s.task_type === 'ncf_to_nid'
+                          ? `${s.source_system === 'dhis2_online' ? 'Online DHIS2' : 'Offline DHIS2'} (NCF → NID)`
+                          : s.task_type === 'dhis2_to_redcap'
+                          ? `${s.source_system === 'dhis2_online' ? 'Online DHIS2' : 'Offline DHIS2'} → REDCap`
+                          : (s.direction === 'online_to_offline' ? 'Pull: Online → Offline' : 'Push: Offline → Online')}
                       </td>
                       <td className="p-3 text-slate-600 dark:text-slate-400">
                         <div className="font-medium text-slate-800 dark:text-slate-200">{s.org_unit_name || s.org_unit_id}</div>
                         <div className="text-[11px] text-slate-500">
-                          {(s.program_ids || []).map((id) => programNameMap[id] || id).join(', ')} · {s.date_window_mode === 'all' ? 'All Time' : `${s.lookback_days}d lookback`}
+                          {s.task_type === 'ncf_to_nid'
+                            ? 'NCF → NID'
+                            : s.task_type === 'dhis2_to_redcap'
+                            ? 'Newborn Inpatient → REDCap'
+                            : (s.program_ids || []).map((id) => programNameMap[id] || id).join(', ')}{' '}
+                          · {s.date_window_mode === 'all' ? 'All Time' : `${s.lookback_days}d lookback`}
                         </div>
                       </td>
                       <td className="p-3">
@@ -676,8 +844,27 @@ const Dhis2SyncSchedulerPage = () => {
                       </td>
                       <td className="p-3 text-slate-500 dark:text-slate-400 font-mono text-[11px]">
                         <div>{formatScheduleTimestamp(s.last_run_at)}</div>
-                        {s.last_status && (
-                          <div className="text-[10px] uppercase text-slate-400">{s.last_status}</div>
+                        {(s.last_status || s.last_job_id) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {s.last_status && (
+                              <StatusBadge status={s.last_status} size="xs" />
+                            )}
+                            {Number.isFinite(s.last_success_count) && (
+                              <span className="text-[10px] font-sans text-slate-600 dark:text-slate-300">
+                                {s.last_success_count} synced
+                                {Number(s.last_fail_count) > 0 ? ` · ${s.last_fail_count} err` : ''}
+                              </span>
+                            )}
+                            {s.last_job_id && (
+                              <Link
+                                to="/jobs"
+                                className="text-[10px] text-teal-600 dark:text-teal-400 hover:underline"
+                                title={s.last_job_message || `Inspect job ${s.last_job_id}`}
+                              >
+                                #{s.last_job_id}
+                              </Link>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="p-3">

@@ -22,6 +22,8 @@ import SchedulerPage from '../pages/interop/SchedulerPage';
 import Legacy21ToolsPage from '../pages/concepts/Legacy21ToolsPage';
 import Openmrs3xToolsPage from '../pages/concepts/Openmrs3xToolsPage';
 import Dhis2SyncSchedulerPage from '../pages/data-management/Dhis2SyncSchedulerPage';
+import RedcapImportPage from '../pages/data-management/RedcapImportPage';
+import HmisPreviewExportCard from '../pages/hmis/HmisPreviewExportCard';
 import AnalysisExportPage from '../pages/data-management/AnalysisExportPage';
 import ActiveJobsContext from '../context/ActiveJobsContext';
 
@@ -1294,5 +1296,310 @@ describe('FieldLabel short labels and (i) description tooltips', () => {
 
     fireEvent.mouseEnter(infoButtons[4]);
     expect(screen.getAllByRole('tooltip').some((el) => el.textContent.includes('Folder where exports are saved.'))).toBe(true);
+  });
+
+  it('displays live Last Run outcome badges/counts and Sync Engine options in SchedulerPage', async () => {
+    const origFetch = globalThis.fetch;
+    const submittedSchedules = [];
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/facilities')) {
+        return {
+          ok: true,
+          json: async () => ({
+            facilities: [{ name: 'Goro Primary Hospital', code: 'GRPH', is_learning_site: false }],
+          }),
+        };
+      }
+      if (u.includes('/visit-types')) {
+        return { ok: true, json: async () => ({ source: 'live', visit_types: [{ name: 'Delivery', uuid: 'vt-del' }] }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        submittedSchedules.push(body);
+        return { ok: true, json: async () => ({ status: 'created', schedule: { id: 'sched_eng_1', ...body } }) };
+      }
+      if (u.endsWith('/api/v1/interop/schedules')) {
+        return {
+          ok: true,
+          json: async () => ({
+            schedules: [
+              {
+                id: 'sched_existing',
+                name: 'O3 Goro Delivery',
+                system: 'o3',
+                facility_name: 'Goro Primary Hospital',
+                visit_type_name: 'Delivery',
+                cron_expr: '25 6 * * *',
+                lookback_days: 120,
+                dhis2_target: 'offline',
+                use_tracker_api: true,
+                batch_size: 50,
+                atomic_mode: 'OBJECT',
+                incremental: true,
+                enabled: true,
+                last_run_at: '2026-12-11T09:21:00+03:00',
+                last_job_id: '765f3256',
+                last_status: 'completed_with_errors',
+                last_success_count: 2,
+                last_fail_count: 1,
+                last_job_message: 'OpenMRS 3 Direct Sync Completed (2 processed, 1 errors).',
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/interop/scheduler?system=o3']}>
+          <ToastProvider>
+            <SchedulerPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('With Errors')).toBeInTheDocument();
+      expect(screen.getByText(/2 synced/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 err/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '#765f3256' })).toHaveAttribute('href', '/jobs');
+
+      // Expand Sync Engine & Batch Tuning panel and verify Legacy 2.3x + custom batch_size/atomic_mode submit
+      fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Batched Tracker API/i }));
+      fireEvent.change(screen.getByLabelText(/Batch Size/i), { target: { value: '20' } });
+      fireEvent.change(screen.getByLabelText(/Atomic Mode/i), { target: { value: 'ALL' } });
+      fireEvent.click(screen.getByRole('button', { name: /Add Schedule/i }));
+
+      await vi.waitFor(() => expect(submittedSchedules).toHaveLength(1));
+      expect(submittedSchedules[0].use_tracker_api).toBe(false);
+      expect(submittedSchedules[0].batch_size).toBe(20);
+      expect(submittedSchedules[0].atomic_mode).toBe('ALL');
+    } finally {
+      globalThis.fetch = origFetch;
+      cleanup();
+    }
+  });
+
+  it('previews Delivery/NICU Registers and RMH/NCH Reports before explicit local export', async () => {
+    const origFetch = globalThis.fetch;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:preview-test');
+    URL.revokeObjectURL = vi.fn();
+
+    let downloadTriggered = 0;
+    const previewCalls = [];
+
+    globalThis.fetch = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/api/hmis/preview/')) {
+        previewCalls.push(u);
+        if (u.includes('rmh_report.xlsx')) {
+          return {
+            ok: true,
+            json: async () => ({
+              kind: 'aggregate_report',
+              filename: 'rmh_report.xlsx',
+              report: '01.2 RMH Monthly Report',
+              facility: 'Adama Hospital',
+              period: '201807',
+              sheets: ['RMH 01.2'],
+              selected_sheet: '__report__',
+              rows: [
+                { sno: '', activity: 'Deliveries', value: null, status: 'HEADER' },
+                { sno: 'L&D_SBA.1.', activity: 'Total deliveries attended by SBA', value: 42, status: 'COMPUTED' },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            kind: 'register_sheet',
+            filename: 'delivery_register.xlsx',
+            title: 'DELIVERY REGISTER',
+            subtitle: 'Adama Hospital',
+            sheets: ['Delivery Register', 'Tally Summary'],
+            selected_sheet: 'Delivery Register',
+            columns: [
+              { index: 0, label: 'S.N', number: '(1)', group: 'Identification' },
+              { index: 1, label: 'MRN', number: '(2)', group: 'Identification' },
+            ],
+            rows: [['1', '000101']],
+            tally_row: ['TALLY:', 'Deliveries: 1'],
+            total_rows: 1,
+            page: 1,
+            page_size: 50,
+            total_pages: 1,
+          }),
+        };
+      }
+      if (u.includes('/api/hmis/download/')) {
+        downloadTriggered += 1;
+        return { ok: true, blob: async () => new Blob(['xlsx-bytes']) };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    try {
+      // 1. Register preview loads BEFORE any download occurs
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <HmisPreviewExportCard
+              jobState={{ status: 'completed', artifacts: { filename: 'delivery_register.xlsx' } }}
+              mode="register"
+              title="Delivery Register Preview & Export"
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('000101')).toBeInTheDocument();
+      expect(screen.getByText('Deliveries: 1')).toBeInTheDocument();
+      expect(downloadTriggered).toBe(0);
+
+      fireEvent.click(screen.getByRole('button', { name: /Export \/ Save Excel/i }));
+      await vi.waitFor(() => expect(downloadTriggered).toBe(1));
+      await new Promise((r) => setTimeout(r, 120));
+
+      cleanup();
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <HmisPreviewExportCard
+              jobState={{ status: 'completed', artifacts: { filename: 'rmh_report.xlsx' } }}
+              mode="report"
+              title="MoH 01.2 RMH Report Preview & Export"
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('Total deliveries attended by SBA')).toBeInTheDocument();
+      expect(screen.getByText('42')).toBeInTheDocument();
+      expect(downloadTriggered).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+      cleanup();
+    }
+  });
+
+  it('supports NCF to NID and DHIS2 to REDCap in Data Management Scheduler and fixes RedcapImportPage payload', async () => {
+    const origFetch = globalThis.fetch;
+    const submittedSchedules = [];
+    const submittedRedcap = [];
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/data-management/dhis2-sync/schedules') && (!opts.method || opts.method === 'GET')) {
+        return {
+          ok: true,
+          json: async () => ({
+            schedules: [
+              {
+                id: 'dsched_rc_1',
+                name: 'REDCap Weekly',
+                task_type: 'dhis2_to_redcap',
+                source_system: 'dhis2_online',
+                direction: 'offline_to_online',
+                program_ids: ['pLk3Ht2XMKl'],
+                org_unit_id: 'ALL',
+                org_unit_name: 'All Accessible Units',
+                cron_expr: '0 4 * * 1',
+                date_window_mode: 'lookback',
+                lookback_days: 30,
+                enabled: true,
+                last_run_at: '2026-12-12T06:00:00+03:00',
+                last_job_id: 'rc_job_99',
+                last_status: 'completed_with_errors',
+                last_success_count: 5,
+                last_fail_count: 1,
+              },
+            ],
+          }),
+        };
+      }
+      if (u.includes('/api/data-management/dhis2-sync/schedules') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        submittedSchedules.push(body);
+        return { ok: true, json: async () => ({ schedule: { id: 'dsched_new', ...body } }) };
+      }
+      if (u.includes('/api/data-management/dhis2/programs')) {
+        return { ok: true, json: async () => ({ ok: true, programs: [{ id: 'pLk3Ht2XMKl', name: 'Newborn Inpatient Data' }] }) };
+      }
+      if (u.includes('/api/data-management/dhis2/org-units')) {
+        return { ok: true, json: async () => ({ ok: true, org_units: [{ id: 'ou_1', name: 'Adama Hospital' }] }) };
+      }
+      if (u.includes('/api/data-management/redcap-import/dry-run') && opts.method === 'POST') {
+        submittedRedcap.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ status: 'submitted', job_id: 'rc_dry_1' }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const jobCtxValue = {
+      activeJobs: [],
+      subscribeToJob: vi.fn(),
+      unsubscribeFromJob: vi.fn(),
+      cancelJob: vi.fn(),
+    };
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/data-management/dhis2-sync-scheduler?task_type=ncf_to_nid']}>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <Dhis2SyncSchedulerPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('REDCap Weekly')).toBeInTheDocument();
+      expect(screen.getByText('With Errors')).toBeInTheDocument();
+      expect(screen.getByText(/5 synced/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '#rc_job_99' })).toHaveAttribute('href', '/jobs');
+
+      fireEvent.click(screen.getByRole('button', { name: /Add DHIS2 Schedule/i }));
+      await vi.waitFor(() => expect(submittedSchedules).toHaveLength(1));
+      expect(submittedSchedules[0].task_type).toBe('ncf_to_nid');
+
+      await vi.waitFor(() =>
+        expect(screen.getByRole('button', { name: /Add DHIS2 Schedule/i })).not.toBeDisabled()
+      );
+      fireEvent.click(screen.getByRole('button', { name: /DHIS2 Tracker → REDCap/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Add DHIS2 Schedule/i }));
+      await vi.waitFor(() => expect(submittedSchedules).toHaveLength(2));
+      expect(submittedSchedules[1].task_type).toBe('dhis2_to_redcap');
+
+      cleanup();
+      render(
+        <MemoryRouter initialEntries={['/data-management/redcap-import']}>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <ToastProvider>
+              <RedcapImportPage />
+            </ToastProvider>
+          </ActiveJobsContext.Provider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByRole('link', { name: /Schedule Sync/i })).toHaveAttribute(
+        'href',
+        '/data-management/dhis2-sync-scheduler?task_type=dhis2_to_redcap'
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Validate & Preview \(Dry-Run\)/i }));
+      await vi.waitFor(() => expect(submittedRedcap).toHaveLength(1));
+      expect(submittedRedcap[0].org_unit).toBe('ALL');
+      expect(submittedRedcap[0].org_unit_id).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+      cleanup();
+    }
   });
 });

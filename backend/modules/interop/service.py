@@ -1557,6 +1557,11 @@ def _finalize_pipeline_run(
                 error_message=fail_reason,
                 fail_count=max(errs, 1),
             )
+            try:
+                from backend.modules.interop.scheduler import sync_schedule_last_status
+                sync_schedule_last_status(ctx.job_id, "canceled" if ctx.is_canceled() else "failed")
+            except Exception:
+                pass
             raise RuntimeError(fail_reason)
 
         try:
@@ -1585,6 +1590,11 @@ def _finalize_pipeline_run(
                 error_message=str(exc),
                 fail_count=max(int((ctx.meta.get("ncf_to_nid_stats") or {}).get("errors", 0) or 0), 1),
             )
+            try:
+                from backend.modules.interop.scheduler import sync_schedule_last_status
+                sync_schedule_last_status(ctx.job_id, "canceled" if ctx.is_canceled() else "failed")
+            except Exception:
+                pass
             raise
 
         res["ncf_to_nid_stats"] = nid_stats
@@ -1627,6 +1637,11 @@ def _finalize_pipeline_run(
         fail_count=errs,
         message=completion_msg,
     )
+    try:
+        from backend.modules.interop.scheduler import _derive_effective_job_status, sync_schedule_last_status
+        sync_schedule_last_status(ctx.job_id, _derive_effective_job_status("completed", succ, errs))
+    except Exception:
+        pass
     return res
 
 
@@ -1779,6 +1794,11 @@ def run_bahmni_pipeline_worker(
             dry_run=dry_run,
             duration_seconds=round(time.monotonic() - run_started_mono, 3),
         )
+        try:
+            from backend.modules.interop.scheduler import sync_schedule_last_status
+            sync_schedule_last_status(ctx.job_id, "canceled" if ctx.is_canceled() else "failed")
+        except Exception:
+            pass
         raise
 
     if ctx.is_canceled() and not dry_run:
@@ -2184,6 +2204,11 @@ def run_o3_pipeline_worker(
             dry_run=dry_run,
             duration_seconds=round(time.monotonic() - run_started_mono, 3),
         )
+        try:
+            from backend.modules.interop.scheduler import sync_schedule_last_status
+            sync_schedule_last_status(ctx.job_id, "canceled" if ctx.is_canceled() else "failed")
+        except Exception:
+            pass
         raise
 
     if ctx.is_canceled() and not dry_run:

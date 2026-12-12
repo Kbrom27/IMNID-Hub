@@ -562,7 +562,9 @@ def build_attribute_payload(
                     extract_row_value(row, "address1")
                     or extract_row_value(row, "city_village")
                     or extract_row_value(row, "address2")
+                    or extract_row_value(row, "address3")
                     or extract_row_value(row, "county_district")
+                    or extract_row_value(row, "state_province")
                 )
         discarded_parts: List[str] = []
         value = normalize_import_value(
@@ -681,3 +683,71 @@ def build_stage_payloads(
             }
         )
     return payloads
+
+
+DISCHARGE_COMPULSORY_DE_BY_STAGE: Dict[str, Tuple[str, ...]] = {
+    "DLVsIxjhwMj": ("yqemWQzbYE6", "TjQOcW6tm8k"),  # Maternal Discharge Summary: Date + Condition of Discharge
+    "CbH1hYxJdL7": ("ZkeSH8X8MKK", "XITh8vyfqaR"),  # Neonatal Discharge care form: Weight + Newborn status
+}
+
+
+def resolve_enrollment_completion_status(
+    config: ProgramConfig,
+    stage_payloads: Sequence[Dict[str, object]],
+    existing_tei: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Return 'COMPLETED' if already completed or all compulsory discharge fields are filled, else 'ACTIVE'."""
+    existing_enrollment = None
+    if existing_tei:
+        for enr in existing_tei.get("enrollments") or []:
+            if str(enr.get("program") or "").split("/")[-1] == config.program_uid or (
+                isinstance(enr.get("program"), dict) and enr["program"].get("id") == config.program_uid
+            ):
+                existing_enrollment = enr
+                break
+
+    if existing_enrollment and str(existing_enrollment.get("status") or "").strip().upper() == "COMPLETED":
+        return "COMPLETED"
+
+    target_stage_id = ""
+    for stage_id in DISCHARGE_COMPULSORY_DE_BY_STAGE:
+        if stage_id in config.stage_ids.values():
+            target_stage_id = stage_id
+            break
+    if not target_stage_id:
+        low_prog = f"{config.program_label} {config.program_uid}".casefold()
+        if "maternal" in low_prog or "aloraifnkng" in low_prog:
+            target_stage_id = "DLVsIxjhwMj"
+        elif "neonatal" in low_prog or "qyjk" in low_prog:
+            target_stage_id = "CbH1hYxJdL7"
+
+    if not target_stage_id:
+        return "ACTIVE"
+
+    required_des = DISCHARGE_COMPULSORY_DE_BY_STAGE.get(target_stage_id, ())
+    if not required_des:
+        return "ACTIVE"
+
+    filled_des: Dict[str, str] = {}
+    if existing_enrollment:
+        for ev in existing_enrollment.get("events") or []:
+            ev_stage = ev.get("programStage")
+            ev_stage_id = ev_stage.get("id") if isinstance(ev_stage, dict) else str(ev_stage or "").strip()
+            if ev_stage_id == target_stage_id:
+                for dv in ev.get("dataValues") or []:
+                    de_id = str(dv.get("dataElement") or "").strip()
+                    val = str(dv.get("value") if dv.get("value") is not None else "").strip()
+                    if de_id and val:
+                        filled_des[de_id] = val
+
+    for sp in stage_payloads:
+        if str(sp.get("programStage") or "").strip() == target_stage_id:
+            for dv in sp.get("dataValues") or []:  # type: ignore[union-attr]
+                de_id = str(dv.get("dataElement") or "").strip()
+                val = str(dv.get("value") if dv.get("value") is not None else "").strip()
+                if de_id and val:
+                    filled_des[de_id] = val
+
+    if all(de_id in filled_des and str(filled_des[de_id]).strip() != "" for de_id in required_des):
+        return "COMPLETED"
+    return "ACTIVE"

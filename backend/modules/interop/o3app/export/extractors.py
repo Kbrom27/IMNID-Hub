@@ -41,7 +41,7 @@ def safe_dict(value: object) -> Dict:
 def preferred_address_line(preferred_address: object) -> str:
     """Resolve the first usable address line, tolerating O3 installs that only populate lower-level fields."""
     address = safe_dict(preferred_address)
-    for key in ("address1", "cityVillage", "address2", "countyDistrict"):
+    for key in ("address1", "cityVillage", "address2", "address3", "countyDistrict", "stateProvince"):
         value = str(address.get(key) or "").strip()
         if value:
             return value

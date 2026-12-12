@@ -162,8 +162,21 @@ def strip_bahmni_suffixes(value: object) -> str:
 
 
 def normalize_form_label(value: str) -> str:
-    """Normalize a Bahmni form/stage bracket label, ignoring repeated trailing 'form'/'set'/'section' suffixes."""
-    base = normalize_label(value)
+    """Normalize a Bahmni/O3 form or stage bracket label.
+
+    Ignores optional leading hospital prefixes ('MCH', 'NICU') as well as
+    repeated trailing 'form'/'set'/'section' suffixes.
+    """
+    try:
+        from backend.core.form_naming import strip_hospital_form_prefix
+    except ImportError:
+        strip_hospital_form_prefix = lambda s, **_kw: re.sub(r"^\s*(?:mch|nicu)(?:[\s:_\-]+|$)", "", str(s or ""), flags=re.IGNORECASE).strip()
+
+    cleaned = str(value or "").strip()
+    stripped_prefix = strip_hospital_form_prefix(cleaned) or cleaned
+    base = normalize_label(stripped_prefix)
+    if not base:
+        base = normalize_label(cleaned)
     if not base:
         return ""
     stripped = re.sub(r"(?:\s+(?:form|set|section)(?:\s+\d+)?)+$", "", base).strip()

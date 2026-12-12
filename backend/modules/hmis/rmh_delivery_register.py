@@ -422,6 +422,12 @@ def build_row(row, sn):
 
 
 def build_register(df: pd.DataFrame) -> pd.DataFrame:
+    if df is not None and not df.empty:
+        try:
+            from backend.core.form_naming import alias_prefixed_stage_columns
+            df = alias_prefixed_stage_columns(df, program="Maternal Inpatient Data")
+        except Exception:
+            pass
     rows, sn = [], 1
     for _, row in df.iterrows():
         rows.append(build_row(row, sn))
@@ -789,7 +795,11 @@ def load(path: str) -> pd.DataFrame:
 def filter_df(df, start=None, end=None, region=None, facility=None):
     if df is None or df.empty:
         return pd.DataFrame(columns=df.columns if df is not None else [])
-    df = df.copy()
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program="Maternal Inpatient Data")
+    except Exception:
+        df = df.copy()
     dc = RAW["enroll_date"]
     if dc in df.columns:
         dt_col = pd.to_datetime(df[dc], errors="coerce")

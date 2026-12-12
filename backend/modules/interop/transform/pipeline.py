@@ -304,6 +304,14 @@ def transform_rows(
                 ):
                     counts["skipped"] += 1
                     continue
+                if program_value in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
+                    try:
+                        from backend.modules.hmis.eligibility import has_required_form_in_row
+                        if not has_required_form_in_row(row, program_value):
+                            counts["skipped"] += 1
+                            continue
+                    except ImportError:
+                        pass
                 if program_value not in resolved_fields:
                     counts["skipped"] += 1
                     continue

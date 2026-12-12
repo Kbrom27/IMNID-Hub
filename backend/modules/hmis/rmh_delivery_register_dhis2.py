@@ -822,6 +822,12 @@ def generate_excel(df: pd.DataFrame, args, meta: MetadataResolver,
     facility_col = RAW.get("facility", "org_unit")
     region_col   = RAW.get("region",   "parent_org_unit")
 
+    try:
+        from backend.core.form_naming import alias_prefixed_stage_columns
+        df = alias_prefixed_stage_columns(df, program="Maternal Inpatient Data")
+    except Exception:
+        pass
+
     # ── Reconcile API column names → names expected by RAW / delivery_register.py ──
     # The live API DE names differ slightly from the original CSV export names.
     _API_TO_RAW = {

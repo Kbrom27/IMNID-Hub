@@ -290,7 +290,13 @@ export function triggerBrowserDownload(blob, fileName) {
   document.body.appendChild(a);
   a.click();
   setTimeout(() => {
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    try {
+      if (a.parentNode) a.parentNode.removeChild(a);
+    } catch {
+      // ignore if already detached
+    }
+    if (typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
   }, 100);
 }

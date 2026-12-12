@@ -24,9 +24,20 @@ counted.
 from __future__ import annotations
 
 import re
-from typing import List, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import pandas as pd
+
+try:
+    from backend.core.form_naming import (
+        form_label_variants,
+        strip_hospital_form_prefix,
+    )
+except ImportError:
+    from core.form_naming import (  # type: ignore
+        form_label_variants,
+        strip_hospital_form_prefix,
+    )
 
 ELIGIBLE_DELIVERY_SUMMARY_COL = "_hmis_delivery_summary_eligible"
 ELIGIBLE_NICU_ADMISSION_COL = "_hmis_nicu_admission_eligible"
@@ -110,9 +121,13 @@ def _extract_column_form_label(col_name: str) -> Tuple[str, bool]:
         is_meta = any(field_norm.endswith(t) for t in _META_FIELD_TOKENS)
         return stage.strip(), is_meta
 
-    # 3. DHIS2 flat / CSV format: "<Stage>_<Data Element>"
+    # 3. DHIS2 flat / CSV format: "<Stage>_<Data Element>" or "<MCH|NICU>_<Stage>_<DE>"
     if "_" in col:
-        stage = col.split("_", 1)[0].strip()
+        first, rest = col.split("_", 1)
+        stage = first.strip()
+        if stage.casefold() in ("mch", "nicu") and "_" in rest:
+            second, _ = rest.split("_", 1)
+            stage = f"{stage} {second.strip()}"
         col_low = col.lower()
         is_meta = col_low.endswith(_META_SUFFIXES)
         return stage, is_meta
@@ -220,3 +235,76 @@ def filter_nicu_admission_df(
     elif drop_marker and ELIGIBLE_NICU_ADMISSION_COL in filtered.columns:
         filtered = filtered.drop(columns=[ELIGIBLE_NICU_ADMISSION_COL])
     return filtered, excluded
+
+
+def _is_maternal_program(program_value: Optional[str]) -> bool:
+    low = str(program_value or "").strip().casefold()
+    return "maternal" in low or "aloraifnkng" in low
+
+
+def _is_neonatal_program(program_value: Optional[str]) -> bool:
+    low = str(program_value or "").strip().casefold()
+    return "neonatal" in low or "qyjk" in low or "nicu" in low
+
+
+def has_required_form_obs(
+    obs_entries: Sequence[Tuple[str, str, str]],
+    program_value: Optional[str],
+) -> bool:
+    """Check whether raw `(concept, column, value)` entries satisfy HMIS form eligibility.
+
+    Requires at least one non-blank clinical value recorded in Delivery Summary (Maternal)
+    or NICU Admission Careform (Neonatal), ignoring empty metadata timestamps and
+    accounting for optional ``MCH`` / ``NICU`` prefixes.
+    """
+    if _is_maternal_program(program_value):
+        matcher = is_delivery_summary_label
+    elif _is_neonatal_program(program_value):
+        matcher = is_nicu_admission_label
+    else:
+        return True
+
+    for concept, column, value in obs_entries:
+        val_clean = str(value or "").strip()
+        if not val_clean or val_clean.casefold() in _BLANK_STRINGS:
+            continue
+        concept_norm = _norm_form_text(concept)
+        if any(concept_norm.endswith(tok) for tok in _META_FIELD_TOKENS):
+            continue
+        label, is_meta = _extract_column_form_label(str(column or ""))
+        if not is_meta and label and matcher(label):
+            return True
+    return False
+
+
+def has_required_form_in_row(
+    row: Any,
+    program_value: Optional[str],
+) -> bool:
+    """Row-level eligibility check matching HMIS Delivery Summary / NICU Admission rules."""
+    if _is_maternal_program(program_value):
+        marker_col = ELIGIBLE_DELIVERY_SUMMARY_COL
+        matcher = is_delivery_summary_label
+    elif _is_neonatal_program(program_value):
+        marker_col = ELIGIBLE_NICU_ADMISSION_COL
+        matcher = is_nicu_admission_label
+    else:
+        return True
+
+    if marker_col in row:
+        marker_val = row.get(marker_col)
+        if isinstance(marker_val, bool):
+            return marker_val
+        if str(marker_val or "").strip().casefold() in ("true", "1", "yes"):
+            return True
+
+    for col, val in row.items():
+        if col in (ELIGIBLE_DELIVERY_SUMMARY_COL, ELIGIBLE_NICU_ADMISSION_COL):
+            continue
+        val_clean = str(val if val is not None else "").strip()
+        if not val_clean or val_clean.casefold() in _BLANK_STRINGS:
+            continue
+        label, is_meta = _extract_column_form_label(str(col))
+        if not is_meta and label and matcher(label):
+            return True
+    return False

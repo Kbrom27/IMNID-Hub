@@ -208,19 +208,19 @@ export const useHmisJob = () => {
               const combined = { ...j.artifacts, ...j.result };
               const newArtifacts = [];
               if (combined.output_file) {
-                newArtifacts.push(j.filename || combined.filename || 'register_output.xlsx');
+                newArtifacts.push(j.filename || combined.filename || String(combined.output_file).split(/[/\\]/).pop() || 'register_output.xlsx');
               }
               if (combined.output_xlsx) {
-                newArtifacts.push(j.filename || combined.filename || 'aggregate_export.xlsx');
+                newArtifacts.push(j.filename || combined.filename || String(combined.output_xlsx).split(/[/\\]/).pop() || 'aggregate_export.xlsx');
               }
               if (combined.output_csv) {
                 newArtifacts.push(j.csv_filename || combined.csv_filename || 'aggregate_export.csv');
               }
               if (combined.preview_file) {
-                newArtifacts.push(combined.preview_file.split('/').pop());
+                newArtifacts.push(String(combined.preview_file).split(/[/\\]/).pop());
               }
               if (combined.export_json_file) {
-                newArtifacts.push(combined.export_json_file.split('/').pop());
+                newArtifacts.push(String(combined.export_json_file).split(/[/\\]/).pop());
               }
               if (newArtifacts.length > 0) {
                 setOutputArtifacts((prev) => [...new Set([...(prev || []), ...newArtifacts])]);

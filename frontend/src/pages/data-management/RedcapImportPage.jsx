@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Database,
   Eye,
@@ -10,6 +11,7 @@ import {
   X,
   ChevronDown,
   ChevronUp,
+  Clock,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -52,11 +54,11 @@ const RedcapImportPage = () => {
     resetJob,
   } = useDataManagementJob();
 
-  const [sourceInstance, setSourceInstance] = useState(null);
+  const [sourceInstance, setSourceInstance] = useState('dhis2_online');
   const [orgUnits, setOrgUnits] = useState([]);
   const [loadingOrgUnits, setLoadingOrgUnits] = useState(false);
   const [orgSearchQuery, setOrgSearchQuery] = useState('');
-  const [orgUnitId, setOrgUnitId] = useState('xKpOsRLDIsG');
+  const [orgUnitId, setOrgUnitId] = useState('ALL');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [templateFile, setTemplateFile] = useState(null);
@@ -81,8 +83,8 @@ const RedcapImportPage = () => {
         const data = await res.json();
         const list = data.org_units || [];
         setOrgUnits(list);
-        if (list.length > 0 && !list.some((o) => o.id === orgUnitId)) {
-          setOrgUnitId(list[0].id);
+        if (orgUnitId !== 'ALL' && list.length > 0 && !list.some((o) => o.id === orgUnitId)) {
+          setOrgUnitId('ALL');
         }
       }
     } catch (err) {
@@ -162,19 +164,18 @@ const RedcapImportPage = () => {
 
     const payload = {
       source_instance: sourceInstance,
-      org_unit_id: orgUnitId,
-      program_id: PROGRAM_ID,
+      org_unit: orgUnitId || 'ALL',
       start_date: startDate || undefined,
       end_date: endDate || undefined,
       template_path: uploadedTemplatePath || undefined,
     };
 
     if (showOverrides) {
-      if (customDhisUrl) payload.custom_dhis_url = customDhisUrl;
-      if (customDhisUser) payload.custom_dhis_user = customDhisUser;
-      if (customDhisPass) payload.custom_dhis_pass = customDhisPass;
-      if (customRedcapUrl) payload.custom_redcap_url = customRedcapUrl;
-      if (customRedcapToken) payload.custom_redcap_token = customRedcapToken;
+      if (customDhisUrl) payload.dhis2_url = customDhisUrl;
+      if (customDhisUser) payload.dhis2_user = customDhisUser;
+      if (customDhisPass) payload.dhis2_pass = customDhisPass;
+      if (customRedcapUrl) payload.redcap_url = customRedcapUrl;
+      if (customRedcapToken) payload.redcap_token = customRedcapToken;
     }
 
     return payload;
@@ -237,6 +238,15 @@ const RedcapImportPage = () => {
           { label: 'Data Management', href: '/data-management' },
           { label: 'DHIS to REDCap' },
         ]}
+        actions={
+          <Link
+            to="/data-management/dhis2-sync-scheduler?task_type=dhis2_to_redcap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors"
+          >
+            <Clock className="w-3.5 h-3.5" />
+            Schedule Sync
+          </Link>
+        }
       />
 
       <Card>
@@ -324,16 +334,15 @@ const RedcapImportPage = () => {
 
             <Select
               label={`Target Facility (${filteredOrgUnits.length} matches)`}
-              value={orgUnitId}
+              value={orgUnitId || 'ALL'}
               onChange={(e) => setOrgUnitId(e.target.value)}
-              options={
-                filteredOrgUnits.length > 0
-                  ? filteredOrgUnits.map((o) => ({
-                      value: o.id,
-                      label: `${o.display || o.displayName || o.name} (${o.id})`,
-                    }))
-                  : [{ value: '', label: loadingOrgUnits ? 'Loading...' : 'No matches' }]
-              }
+              options={[
+                { value: 'ALL', label: 'All Accessible Units (ALL)' },
+                ...filteredOrgUnits.map((o) => ({
+                  value: o.id,
+                  label: `${o.display || o.displayName || o.name} (${o.id})`,
+                })),
+              ]}
             />
 
             <TextInput

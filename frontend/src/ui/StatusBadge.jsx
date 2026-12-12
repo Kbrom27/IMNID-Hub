@@ -16,6 +16,18 @@ const STATUS_STYLES = {
     iconClass: 'text-emerald-600 dark:text-emerald-400',
     label: 'Completed',
   },
+  completed_with_errors: {
+    badge: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/80',
+    icon: AlertCircle,
+    iconClass: 'text-amber-600 dark:text-amber-400',
+    label: 'With Errors',
+  },
+  submitted: {
+    badge: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/80',
+    icon: Clock,
+    iconClass: 'text-sky-600 dark:text-sky-400',
+    label: 'Submitted',
+  },
   connected: {
     badge: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/80',
     icon: CheckCircle2,

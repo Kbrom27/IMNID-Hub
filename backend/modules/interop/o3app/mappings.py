@@ -349,35 +349,56 @@ def load_dictionary_fields(path: Path, program_value: str = "") -> Dict[str, Dic
 
 
 def match_stage_name(form_name: str, dictionary_stages: Dict[str, Dict[str, Dict[str, str]]]) -> str:
-    normalized_form = normalize_label(normalize_stage_name(form_name))
-    if not normalized_form:
+    try:
+        from backend.core.form_naming import form_label_variants
+    except ImportError:
+        form_label_variants = lambda s, **_kw: [str(s or "").strip()]  # noqa: E731
+
+    candidates = [
+        normalize_label(normalize_stage_name(v))
+        for v in form_label_variants(form_name)
+    ]
+    candidates = [c for c in dict.fromkeys(candidates) if c]
+    if not candidates:
         return ""
 
-    for stage_name in dictionary_stages:
-        if normalize_label(stage_name) == normalized_form:
-            return stage_name
+    for normalized_form in candidates:
+        for stage_name in dictionary_stages:
+            if normalize_label(stage_name) == normalized_form:
+                return stage_name
 
     aliases = {
         "maternal discharge summary": "discharge summary",
         "maternal medication administration record": "medication administration record",
+        "maternal history": "maternal history",
+        "history": "maternal history",
+        "pain management": "pain management",
         "neonatal discharge care form": "discharge care form",
+        "discharge care form": "discharge care form",
         "neonatal intervention sheet": "medication and intervention",
+        "intervention sheet": "medication and intervention",
         "neonatal medication adminstration sheet": "medication and intervention",
+        "medication adminstration sheet": "medication and intervention",
         "neonatal nurse followup sheet": "nurse followup sheet",
+        "nurse followup sheet": "nurse followup sheet",
+        "admission careform": "nicu admission careform",
+        "progress care form": "nicu progress care form",
     }
-    alias = aliases.get(normalized_form)
-    if alias:
-        for stage_name in dictionary_stages:
-            if normalize_label(stage_name) == alias:
-                return stage_name
+    for normalized_form in candidates:
+        alias = aliases.get(normalized_form)
+        if alias:
+            for stage_name in dictionary_stages:
+                if normalize_label(stage_name) == alias:
+                    return stage_name
 
     best_stage = ""
     best_score = 0.0
-    for stage_name in dictionary_stages:
-        score = SequenceMatcher(None, normalized_form, normalize_label(stage_name)).ratio()
-        if score > best_score:
-            best_score = score
-            best_stage = stage_name
+    for normalized_form in candidates:
+        for stage_name in dictionary_stages:
+            score = SequenceMatcher(None, normalized_form, normalize_label(stage_name)).ratio()
+            if score > best_score:
+                best_score = score
+                best_stage = stage_name
     return best_stage if best_score >= 0.9 else ""
 
 

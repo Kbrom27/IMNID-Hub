@@ -305,9 +305,19 @@ def run_dhis2_sync_worker(
             ),
         )
         ctx.status = "completed"
+        try:
+            from backend.modules.data_management.scheduler import _derive_effective_dm_status, sync_dhis2_schedule_last_status
+            sync_dhis2_schedule_last_status(ctx.job_id, _derive_effective_dm_status("completed", synced_ok, failed_cnt))
+        except Exception:
+            pass
     except Exception as e:
         ctx.add_error(f"DHIS2 Sync failed: {str(e)}")
         ctx.status = "failed"
+        try:
+            from backend.modules.data_management.scheduler import sync_dhis2_schedule_last_status
+            sync_dhis2_schedule_last_status(ctx.job_id, "failed")
+        except Exception:
+            pass
 
 
 # ==============================================================================
@@ -558,9 +568,19 @@ def run_redcap_import_worker(
             )
         ctx.log("=================================================================")
         ctx.status = "completed"
+        try:
+            from backend.modules.data_management.scheduler import sync_dhis2_schedule_last_status
+            sync_dhis2_schedule_last_status(ctx.job_id, "completed")
+        except Exception:
+            pass
     except Exception as e:
         ctx.add_error(f"DHIS2 to REDCap sync failed: {str(e)}")
         ctx.status = "failed"
+        try:
+            from backend.modules.data_management.scheduler import sync_dhis2_schedule_last_status
+            sync_dhis2_schedule_last_status(ctx.job_id, "failed")
+        except Exception:
+            pass
 
 
 # ==============================================================================
@@ -990,9 +1010,22 @@ def run_ncf_nid_sync_worker(
             message=f"NCF-NID sync finished. Updated: {final_counters['updated']}, Created: {final_counters['created']}, Skipped: {final_counters['skipped']}, Errors: {final_counters['errors']}",
         )
         ctx.status = "completed"
+        try:
+            from backend.modules.data_management.scheduler import _derive_effective_dm_status, sync_dhis2_schedule_last_status
+            sync_dhis2_schedule_last_status(
+                ctx.job_id,
+                _derive_effective_dm_status("completed", final_counters["updated"] + final_counters["created"], final_counters["errors"]),
+            )
+        except Exception:
+            pass
     except Exception as e:
         ctx.add_error(f"NCF-NID sync failed: {str(e)}")
         ctx.status = "failed"
+        try:
+            from backend.modules.data_management.scheduler import sync_dhis2_schedule_last_status
+            sync_dhis2_schedule_last_status(ctx.job_id, "failed")
+        except Exception:
+            pass
     finally:
         sync_logger.removeHandler(log_handler)
         sync_logger.setLevel(old_level)

@@ -29,6 +29,7 @@ import {
   Dhis2OrgUnitSelect,
   BahmniVisitTypeSelect,
 } from './HmisServerSelectors';
+import HmisPreviewExportCard from './HmisPreviewExportCard';
 
 const ETH_MONTHS = [
   { val: 1, name: 'Meskerem (Sep–Oct)' },
@@ -90,7 +91,6 @@ const HmisRmhReportPage = () => {
   const [bahmniVisitType, setBahmniVisitType] = useState('Delivery');
   const [bahmniCsvFile, setBahmniCsvFile] = useState(null);
   const [bahmniCsvPath, setBahmniCsvPath] = useState('');
-  const [indicatorSearch, setIndicatorSearch] = useState('');
 
   useEffect(() => {
     if (!dhis2System) return;
@@ -274,21 +274,6 @@ const HmisRmhReportPage = () => {
       if (path) setOpenmrsCsvPath(path);
     }
   };
-
-  const isJobCompleted = jobState?.status === 'completed';
-  const resultFileName =
-    (Array.isArray(outputArtifacts) && outputArtifacts[0]) ||
-    outputArtifacts?.filename ||
-    jobState?.result_file ||
-    jobState?.artifacts?.output_xlsx ||
-    jobState?.artifacts?.output_file;
-
-  const indicatorEntries = Object.entries(computedIndicators || {});
-  const filteredIndicators = indicatorEntries.filter(([code, val]) => {
-    if (!indicatorSearch) return true;
-    const q = indicatorSearch.toLowerCase();
-    return code.toLowerCase().includes(q) || String(val).toLowerCase().includes(q);
-  });
 
   return (
     <div className="space-y-6 w-full">
@@ -557,70 +542,19 @@ const HmisRmhReportPage = () => {
         onCancel={handleCancelJob}
         onReset={resetJob}
         onDismiss={resetJob}
+        autoSaveOnComplete={false}
         showDownloadButtons={false}
       />
 
-      {/* Indicators Table */}
-      {indicatorEntries.length > 0 && (
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <CardTitle className="text-sm">
-                <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                Computed MoH 01.2 Indicators ({filteredIndicators.length})
-              </CardTitle>
-              <div className="w-full sm:w-64">
-                <TextInput
-                  placeholder="Filter indicators..."
-                  value={indicatorSearch}
-                  onChange={(e) => setIndicatorSearch(e.target.value)}
-                  className="text-xs"
-                />
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="pt-0">
-            <div className="max-h-96 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500 sticky top-0 border-b border-slate-200 dark:border-slate-800">
-                  <tr>
-                    <th className="py-2.5 px-4 font-semibold">Indicator Code</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Computed Value</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono">
-                  {filteredIndicators.map(([code, val]) => (
-                    <tr
-                      key={code}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-900/40 transition-colors"
-                    >
-                      <td className="py-2 px-4 text-slate-800 dark:text-slate-200">{code}</td>
-                      <td className="py-2 px-4 text-right">
-                        {val === null || val === undefined ? (
-                          <span className="text-slate-400 font-normal italic">—</span>
-                        ) : val === 'Not available' ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 italic">
-                            Not available
-                          </span>
-                        ) : (
-                          <span className="text-teal-700 dark:text-teal-400 font-bold">{val}</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                  {filteredIndicators.length === 0 && (
-                    <tr>
-                      <td colSpan="2" className="py-4 text-center text-slate-400 italic">
-                        No indicators matching filter
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {/* Pre-Export Report Preview & Local Save/Export */}
+      <HmisPreviewExportCard
+        jobState={jobState}
+        outputArtifacts={outputArtifacts}
+        computedIndicators={computedIndicators}
+        mode="report"
+        title="MoH 01.2 RMH Report Preview & Export"
+        fallbackFilename={getSanitizedFilename(outputFilename, 'rmh_report.xlsx')}
+      />
     </div>
   );
 };

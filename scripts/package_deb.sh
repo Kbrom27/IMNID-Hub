@@ -30,7 +30,7 @@ Description: Unified Health Information Interoperability & Data Platform
  IMNID Hub provides comprehensive tools for DHIS2, OpenMRS 3, SmartCare, and HMIS reporting.
 EOF
 
-# Postinst script: sets up symlinks and permissions
+# Postinst script: sets up symlinks, permissions, and enables background service
 cat <<'EOF' > "${BUILD_ROOT}/DEBIAN/postinst"
 #!/bin/bash
 set -e
@@ -38,10 +38,12 @@ chmod +x /opt/imnid-hub/imnid-hub || true
 chmod 777 /var/lib/imnid-hub/data || true
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
+    systemctl enable imnid-hub || true
+    systemctl restart imnid-hub || systemctl start imnid-hub || true
 fi
 echo "IMNID Hub installed successfully!"
-echo "To start as a background service: sudo systemctl start imnid-hub"
-echo "To launch from terminal or desktop menu: imnid-hub"
+echo "Background service (imnid-hub.service): enabled on port 8085."
+echo "Open Web UI: http://localhost:8085 (or run imnid-hub from desktop menu)"
 exit 0
 EOF
 chmod 755 "${BUILD_ROOT}/DEBIAN/postinst"

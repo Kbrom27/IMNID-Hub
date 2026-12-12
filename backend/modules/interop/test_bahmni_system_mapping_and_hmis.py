@@ -278,6 +278,138 @@ class BahmniSystemMappingAndHmisTests(unittest.TestCase):
             self.assertEqual(vals.get("CH_ASPH.2."), 1)
             self.assertEqual(vals.get("CH_ASPH.1."), 1)
 
+    def test_mch_nicu_prefixes_hmis_preview_and_csv_return_contract(self):
+        from fastapi.testclient import TestClient
+        from backend.app import app
+        from backend.core.config import settings
+        from backend.core.security import create_access_token
+        from backend.modules.hmis.service import run_rmh_delivery_register_csv_worker
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Maternal prefixed forms ('MCH ...') generate exact same register & report
+            mat_csv = Path(td) / "bahmni_mch_prefixed.csv"
+            r_mat = _make_base_row(MATERNAL_PROGRAM, "300001", "Selam", "Desta", "F", "27", "2026-03-18")
+            r_mat.update({
+                "Date of Delivery? [MCH Delivery summary]": "2026-03-18",
+                "Mode of Delivery maternal?? [MCH Delivery summary form]": "Cesarean Section (C-section).",
+                "birth outcome? [MCH Delivery summary form]": "Alive.",
+                "Uterotonics given [MCH Delivery summary form]": "Oxytocin.",
+                "Blood Group and Rh? [MCH Laboratory form]": "O+.",
+                "Date/stay pp? [MCH Postpartum care]": "1st day (1st 24 hr).",
+                "FP Counseling and Method Provided pp?? [MCH Postpartum care]": "Implants.",
+            })
+            with mat_csv.open("w", newline="", encoding="utf-8-sig") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(r_mat.keys()))
+                w.writeheader()
+                w.writerow(r_mat)
+
+            ctx_reg = _DummyCtx()
+            reg_out = settings.exports_dir / "test_preview_delivery.xlsx"
+            reg_res = run_rmh_delivery_register_bahmni_worker(
+                ctx_reg,
+                input_file=str(mat_csv),
+                facility_name="ADMT",
+                output_filename=reg_out.name,
+            )
+            self.assertEqual(reg_res["total_records"], 1)
+            self.assertEqual(reg_res["tallies"]["C/S count"], 1)
+
+            ctx_rep = _DummyCtx()
+            rep_out = settings.exports_dir / "test_preview_rmh.xlsx"
+            rep_res = run_rmh_aggregate_report_bahmni_worker(
+                ctx_rep,
+                input_file=str(mat_csv),
+                period="201807",
+                facility_name="ADMT",
+                output_filename=rep_out.name,
+            )
+            self.assertEqual(rep_res["total_records"], 1)
+            self.assertEqual(rep_res["values"].get("MAT_CS.1."), 1)
+            self.assertEqual(rep_res["values"].get("MAT_IPPCAR_Mtd. 2"), 1)
+
+            # 2. Neonatal prefixed forms ('NICU ...') generate exact same NICU Register & NCH Report
+            neo_csv = Path(td) / "bahmni_nicu_prefixed.csv"
+            r_neo = _make_base_row(NEONATAL_PROGRAM, "300002", "Baby", "Selam", "M", "0", "2026-03-18")
+            r_neo.update({
+                "Date of Admission n? [NICU NICU Admission Careform]": "2026-03-18",
+                "Birth Weight n?? [NICU NICU Admission Careform]": "1900",
+                "CPAP Administered? [NICU CPAP Followup sheet]": "Yes.",
+                "Newborn status at discharge n?? [NICU Discharge care form]": "Alive.",
+                "Discharge Outcome n [NICU Discharge care form]": "Discharged alive.",
+                "Weight on discharge [NICU Discharge care form]": "2100",
+            })
+            with neo_csv.open("w", newline="", encoding="utf-8-sig") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(r_neo.keys()))
+                w.writeheader()
+                w.writerow(r_neo)
+
+            ctx_nreg = _DummyCtx()
+            nreg_res = run_nh_neonatal_register_bahmni_worker(
+                ctx_nreg,
+                input_file=str(neo_csv),
+                facility_name="ADMT",
+                output_filename="test_preview_nicu.xlsx",
+                output_dir=td,
+            )
+            self.assertEqual(nreg_res["total_records"], 1)
+            self.assertEqual(nreg_res["tallies"]["CPAP used"], 1)
+
+            ctx_nrep = _DummyCtx()
+            nrep_res = run_nh_aggregate_report_bahmni_worker(
+                ctx_nrep,
+                input_file=str(neo_csv),
+                period="201807",
+                facility_name="ADMT",
+                output_filename="test_preview_nch.xlsx",
+                output_dir=td,
+            )
+            self.assertEqual(nrep_res["total_records"], 1)
+            self.assertEqual(nrep_res["values"].get("CH_TX_NICUD.1"), 1)
+
+            # 3. Verify GET /api/hmis/preview/{filename} for Register & MoH Report
+            token = create_access_token({"id": 1, "username": "admin", "role": "admin"})
+            client = TestClient(app)
+            hdr = {"Authorization": f"Bearer {token}"}
+            try:
+                p_reg = client.get(f"/api/hmis/preview/{reg_out.name}?page=1&page_size=25", headers=hdr)
+                self.assertEqual(p_reg.status_code, 200)
+                pj = p_reg.json()
+                self.assertEqual(pj["kind"], "register_sheet")
+                self.assertIn("Delivery Register", pj["sheets"])
+                self.assertIn("Tally Summary", pj["sheets"])
+                self.assertEqual(pj["total_rows"], 1)
+                self.assertTrue(len(pj["columns"]) >= 60)
+
+                p_rep = client.get(f"/api/hmis/preview/{rep_out.name}", headers=hdr)
+                self.assertEqual(p_rep.status_code, 200)
+                prj = p_rep.json()
+                self.assertEqual(prj["kind"], "aggregate_report")
+                self.assertGreater(len(prj["rows"]), 50)
+                self.assertIn("sno", prj["rows"][0])
+                self.assertIn("activity", prj["rows"][0])
+            finally:
+                for fp in (reg_out, rep_out, rep_out.with_suffix(".json")):
+                    if fp.is_file():
+                        fp.unlink()
+
+            # 4. Verify run_rmh_delivery_register_csv_worker returns dict + result_file (not None)
+            flat_csv = Path(td) / "flat_del.csv"
+            with flat_csv.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=["org_unit", "enrollment_date", "Delivery summary_Mode of Delivery", "Delivery summary_Outcome"])
+                w.writeheader()
+                w.writerow({"org_unit": "ADMT", "enrollment_date": "2026-03-18", "Delivery summary_Mode of Delivery": "Spontaneous Vaginal Delivery (SVD)", "Delivery summary_Outcome": "Alive"})
+            csv_ctx = _DummyCtx()
+            csv_res = run_rmh_delivery_register_csv_worker(
+                csv_ctx,
+                input_file=str(flat_csv),
+                output_filename="test_csv_del.xlsx",
+                output_dir=td,
+            )
+            self.assertIsInstance(csv_res, dict)
+            self.assertEqual(csv_res["status"], "success")
+            self.assertEqual(csv_ctx.result_file, "test_csv_del.xlsx")
+            self.assertEqual(csv_res["total_records"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

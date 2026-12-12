@@ -2264,6 +2264,13 @@ def test_o3_dhis2_migrated_facilities_use_1000_prefix_only_in_o3_without_affecti
             return []
 
         def get_patient_obs(self, uuid):
+            if uuid == "baby-1":
+                return [{
+                    "concept": {"display": "Birth Weight n"},
+                    "value": "3100",
+                    "form": {"display": "NICU Admission Careform"},
+                    "encounter": {"encounterType": {"display": "NICU Admission"}, "form": {"display": "NICU Admission Careform"}},
+                }]
             return []
 
     out_migrated = tmp_path / "o3_az.csv"
@@ -2302,8 +2309,8 @@ def test_o3_dhis2_migrated_facilities_use_1000_prefix_only_in_o3_without_affecti
     # Legacy O3 CSV with AZ0000000042 is upgraded by O3 transform_rows, while Bahmni transform leaves AZ0000000042 intact
     legacy_csv = tmp_path / "legacy_o3_az.csv"
     legacy_csv.write_text(
-        "patient_uuid,patient_display,patient_id,org_unit,Record ID,Mother Record ID,program,gender,age,birth_date,visit_date\n"
-        f"baby-1,000042 - Baby,000042,AZ,AZ0000000042,AZ0000000015,{NEONATAL_PROGRAM},F,0,2026-12-01,2026-12-02\n",
+        "patient_uuid,patient_display,patient_id,org_unit,Record ID,Mother Record ID,program,gender,age,birth_date,visit_date,Birth Weight n [NICU Admission Careform]\n"
+        f"baby-1,000042 - Baby,000042,AZ,AZ0000000042,AZ0000000015,{NEONATAL_PROGRAM},F,0,2026-12-01,2026-12-02,3100\n",
         encoding="utf-8",
     )
     o3_transformed = tmp_path / "o3_transformed.csv"
@@ -2824,6 +2831,601 @@ def test_interop_scheduler_tick_uses_local_timezone_not_utc():
             assert runner.tick() == []
     finally:
         delete_schedule(sid)
+
+
+def test_tet_mandatory_fallback_healed_stages_bare_mrn_guard_and_o3_address_phone(tmp_path):
+    """
+    Verify:
+    1) /api/tracker rejection for missing TET mandatory attributes (plus healed stage stripping)
+       transparently falls back to legacy per-record endpoints using the healed event dataValues.
+    2) Bare facility-code / missing-MRN Record IDs like 'GRPH' are rejected cleanly before import.
+    3) preferred_address_line, O3 phone fallbacks, and build_attribute_payload resolve lower address levels.
+    """
+    from backend.modules.interop.import_.importer import (
+        _is_tet_mandatory_only_rejection,
+        _record_id_lacks_patient_identifier,
+        import_rows,
+    )
+    from backend.modules.interop.import_.payload_builder import build_attribute_payload
+    from backend.modules.interop.o3app.export.extractors import preferred_address_line
+    from backend.modules.interop.o3app.extract import build_o3_patient_row
+    from backend.modules.interop.o3app.schemas import FormRegistry
+
+    # Address & phone fallback helpers
+    assert preferred_address_line({"address1": "", "address3": "Kebele 05"}) == "Kebele 05"
+    assert preferred_address_line({"stateProvince": "Oromia"}) == "Oromia"
+
+    fake_api = MagicMock()
+    fake_api.get_patient_person.return_value = {
+        "gender": "F",
+        "age": 27,
+        "birthdate": "1999-01-01",
+        "preferredName": {"givenName": "Tigist", "middleName": "Bekele", "familyName": "Tadesse"},
+        "preferredAddress": {"address1": "", "cityVillage": "Goro Town"},
+        "attributes": [{"attributeType": {"display": "Telephone Number"}, "value": "0911223344"}],
+    }
+    fake_api.get_patient_obs.return_value = [{
+        "concept": {"display": "Mode of Delivery maternal"},
+        "value": "Spontaneous Vaginal Delivery (SVD)",
+        "encounter": {"form": {"display": "Delivery summary"}},
+    }]
+    fake_api.get_patient_encounters.return_value = []
+    fake_api.get_patient_orders.return_value = []
+    row_vals, _ = build_o3_patient_row(
+        api=fake_api,
+        registry=FormRegistry([]),
+        patient_uuid="pat-u-1",
+        display="000012 - Tigist Bekele",
+        org_unit_code="GRPH",
+        program_value=MATERNAL_PROGRAM,
+        visit_date="2026-12-10",
+        patient_identifiers=[{"identifier": "000012-4", "identifierType": {"name": "MRN"}, "preferred": True}],
+        extraction_mode="rest",
+    )
+    assert "Goro Town" in row_vals
+    assert "0911223344" in row_vals
+
+    mat_ctx = build_pipeline_context(system="o3", program_value=MATERNAL_PROGRAM)
+    mat_cfg = build_program_configs(pipeline_ctx=mat_ctx)[MATERNAL_PROGRAM]
+    attrs = build_attribute_payload(
+        mat_cfg,
+        {
+            "Record ID": "GRPH0000000012",
+            "patient_id": "000012",
+            "address1": "",
+            "city_village": "",
+            "address3": "Kebele 07",
+            "primary_contact": "0911223344",
+        },
+    )
+    attr_map = {a["attribute"]: a["value"] for a in attrs}
+    assert attr_map["rd3gsr2qXDt"] == "Kebele 07"
+    assert attr_map["UOOjAdOlhJr"] == "0911223344"
+
+    # Bare facility code guard (even when org_unit column is full name or matches code)
+    assert _record_id_lacks_patient_identifier("GRPH", "GRPH") is True
+    assert _record_id_lacks_patient_identifier("GRPH", "Goro Primary Hospital") is True
+    assert _record_id_lacks_patient_identifier("", "GRPH") is True
+    assert _record_id_lacks_patient_identifier("GRPH0000000012", "GRPH") is False
+    assert _record_id_lacks_patient_identifier("REC1", "OU_A") is False
+
+    assert _is_tet_mandatory_only_rejection([
+        {"errorCode": "E1090", "message": "Attribute `IwIXnMQvRDA` is mandatory in tracked entity type `bek1qr4JiTC`"},
+        {"errorCode": "E5000", "message": '"enrollment" `e1` cannot be persisted because "trackedEntity" `t1` referenced by it cannot be persisted.'},
+    ]) is True
+    assert _is_tet_mandatory_only_rejection([
+        {"message": "Attribute `IwIXnMQvRDA` is mandatory in tracked entity type `bek1qr4JiTC`"},
+        {"message": "Invalid option value on dataElement"},
+    ]) is False
+
+    # End-to-end import_rows: 1 bare GRPH row rejected upfront, 1 valid MRN row heals bad dataElement -> TET fallback -> succeeds with only surviving dataElement
+    csv_path = tmp_path / "maternal_import.csv"
+    log_path = tmp_path / "issues.csv"
+    stage_name = "Delivery summary"
+    de_good = mat_cfg.stages[stage_name][0]
+    de_bad = next(
+        f for f in mat_cfg.stages[stage_name]
+        if f.data_element_id != de_good.data_element_id and f.data_type in ("TEXT", "NUMBER", "INTEGER_POSITIVE")
+    )
+    fieldnames = [
+        "org_unit",
+        "program",
+        "Record ID",
+        "visit_date",
+        "Tracked Entity Attributes :: Mothers First Name",
+        "Tracked Entity Attributes :: MRN",
+        de_good.header,
+        de_bad.header,
+    ]
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerow({
+            "org_unit": "GRPH",
+            "program": MATERNAL_PROGRAM,
+            "Record ID": "GRPH",
+            "visit_date": "2026-12-10",
+            "Tracked Entity Attributes :: Mothers First Name": "NoMrnMom",
+            "Tracked Entity Attributes :: MRN": "",
+            de_good.header: "Live" if "TEXT" in de_good.data_type else "1",
+            de_bad.header: "",
+        })
+        w.writerow({
+            "org_unit": "GRPH",
+            "program": MATERNAL_PROGRAM,
+            "Record ID": "GRPH0000000012",
+            "visit_date": "2026-12-10",
+            "Tracked Entity Attributes :: Mothers First Name": "ValidMom",
+            "Tracked Entity Attributes :: MRN": "000012",
+            de_good.header: "2",
+            de_bad.header: "1",
+        })
+
+    # Normalize sample values so both pass local build_stage_payloads
+    with csv_path.open("r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    for field_obj in (de_good, de_bad):
+        val = "1"
+        if field_obj.options_text:
+            val = field_obj.options_text.split(";")[0].split(":")[0].strip()
+        elif field_obj.data_type == "BOOLEAN":
+            val = "true"
+        elif field_obj.data_type == "DATE":
+            val = "2026-12-10"
+        rows[1][field_obj.header] = val
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerows(rows)
+
+    bundle_round = {"n": 0}
+    legacy_stages_submitted: List[List[Dict[str, Any]]] = []
+
+    def fake_post_tracker_bundle(tracked_entities, **kwargs):
+        bundle_round["n"] += 1
+        tei = tracked_entities[0]
+        ev_uid = tei["enrollments"][0]["events"][0]["event"]
+        if bundle_round["n"] == 1:
+            return {
+                "status": "ERROR",
+                "validationReport": {
+                    "errorReports": [
+                        {
+                            "uid": ev_uid,
+                            "dataElement": de_bad.data_element_id,
+                            "message": f"Bad value on `{de_bad.data_element_id}`",
+                        },
+                        {
+                            "uid": tei["trackedEntity"],
+                            "message": f"Attribute: `IwIXnMQvRDA`, is mandatory in tracked entity type `bek1qr4JiTC` but not declared in tracked entity `{tei['trackedEntity']}`.",
+                        },
+                    ]
+                },
+            }
+        return {
+            "status": "ERROR",
+            "validationReport": {
+                "errorReports": [
+                    {
+                        "uid": tei["trackedEntity"],
+                        "message": f"Attribute: `IwIXnMQvRDA`, is mandatory in tracked entity type `bek1qr4JiTC` but not declared in tracked entity `{tei['trackedEntity']}`.",
+                    }
+                ]
+            },
+        }
+
+    with patch.object(Dhis2Client, "validate_credentials", return_value=None), \
+         patch.object(Dhis2Client, "resolve_org_unit", return_value="ou-grph-1"), \
+         patch.object(Dhis2Client, "search_tracked_entities_batch", return_value={}), \
+         patch.object(Dhis2Client, "post_tracker_bundle", side_effect=fake_post_tracker_bundle), \
+         patch.object(Dhis2Client, "create_tracked_entity", return_value="tei-legacy-1"), \
+         patch.object(Dhis2Client, "get_tracked_entity", return_value={"trackedEntityInstance": "tei-legacy-1", "enrollments": []}), \
+         patch.object(Dhis2Client, "ensure_enrollment", return_value={"enrollment": "enr-legacy-1", "events": []}), \
+         patch.object(Dhis2Client, "upsert_event", side_effect=lambda **kw: legacy_stages_submitted.append(kw["event_payload"]) or True):
+        stats = import_rows(
+            base_url="http://localhost:8080",
+            username="admin",
+            password="secret",
+            input_path=csv_path,
+            log_path=log_path,
+            pipeline_ctx=mat_ctx,
+            use_tracker_api=True,
+        )
+
+    assert stats["processed"] == 1
+    assert stats["row_errors"] == 1
+    assert stats["legacy_fallback_rows"] == 1
+    assert len(legacy_stages_submitted) == 1
+    submitted_de_ids = {dv["dataElement"] for dv in legacy_stages_submitted[0]["dataValues"]}
+    assert de_good.data_element_id in submitted_de_ids
+    assert de_bad.data_element_id not in submitted_de_ids
+
+
+def test_interop_scheduler_tracks_live_job_outcome_and_engine_options():
+    """
+    Verify interop_schedules persists batch_size/atomic_mode, passes them to worker_args,
+    and enriches last_status/last_success_count/last_fail_count live from job_engine.
+    """
+    from backend.app import app
+    from backend.core.database import get_db_connection
+    from backend.modules.interop import scheduler as interop_sched_mod
+    from backend.core.jobs.engine import job_engine
+
+    init_db()
+    client = TestClient(app)
+    token = create_access_token({"id": 1, "username": "admin", "role": "admin"})
+    headers = {"Authorization": f"Bearer {token}"}
+
+    r_create = client.post(
+        "/api/v1/interop/schedules",
+        json={
+            "name": "Goro Delivery Engine Parity",
+            "system": "o3",
+            "facility_name": "Goro Primary Hospital",
+            "facility_code": "GRPH",
+            "visit_type_name": "Delivery",
+            "dhis2_target": "offline",
+            "cron_expr": "15 6 * * *",
+            "lookback_days": 120,
+            "use_tracker_api": False,
+            "batch_size": 25,
+            "atomic_mode": "ALL",
+            "enabled": True,
+        },
+        headers=headers,
+    )
+    assert r_create.status_code == 200
+    created = r_create.json()["schedule"]
+    sid = created["id"]
+    assert created["use_tracker_api"] is False
+    assert created["batch_size"] == 25
+    assert created["atomic_mode"] == "ALL"
+
+    try:
+        # 1) Create a real job record in SQLite showing 2 synced, 1 fail -> completed_with_errors
+        conn = get_db_connection()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        jid_partial = "sched_job_partial_1"
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO jobs (id, module, action, status, progress, total, success_count, fail_count, message, errors, result_file, created_at, started_at, completed_at)
+            VALUES (?, 'interop_o3_scheduled', 'run', 'completed', 100, 3, 2, 1, 'OpenMRS 3 Direct Sync Completed (2 processed, 1 errors).', '[]', NULL, ?, ?, ?)
+            """,
+            (jid_partial, now_iso, now_iso, now_iso),
+        )
+        conn.execute(
+            "UPDATE interop_schedules SET last_job_id = ?, last_status = 'submitted', last_run_at = ? WHERE id = ?",
+            (jid_partial, now_iso, sid),
+        )
+        conn.commit()
+        conn.close()
+
+        r_list = client.get("/api/v1/interop/schedules", headers=headers)
+        assert r_list.status_code == 200
+        item = next(s for s in r_list.json()["schedules"] if s["id"] == sid)
+        assert item["last_status"] == "completed_with_errors"
+        assert item["last_success_count"] == 2
+        assert item["last_fail_count"] == 1
+        assert "2 processed, 1 errors" in item["last_job_message"]
+
+        # 2) Zero processed + errors > 0 -> effective status 'failed'
+        conn = get_db_connection()
+        jid_zero = "sched_job_zero_1"
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO jobs (id, module, action, status, progress, total, success_count, fail_count, message, errors, result_file, created_at, started_at, completed_at)
+            VALUES (?, 'interop_o3_scheduled', 'run', 'completed', 100, 3, 0, 3, 'OpenMRS 3 Direct Sync Completed (0 processed, 3 errors).', '[]', NULL, ?, ?, ?)
+            """,
+            (jid_zero, now_iso, now_iso, now_iso),
+        )
+        conn.execute("UPDATE interop_schedules SET last_job_id = ?, last_status = 'submitted' WHERE id = ?", (jid_zero, sid))
+        conn.commit()
+        conn.close()
+
+        failed_item = interop_sched_mod.get_schedule(sid)
+        assert failed_item["last_status"] == "failed"
+        assert failed_item["last_success_count"] == 0
+        assert failed_item["last_fail_count"] == 3
+
+        # 3) trigger_schedule_now forwards batch_size & atomic_mode & use_tracker_api
+        captured_calls: List[Dict[str, Any]] = []
+        with patch.object(job_engine, "submit_job", side_effect=lambda **kw: captured_calls.append(kw) or "sched_run_parity_1"):
+            res = interop_sched_mod.trigger_schedule_now(sid, triggered_by="tester")
+        assert res["job_id"] == "sched_run_parity_1"
+        assert captured_calls[0]["worker_args"]["use_tracker_api"] is False
+        assert captured_calls[0]["worker_args"]["batch_size"] == 25
+        assert captured_calls[0]["worker_args"]["atomic_mode"] == "ALL"
+
+        # 4) sync_schedule_last_status persists directly
+        interop_sched_mod.sync_schedule_last_status("sched_run_parity_1", "completed")
+        conn = get_db_connection()
+        row = conn.execute("SELECT last_status FROM interop_schedules WHERE id = ?", (sid,)).fetchone()
+        conn.close()
+        assert row["last_status"] == "completed"
+    finally:
+        delete_schedule(sid)
+        conn = get_db_connection()
+        conn.execute("DELETE FROM jobs WHERE id IN ('sched_job_partial_1', 'sched_job_zero_1')")
+        conn.commit()
+        conn.close()
+
+
+def test_mch_and_nicu_form_prefixes_and_sync_eligibility(tmp_path: Path):
+    """Verify optional MCH/NICU prefixes and Delivery Summary / NICU Admission eligibility in sync."""
+    from backend.modules.hmis.eligibility import (
+        _extract_column_form_label,
+        has_required_form_obs,
+        is_delivery_summary_label,
+        is_nicu_admission_label,
+    )
+    from backend.modules.interop.export.extractors import build_patient_row
+    from backend.modules.interop.o3app.extract import build_o3_patient_row
+    from backend.modules.interop.config import PROGRAM_SPECS
+    from backend.modules.interop.o3app.mappings import load_dictionary_fields, match_stage_name
+    from backend.modules.interop.o3app.schemas import FormRegistry
+    from backend.modules.interop.transform.mapping import load_program_fields, set_mapping_files
+    from backend.modules.interop.transform.matcher import resolve_program_sources
+    from backend.modules.interop.utils import normalize_form_label
+
+    # 1. Form prefix normalization & O3 stage matcher
+    assert normalize_form_label("MCH Physical Examination") == "physical examination"
+    assert normalize_form_label("MCH - Delivery Summary form") == "delivery summary"
+    assert normalize_form_label("NICU CPAP Followup sheet") == "cpap followup sheet"
+    assert is_delivery_summary_label("MCH Delivery summary") is True
+    assert is_nicu_admission_label("NICU NICU Admission Careform") is True
+    assert _extract_column_form_label("MCH_Delivery summary_Mode of Delivery maternal") == ("MCH Delivery summary", False)
+
+    o3_mat_dict = load_dictionary_fields(
+        build_pipeline_context(system="o3", program_value=MATERNAL_PROGRAM).dictionary_path,
+        program_value=MATERNAL_PROGRAM,
+    )
+    o3_neo_dict = load_dictionary_fields(
+        build_pipeline_context(system="o3", program_value=NEONATAL_PROGRAM).dictionary_path,
+        program_value=NEONATAL_PROGRAM,
+    )
+    assert match_stage_name("MCH Physical Examination", o3_mat_dict) == "Physical Examination"
+    assert match_stage_name("MCH APH CHART", o3_mat_dict) == "APH CHART"
+    assert match_stage_name("NICU CPAP Followup sheet", o3_neo_dict) == "CPAP Followup sheet"
+    assert match_stage_name("NICU Discharge care form", o3_neo_dict) == "Discharge care form"
+
+    # System mapping handles MCH/NICU prefixed headers (preserve global PROGRAM_SPECS)
+    saved_specs = {k: dict(v) for k, v in PROGRAM_SPECS.items()}
+    try:
+        m_path, d_path, v_path = (
+            RESOURCES_DIR / "Bahmni" / "EMR-DHIS2 Tracker Bahmni Maternal Mapping.xlsx",
+            RESOURCES_DIR / "Bahmni" / "MID System Dictionary.xlsx",
+            None,
+        )
+        set_mapping_files(m_path, d_path, v_path, system_mapping=True, program=MATERNAL_PROGRAM)
+        prog_fields = load_program_fields([MATERNAL_PROGRAM])
+        resolved, _missing = resolve_program_sources(
+            prog_fields,
+            [
+                "patient_uuid", "patient_display", "patient_id", "org_unit", "Record ID", "program",
+                "Temperature? [MCH Postpartum care form]",
+                "Mode of Delivery maternal?? [MCH Delivery summary form]",
+            ],
+            [MATERNAL_PROGRAM],
+        )
+        targets = {f.target_header: f.source_header for f in resolved[MATERNAL_PROGRAM]}
+        assert targets.get("Postpartum care :: Temp pp") == "Temperature? [MCH Postpartum care form]"
+        assert targets.get("Delivery summary :: Mode of Delivery maternal") == "Mode of Delivery maternal?? [MCH Delivery summary form]"
+    finally:
+        set_mapping_files(
+            saved_specs[MATERNAL_PROGRAM]["mapping_path"],
+            saved_specs[MATERNAL_PROGRAM]["dictionary_path"],
+            None,
+            system_mapping=False,
+            program=MATERNAL_PROGRAM,
+        )
+
+    # 2. Bahmni & O3 eligibility filter skips maternal without Delivery Summary and neonatal without own NICU Admission
+    assert has_required_form_obs(
+        [("Event Date", "Event Date [Delivery summary]", "2026-12-10")],
+        MATERNAL_PROGRAM,
+    ) is False
+    assert has_required_form_obs(
+        [("Date of Delivery", "Date of Delivery [MCH Delivery summary]", "2026-12-10")],
+        MATERNAL_PROGRAM,
+    ) is True
+
+    # Empty synthetic O3 Delivery encounter + progress-only encounter must be skipped; baby with only mother-copy skipped
+    class _EligibilityApi:
+        def get_patient_person(self, uuid):
+            if uuid.startswith("mom"):
+                return {"gender": "F", "age": 24, "birthdate": "2002-01-01", "preferredName": {"givenName": "Hana", "familyName": "Abebe"}, "preferredAddress": {"cityVillage": "Adama"}}
+            return {"gender": "M", "age": 0, "birthdate": "2026-12-10", "preferredName": {"givenName": "Baby", "familyName": "Abebe"}, "preferredAddress": {}}
+
+        def get_patient_identifiers(self, uuid):
+            return [{"identifier": "000111", "identifierType": {"name": "MRN"}, "preferred": True}]
+
+        def get_patient_encounters(self, uuid):
+            if uuid == "mom-empty":
+                # Encounter exists with timestamp but NO obs on Delivery Summary
+                return [{"uuid": "enc-1", "encounterDatetime": "2026-12-10T10:00:00", "form": {"display": "Delivery summary"}, "obs": []}]
+            return []
+
+        def get_patient_obs(self, uuid):
+            if uuid == "mom-only-pe":
+                return [{"concept": {"display": "Temperature"}, "value": "36.8", "encounter": {"form": {"display": "MCH Physical Examination"}}}]
+            if uuid == "mom-eligible":
+                return [{"concept": {"display": "Mode of Delivery maternal"}, "value": "SVD", "encounter": {"form": {"display": "MCH Delivery summary"}}}]
+            if uuid == "baby-unfilled":
+                return [{"concept": {"display": "Progress note"}, "value": "Stable", "encounter": {"form": {"display": "NICU Progress Care Form"}}}]
+            if uuid == "baby-eligible":
+                return [{"concept": {"display": "Birth Weight n"}, "value": "2400", "encounter": {"form": {"display": "NICU Admission Careform"}}}]
+            return []
+
+        def get_patient_orders(self, uuid):
+            return []
+
+        def get_patient_relationships(self, uuid):
+            # Mother exists so maternal cross-copy WOULD write [NICU Admission Careform] if not filtered first!
+            return [{"personA": {"uuid": "mom-eligible"}, "personB": {"uuid": uuid}, "relationshipType": {"aIsToB": "Parent", "bIsToA": "Child"}}]
+
+    e_api = _EligibilityApi()
+    assert build_o3_patient_row(e_api, FormRegistry([]), "mom-empty", "000111 - Hana", "ADMT", MATERNAL_PROGRAM, "2026-12-10", extraction_mode="rest") == ([], {})
+    assert build_o3_patient_row(e_api, FormRegistry([]), "mom-only-pe", "000111 - Hana", "ADMT", MATERNAL_PROGRAM, "2026-12-10", extraction_mode="rest") == ([], {})
+    r_mom_ok, _ = build_o3_patient_row(e_api, FormRegistry([]), "mom-eligible", "000111 - Hana", "ADMT", MATERNAL_PROGRAM, "2026-12-10", extraction_mode="rest")
+    assert len(r_mom_ok) > 0
+
+    assert build_o3_patient_row(e_api, FormRegistry([]), "baby-unfilled", "000111 - Baby", "ADMT", NEONATAL_PROGRAM, "2026-12-10", extraction_mode="rest") == ([], {})
+    r_baby_ok, obs_baby = build_o3_patient_row(e_api, FormRegistry([]), "baby-eligible", "000111 - Baby", "ADMT", NEONATAL_PROGRAM, "2026-12-10", extraction_mode="rest")
+    assert len(r_baby_ok) > 0 and obs_baby.get("Mother Record ID")
+
+    # Bahmni extractor parity
+    assert build_patient_row(e_api, "mom-only-pe", "000111 - Hana", "ADMT", MATERNAL_PROGRAM, "2026-12-10") == ([], {})
+    assert build_patient_row(e_api, "baby-unfilled", "000111 - Baby", "ADMT", NEONATAL_PROGRAM, "2026-12-10") == ([], {})
+    r_b_ok, _ = build_patient_row(e_api, "mom-eligible", "000111 - Hana", "ADMT", MATERNAL_PROGRAM, "2026-12-10")
+    assert len(r_b_ok) > 0
+
+    # transform_rows enforces Req 5 on CSV inputs too
+    csv_in = tmp_path / "mixed_eligibility.csv"
+    csv_out = tmp_path / "mixed_eligibility_out.csv"
+    csv_in.write_text(
+        "patient_uuid,patient_display,patient_id,org_unit,Record ID,program,gender,age,birth_date,visit_date,Temperature [MCH Physical Examination],Mode of Delivery maternal [MCH Delivery summary]\n"
+        f"m1,001 - Skip,001,ADMT,ADMT0000000001,{MATERNAL_PROGRAM},F,25,2001-01-01,2026-12-10,36.8,\n"
+        f"m2,002 - Keep,002,ADMT,ADMT0000000002,{MATERNAL_PROGRAM},F,26,2000-01-01,2026-12-10,36.9,Spontaneous Vaginal Delivery (SVD)\n",
+        encoding="utf-8",
+    )
+    out_cnt, out_counts, _ = transform_rows(
+        csv_in, csv_out, pipeline_ctx=build_pipeline_context(system="o3", program_value=MATERNAL_PROGRAM)
+    )
+    assert out_cnt == 1 and out_counts["skipped"] == 1
+
+
+def test_discharge_compulsory_fields_mark_enrollment_and_events_completed(tmp_path: Path):
+    """Verify enrollment and all events are COMPLETED iff all DHIS2 compulsory discharge DEs are filled."""
+    from backend.modules.interop.import_.importer import _build_tracker_tei_entry, import_rows
+    from backend.modules.interop.import_.payload_builder import build_program_configs, resolve_enrollment_completion_status
+
+    mat_ctx = build_pipeline_context(system="o3", program_value=MATERNAL_PROGRAM)
+    mat_cfg = build_program_configs(pipeline_ctx=mat_ctx)[MATERNAL_PROGRAM]
+    neo_ctx = build_pipeline_context(system="o3", program_value=NEONATAL_PROGRAM)
+    neo_cfg = build_program_configs(pipeline_ctx=neo_ctx)[NEONATAL_PROGRAM]
+
+    # Maternal: Date of Discharge ONLY (missing Condition of Discharge TjQOcW6tm8k) -> ACTIVE
+    mat_partial_stages = [
+        {"stage_name": "Delivery summary", "programStage": "mdw5BoS50mb", "eventDate": "2026-12-10", "repeatable": False, "dataValues": [{"dataElement": "cW0x1a96881", "value": "2026-12-10"}]},
+        {"stage_name": "Discharge Summary", "programStage": "DLVsIxjhwMj", "eventDate": "2026-12-12", "repeatable": False, "dataValues": [{"dataElement": "yqemWQzbYE6", "value": "2026-12-12"}]},
+    ]
+    assert resolve_enrollment_completion_status(mat_cfg, mat_partial_stages) == "ACTIVE"
+
+    # Maternal: BOTH compulsory DEs (yqemWQzbYE6 + TjQOcW6tm8k) -> COMPLETED for enrollment & all events
+    mat_full_stages = [
+        {"stage_name": "Delivery summary", "programStage": "mdw5BoS50mb", "eventDate": "2026-12-10", "repeatable": False, "dataValues": [{"dataElement": "cW0x1a96881", "value": "2026-12-10"}]},
+        {"stage_name": "Discharge Summary", "programStage": "DLVsIxjhwMj", "eventDate": "2026-12-12", "repeatable": False, "dataValues": [{"dataElement": "yqemWQzbYE6", "value": "2026-12-12"}, {"dataElement": "TjQOcW6tm8k", "value": "1"}]},
+    ]
+    entry_done = _build_tracker_tei_entry(
+        config=mat_cfg, row={"Record ID": "ADMT0000000100"}, org_unit_id="ou1", record_id="ADMT0000000100",
+        attributes=[{"attribute": mat_cfg.record_id_attribute_id, "value": "ADMT0000000100"}],
+        enrollment_date="2026-12-10", stage_payloads=mat_full_stages, existing_tei=None,
+    )
+    enr = entry_done["payload"]["enrollments"][0]
+    assert enr["status"] == "COMPLETED"
+    assert all(ev["status"] == "COMPLETED" for ev in enr["events"])
+
+    # Existing COMPLETED enrollment in DHIS2 must be preserved even if re-synced without discharge in payload
+    existing_done = {"trackedEntity": "t1", "enrollments": [{"enrollment": "e1", "program": MATERNAL_PROGRAM.split("/")[-1], "status": "COMPLETED", "events": []}]}
+    assert resolve_enrollment_completion_status(mat_cfg, mat_partial_stages, existing_done) == "COMPLETED"
+
+    # Neonatal: Weight on discharge ONLY (missing XITh8vyfqaR) -> ACTIVE; both -> COMPLETED
+    neo_partial = [{"stage_name": "Discharge care form", "programStage": "CbH1hYxJdL7", "eventDate": "2026-12-12", "repeatable": False, "dataValues": [{"dataElement": "ZkeSH8X8MKK", "value": "2500"}]}]
+    neo_full = [
+        {"stage_name": "NICU Admission Careform", "programStage": "mv8iC65nP21", "eventDate": "2026-12-10", "repeatable": False, "dataValues": [{"dataElement": "PadsjZCM10U", "value": "2026-12-10"}]},
+        {"stage_name": "Discharge care form", "programStage": "CbH1hYxJdL7", "eventDate": "2026-12-12", "repeatable": False, "dataValues": [{"dataElement": "ZkeSH8X8MKK", "value": "2500"}, {"dataElement": "XITh8vyfqaR", "value": "1"}]},
+    ]
+    assert resolve_enrollment_completion_status(neo_cfg, neo_partial) == "ACTIVE"
+    assert resolve_enrollment_completion_status(neo_cfg, neo_full) == "COMPLETED"
+
+    # Legacy API end-to-end transitions ACTIVE enrollment -> COMPLETED via PUT /enrollments/{id}
+    tr_csv = tmp_path / "neo_discharge_legacy.csv"
+    with tr_csv.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=[
+            "org_unit", "Record ID", "program", "visit_date",
+            "NICU Admission Careform :: Date of Admission n",
+            "Discharge care form :: Weight on discharge",
+            "Discharge care form :: Newborn status at discharge n",
+        ])
+        w.writeheader()
+        w.writerow({
+            "org_unit": "Adama Hospital",
+            "Record ID": "ADMT0000000501",
+            "program": NEONATAL_PROGRAM,
+            "visit_date": "2026-12-10",
+            "NICU Admission Careform :: Date of Admission n": "2026-12-10",
+            "Discharge care form :: Weight on discharge": "2600",
+            "Discharge care form :: Newborn status at discharge n": "1",
+        })
+
+    requests_made: List[Tuple[str, str, Dict[str, Any]]] = []
+
+    class _MockLegacyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def validate_credentials(self):
+            return None
+        def supports_tracker_api(self):
+            return False
+        def resolve_org_unit(self, name):
+            return "ou_admt"
+        def resolve_org_unit_id(self, name):
+            return "ou_admt"
+        def search_tracked_entities_batch(self, **kwargs):
+            return {"ADMT0000000501": {"trackedEntityInstance": "tei_501", "enrollments": [{"enrollment": "enr_501", "program": "QYJKpoUeg9F", "orgUnit": "ou_admt", "enrollmentDate": "2026-12-10", "status": "ACTIVE", "events": []}]}}
+        def search_tracked_entity(self, *args, **kwargs):
+            return {"trackedEntityInstance": "tei_501", "enrollments": [{"enrollment": "enr_501", "program": "QYJKpoUeg9F", "orgUnit": "ou_admt", "enrollmentDate": "2026-12-10", "status": "ACTIVE", "events": []}]}
+        def update_tracked_entity(self, *args, **kwargs):
+            return None
+        def get_tracked_entity(self, tei_id):
+            return {"trackedEntityInstance": "tei_501", "enrollments": [{"enrollment": "enr_501", "program": "QYJKpoUeg9F", "orgUnit": "ou_admt", "enrollmentDate": "2026-12-10", "status": "ACTIVE", "events": []}]}
+        def ensure_enrollment(self, tei, config, org_unit_id, enrollment_date, status="ACTIVE"):
+            requests_made.append(("enrollment", status, {"enrollment": "enr_501"}))
+            return {"enrollment": "enr_501", "program": config.program_uid, "status": status}
+        def upsert_event(self, *args, status="ACTIVE", **kwargs):
+            requests_made.append(("event", status, {}))
+            return True
+
+    with patch("backend.modules.interop.import_.importer.Dhis2Client", _MockLegacyClient):
+        stats = import_rows(
+            base_url="https://dhis2.example.org", username="u", password="p",
+            input_path=tr_csv, log_path=tmp_path / "imp.csv", pipeline_ctx=neo_ctx, use_tracker_api=False,
+        )
+    assert stats["processed"] == 1
+    assert any(kind == "event" and st == "COMPLETED" for kind, st, _ in requests_made)
+    assert ("enrollment", "COMPLETED", {"enrollment": "enr_501"}) in requests_made
+
+
+def test_run_hub_background_stdio_port_probe_and_cli(tmp_path: Path, monkeypatch):
+    """Verify run_hub windowless stdio redirection and single-instance port probe."""
+    import socket
+    import sys
+    import run_hub
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    stream = run_hub._ensure_windowless_stdio()
+    try:
+        assert stream is not None
+        assert sys.stdout is not None and sys.stderr is not None
+        print("windowless stdio check")
+    finally:
+        if stream is not None:
+            stream.close()
+        monkeypatch.undo()
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    try:
+        port = srv.getsockname()[1]
+        assert run_hub._is_port_accepting("0.0.0.0", port, timeout=0.5) is True
+        monkeypatch.setattr(sys, "argv", ["run_hub.py", "--port", str(port), "--no-browser"])
+        assert run_hub.main() == 0
+    finally:
+        srv.close()
+
 
 
 

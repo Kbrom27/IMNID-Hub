@@ -833,10 +833,30 @@ class Dhis2Client:
         config: ProgramConfig,
         org_unit_id: str,
         enrollment_date: str,
+        status: str = "ACTIVE",
     ) -> Dict:
+        target_status = "COMPLETED" if str(status or "").strip().upper() == "COMPLETED" else "ACTIVE"
         enrollments = tei.get("enrollments") or []
         for enrollment in enrollments:
             if reference_id(enrollment.get("program")) == config.program_uid:
+                existing_status = str(enrollment.get("status") or "ACTIVE").strip().upper()
+                if target_status == "COMPLETED" and existing_status != "COMPLETED":
+                    enr_uid = str(enrollment.get("enrollment") or "").strip()
+                    if enr_uid:
+                        self._request(
+                            "PUT",
+                            f"enrollments/{enr_uid}",
+                            json={
+                                "enrollment": enr_uid,
+                                "trackedEntityInstance": tei["trackedEntityInstance"],
+                                "program": config.program_uid,
+                                "orgUnit": str(enrollment.get("orgUnit") or org_unit_id),
+                                "enrollmentDate": enrollment.get("enrollmentDate") or enrollment_date,
+                                "incidentDate": enrollment.get("incidentDate") or enrollment_date,
+                                "status": "COMPLETED",
+                            },
+                        )
+                        enrollment["status"] = "COMPLETED"
                 return enrollment
 
         self._request(
@@ -848,7 +868,7 @@ class Dhis2Client:
                 "orgUnit": org_unit_id,
                 "enrollmentDate": enrollment_date,
                 "incidentDate": enrollment_date,
-                "status": "ACTIVE",
+                "status": target_status,
             },
         )
 
@@ -1042,6 +1062,7 @@ class Dhis2Client:
         config: Optional[ProgramConfig] = None,
         row: Optional[Dict[str, str]] = None,
         issues: Optional[List[ImportValueIssue]] = None,
+        status: str = "ACTIVE",
     ) -> bool:
         existing_events = existing_enrollment.get("events") or []
         is_repeatable = bool(event_payload.get("repeatable", False))
@@ -1066,6 +1087,11 @@ class Dhis2Client:
                         return True
             return False
 
+        existing_ev_status = str((existing_event or {}).get("status") or "").strip().upper()
+        desired_status = "COMPLETED" if (
+            existing_ev_status == "COMPLETED"
+            or str(status or "").strip().upper() == "COMPLETED"
+        ) else "ACTIVE"
         base_payload = {
             "program": program_uid,
             "programStage": event_payload["programStage"],
@@ -1073,7 +1099,7 @@ class Dhis2Client:
             "orgUnit": org_unit_id,
             "enrollment": enrollment_id,
             "eventDate": event_payload["eventDate"],
-            "status": "ACTIVE",
+            "status": desired_status,
         }
         data_values = list(event_payload["dataValues"])
         data_value_fields = event_payload.get("data_value_fields") or {}

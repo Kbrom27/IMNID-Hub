@@ -1049,6 +1049,12 @@ class DHIS2Client:
             return {"status": "DRY_RUN", "tei": uid}
         return self.put(f"trackedEntityInstances/{uid}", tei_payload)
 
+    def update_enrollment(self, enrollment_payload: dict, dry_run: bool = False) -> dict:
+        uid = enrollment_payload["enrollment"]
+        if dry_run:
+            return {"status": "DRY_RUN", "enrollment": uid}
+        return self.put(f"enrollments/{uid}", enrollment_payload)
+
 
 # ─────────────────────────────────────────────────────────────────
 # HELPER FUNCTIONS
@@ -1920,18 +1926,32 @@ def sync_tei(client: DHIS2Client, ncf_tei_uid: str, nid_tei_uid: str,
         _s = int(_m.group(2)) + 300
         ncf_attrs["Xam97lYmJB7"] = f"{_p}{_s:010d}"
 
-    # ── 3. Fetch NID enrollment ──
+    # ── 3. Fetch NID and source NCF enrollments ──
     nid_enroll = client.get_enrollment(nid_tei_uid, NID_PROGRAM)
     if not nid_enroll:
         log.error(f"No NID enrollment found for TEI {nid_tei_uid}. Skipping.")
         return
+    ncf_enroll = client.get_enrollment(ncf_tei_uid, NCF_PROGRAM)
+    ncf_enroll_status = str((ncf_enroll or {}).get("status") or "").strip().upper()
+    nid_enroll_status = str(nid_enroll.get("status") or "").strip().upper()
+    discharge_completed = any(
+        str(ev.get("status") or "").strip().upper() == "COMPLETED"
+        for ev in ncf_events.get("DISCHARGE_CARE", [])
+    )
+    enrollment_completed = (
+        ncf_enroll_status == "COMPLETED"
+        or nid_enroll_status == "COMPLETED"
+        or discharge_completed
+    )
 
     # ── 4. Build NID event buffers (one per NID stage) ──
     nid_events: dict[str, dict] = {}
     for stage_key in NID_STAGE:
         ncf_source_key = NID_TO_NCF_PRIMARY.get(stage_key)
         ncf_evs = ncf_events.get(ncf_source_key, []) if ncf_source_key else []
-        ncf_status = ncf_evs[0].get("status", "ACTIVE") if ncf_evs else "ACTIVE"
+        ncf_status = "COMPLETED" if enrollment_completed else (
+            ncf_evs[0].get("status", "ACTIVE") if ncf_evs else "ACTIVE"
+        )
         nid_events[stage_key] = get_or_init_nid_event(
             client, nid_tei_uid, nid_enroll, stage_key, status=ncf_status
         )
@@ -2348,14 +2368,33 @@ def sync_tei(client: DHIS2Client, ncf_tei_uid: str, nid_tei_uid: str,
             evt.setdefault("enrollment", nid_enroll["enrollment"])
             ncf_source_key = NID_TO_NCF_PRIMARY.get(stage_key)
             ncf_evs = ncf_events.get(ncf_source_key, []) if ncf_source_key else []
-            ncf_status = ncf_evs[0].get("status", "ACTIVE") if ncf_evs else "ACTIVE"
-            evt["status"] = ncf_status
+            existing_ev_status = str(evt.get("status") or "").strip().upper()
+            if enrollment_completed or existing_ev_status == "COMPLETED":
+                evt["status"] = "COMPLETED"
+            else:
+                evt["status"] = ncf_evs[0].get("status", "ACTIVE") if ncf_evs else "ACTIVE"
             result = client.update_event(evt, dry_run=dry_run)
             log.info(f"Updated NID {stage_key} event {evt['event']}: {result.get('status','ok')}")
         else:
             # Create new event
+            if enrollment_completed:
+                evt["status"] = "COMPLETED"
             result = client.create_event(evt, dry_run=dry_run)
             log.info(f"Created NID {stage_key} event: {result.get('status','ok')}")
+
+    # ── 8. Transition NID enrollment to COMPLETED once source NCF is completed ──
+    if enrollment_completed and nid_enroll_status != "COMPLETED" and nid_enroll.get("enrollment"):
+        enroll_payload = {
+            "enrollment": nid_enroll["enrollment"],
+            "trackedEntityInstance": nid_tei_uid,
+            "program": NID_PROGRAM,
+            "orgUnit": nid_enroll.get("orgUnit") or ncf_org_unit,
+            "enrollmentDate": nid_enroll.get("enrollmentDate"),
+            "incidentDate": nid_enroll.get("incidentDate") or nid_enroll.get("enrollmentDate"),
+            "status": "COMPLETED",
+        }
+        client.update_enrollment(enroll_payload, dry_run=dry_run)
+        log.info(f"Marked NID enrollment {nid_enroll['enrollment']} COMPLETED.")
 
 
 def sync_all(client: DHIS2Client, ou: Optional[str] = None,

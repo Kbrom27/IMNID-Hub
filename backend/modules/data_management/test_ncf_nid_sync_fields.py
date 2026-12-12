@@ -141,6 +141,79 @@ class TestNcfNidFourFieldFixes(unittest.TestCase):
         self.assertEqual(m_b.get("K0YTHJ99oSo"), "2026-10-22")
         self.assertIsNone(m_b.get("X21J4DGwIYU"))
 
+    def test_sync_tei_promotes_nid_enrollment_and_events_completed_when_ncf_completed(self):
+        updated_events = []
+        updated_enrollments = []
+
+        class _FakeClient:
+            def get_events(self, program, stage, tei):
+                if program == S.NCF_PROGRAM and stage == S.NCF_STAGE["DISCHARGE_CARE"]:
+                    return [{
+                        "event": "ev_ncf_dis",
+                        "status": "COMPLETED",
+                        "eventDate": "2026-12-10",
+                        "dataValues": [
+                            {"dataElement": "ZkeSH8X8MKK", "value": "2450"},
+                            {"dataElement": "XITh8vyfqaR", "value": "1"},
+                        ],
+                    }]
+                if program == S.NID_PROGRAM and stage == S.NID_STAGE["ADMISSION"]:
+                    return [{
+                        "event": "ev_nid_adm",
+                        "status": "ACTIVE",
+                        "eventDate": "2026-12-08",
+                        "dataValues": [{"dataElement": "in_adm_dummy", "value": "1"}],
+                    }]
+                return []
+
+            def get_enrollment(self, tei, program):
+                if program == S.NID_PROGRAM:
+                    return {
+                        "enrollment": "nid_enr_1",
+                        "status": "ACTIVE",
+                        "orgUnit": "ou_1",
+                        "enrollmentDate": "2026-12-08",
+                        "incidentDate": "2026-12-08",
+                    }
+                if program == S.NCF_PROGRAM:
+                    return {
+                        "enrollment": "ncf_enr_1",
+                        "status": "COMPLETED",
+                        "orgUnit": "ou_1",
+                        "enrollmentDate": "2026-12-08",
+                    }
+                return None
+
+            def get(self, path, params=None):
+                return {"trackedEntityInstance": "nid_1", "orgUnit": "ou_1", "attributes": []}
+
+            def update_tei(self, payload, dry_run=False):
+                return {"status": "OK"}
+
+            def update_event(self, payload, dry_run=False):
+                updated_events.append(payload)
+                return {"status": "OK"}
+
+            def create_event(self, payload, dry_run=False):
+                updated_events.append(payload)
+                return {"status": "OK"}
+
+            def update_enrollment(self, payload, dry_run=False):
+                updated_enrollments.append(payload)
+                return {"status": "OK"}
+
+        ncf_tei = {
+            "trackedEntityInstance": "ncf_1",
+            "orgUnit": "ou_1",
+            "attributes": [{"attribute": "Xam97lYmJB7", "value": "ADMT0000000999"}],
+        }
+        S.sync_tei(_FakeClient(), ncf_tei, "nid_1", is_new_tei=False, dry_run=False)
+        self.assertTrue(any(e.get("status") == "COMPLETED" for e in updated_events))
+        self.assertTrue(all(e.get("status") == "COMPLETED" for e in updated_events))
+        self.assertEqual(len(updated_enrollments), 1)
+        self.assertEqual(updated_enrollments[0]["status"], "COMPLETED")
+        self.assertEqual(updated_enrollments[0]["enrollment"], "nid_enr_1")
+
 
 if __name__ == "__main__":
     unittest.main()

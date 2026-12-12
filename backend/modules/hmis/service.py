@@ -253,6 +253,9 @@ def run_rmh_delivery_register_csv_worker(
         "filename": out_path.name,
         "tallies": combined_tallies,
     }
+    ctx.result_file = out_path.name
+    ctx.artifacts.update(res)
+    return res
 
 
 # ==============================================================================
@@ -351,16 +354,22 @@ def run_rmh_delivery_register_dhis2_worker(
     DummyArgs.sheet_per_facility = sheet_per_facility
     ctx.update_progress(85, 100, f"Generating Delivery Register Excel for {len(df):,} deliveries...", log_update=False)
     generate_rmh_dhis2_excel(df, DummyArgs, meta, ou_name)
+    from backend.modules.hmis.preview import extract_tallies_from_workbook
+    tallies = extract_tallies_from_workbook(out_path)
     ctx.log(f"Successfully generated Delivery Register workbook: {out_path.name}")
     ctx.update_progress(100, 100, "Delivery Register generated.", log_update=False)
 
-    return {
+    res = {
         "status": "success",
         "total_records": len(df),
         "output_file": str(out_path),
         "output_dir": str(target_dir),
         "filename": out_path.name,
+        "tallies": tallies,
     }
+    ctx.result_file = out_path.name
+    ctx.artifacts.update(res)
+    return res
 
 
 # ==============================================================================
@@ -586,7 +595,7 @@ def run_nh_neonatal_register_csv_worker(
             if not k.startswith("_")
         }
 
-    return {
+    res = {
         "status": "success",
         "total_records": len(df),
         "output_file": str(out_path),
@@ -594,6 +603,9 @@ def run_nh_neonatal_register_csv_worker(
         "filename": out_path.name,
         "tallies": combined_tallies,
     }
+    ctx.result_file = out_path.name
+    ctx.artifacts.update(res)
+    return res
 
 
 # ==============================================================================
@@ -694,16 +706,22 @@ def run_nh_neonatal_register_dhis2_worker(
     DummyArgs.sheet_per_facility = sheet_per_facility
     ctx.update_progress(85, 100, f"Generating NICU Register Excel for {len(df):,} admissions...", log_update=False)
     generate_nh_dhis2_excel(df, DummyArgs, meta, ou_name)
+    from backend.modules.hmis.preview import extract_tallies_from_workbook
+    tallies = extract_tallies_from_workbook(out_path)
     ctx.log(f"Successfully generated NICU Register workbook: {out_path.name}")
     ctx.update_progress(100, 100, "NICU Register generated.", log_update=False)
 
-    return {
+    res = {
         "status": "success",
         "total_records": len(df),
         "output_file": str(out_path),
         "output_dir": str(target_dir),
         "filename": out_path.name,
+        "tallies": tallies,
     }
+    ctx.result_file = out_path.name
+    ctx.artifacts.update(res)
+    return res
 
 
 # ==============================================================================

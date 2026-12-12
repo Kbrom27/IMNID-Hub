@@ -32,6 +32,7 @@ import {
   Dhis2OrgUnitSelect,
   BahmniVisitTypeSelect,
 } from './HmisServerSelectors';
+import HmisPreviewExportCard from './HmisPreviewExportCard';
 
 const ETH_MONTHS = [
   { val: 1, name: 'Meskerem (Sep–Oct)' },
@@ -621,7 +622,18 @@ const DeliveryRegisterPage = () => {
         onCancel={handleCancelJob}
         onReset={resetJob}
         onDismiss={resetJob}
+        autoSaveOnComplete={false}
         showDownloadButtons={false}
+      />
+
+      {/* Pre-Export Register Preview & Local Save/Export */}
+      <HmisPreviewExportCard
+        jobState={jobState}
+        outputArtifacts={outputArtifacts}
+        computedIndicators={computedIndicators}
+        mode="register"
+        title="Delivery Register Preview & Export"
+        fallbackFilename={getSanitizedFilename(outputFilename, 'delivery_register.xlsx')}
       />
 
       {/* Tallies */}

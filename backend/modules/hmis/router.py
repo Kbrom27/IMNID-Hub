@@ -1216,6 +1216,33 @@ async def download_hmis_template(
     return build_file_response(file_path)
 
 
+@router.get("/preview/{filename:path}")
+async def preview_hmis_file(
+    filename: str,
+    sheet: Optional[str] = Query(None, description="Optional worksheet name to preview"),
+    page: int = Query(1, ge=1, description="1-based page number"),
+    page_size: int = Query(50, ge=10, le=250, description="Rows per page"),
+    search: str = Query("", description="Optional case-insensitive row filter"),
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.core.storage import resolve_export_file
+    from backend.modules.hmis.preview import build_hmis_preview_payload
+
+    file_path = resolve_export_file(filename, include_uploads=False)
+    if not file_path or not file_path.exists():
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    try:
+        return build_hmis_preview_payload(
+            file_path,
+            sheet=sheet,
+            page=page,
+            page_size=page_size,
+            search=search,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not generate preview: {exc}")
+
+
 @router.get("/download/{filename:path}")
 async def download_hmis_file(
     filename: str,

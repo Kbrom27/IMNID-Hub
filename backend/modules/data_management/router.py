@@ -522,9 +522,14 @@ class RedcapImportRequest(BaseModel):
     redcap_url: Optional[str] = None
     redcap_token: Optional[str] = None
     template_path: Optional[str] = ""
-    org_unit: str
+    org_unit: Optional[str] = None
+    org_unit_id: Optional[str] = None
     start_date: Optional[str] = ""
     end_date: Optional[str] = ""
+
+
+def _resolve_redcap_req_ou(req: RedcapImportRequest) -> str:
+    return (req.org_unit or req.org_unit_id or "ALL").strip() or "ALL"
 
 
 @router.post("/redcap-import/dry-run")
@@ -547,9 +552,10 @@ async def redcap_import_dry_run(
             detail="REDCap API token is not configured. Please enter it or configure it in Settings > Vault."
         )
 
+    target_ou = _resolve_redcap_req_ou(req)
     job = job_engine.submit_job(
         job_type="redcap_sync_preview",
-        description=f"Preview DHIS2 to REDCap Sync for OU: {req.org_unit}",
+        description=f"Preview DHIS2 to REDCap Sync for OU: {target_ou}",
         worker_fn=run_redcap_import_worker,
         dhis2_url=d_url,
         dhis2_user=d_user,
@@ -557,7 +563,7 @@ async def redcap_import_dry_run(
         redcap_url=rcap_url,
         redcap_token=rcap_token,
         template_path=req.template_path,
-        org_unit=req.org_unit,
+        org_unit=target_ou,
         start_date=req.start_date,
         end_date=req.end_date,
         dry_run=True,
@@ -585,9 +591,10 @@ async def redcap_import_run(
             detail="REDCap API token is not configured. Please enter it or configure it in Settings > Vault."
         )
 
+    target_ou = _resolve_redcap_req_ou(req)
     job = job_engine.submit_job(
         job_type="redcap_sync_commit",
-        description=f"Commit DHIS2 to REDCap Sync for OU: {req.org_unit}",
+        description=f"Commit DHIS2 to REDCap Sync for OU: {target_ou}",
         worker_fn=run_redcap_import_worker,
         dhis2_url=d_url,
         dhis2_user=d_user,
@@ -595,7 +602,7 @@ async def redcap_import_run(
         redcap_url=rcap_url,
         redcap_token=rcap_token,
         template_path=req.template_path,
-        org_unit=req.org_unit,
+        org_unit=target_ou,
         start_date=req.start_date,
         end_date=req.end_date,
         dry_run=False,
@@ -1112,6 +1119,8 @@ async def mother_neonate_linker_run(
 # ==============================================================================
 class Dhis2SyncScheduleCreateRequest(BaseModel):
     name: str
+    task_type: str = "dhis2_sync"
+    source_system: Optional[str] = None
     direction: str = "offline_to_online"
     program_ids: List[str] = Field(default_factory=list)
     org_unit_id: str = "ALL"
@@ -1119,12 +1128,16 @@ class Dhis2SyncScheduleCreateRequest(BaseModel):
     cron_expr: str = "0 2 * * *"
     date_window_mode: str = "lookback"
     lookback_days: int = Field(default=7, ge=0, le=3650)
+    verbose: bool = False
+    template_path: Optional[str] = ""
     dry_run: bool = False
     enabled: bool = True
 
 
 class Dhis2SyncScheduleUpdateRequest(BaseModel):
     name: Optional[str] = None
+    task_type: Optional[str] = None
+    source_system: Optional[str] = None
     direction: Optional[str] = None
     program_ids: Optional[List[str]] = None
     org_unit_id: Optional[str] = None
@@ -1132,6 +1145,8 @@ class Dhis2SyncScheduleUpdateRequest(BaseModel):
     cron_expr: Optional[str] = None
     date_window_mode: Optional[str] = None
     lookback_days: Optional[int] = Field(default=None, ge=0, le=3650)
+    verbose: Optional[bool] = None
+    template_path: Optional[str] = None
     dry_run: Optional[bool] = None
     enabled: Optional[bool] = None
 
@@ -1149,6 +1164,8 @@ def create_dhis2_sync_schedule_endpoint(
     try:
         sched = create_dhis2_schedule(
             name=req.name,
+            task_type=req.task_type,
+            source_system=req.source_system,
             direction=req.direction,
             program_ids=req.program_ids,
             org_unit_id=req.org_unit_id,
@@ -1156,6 +1173,8 @@ def create_dhis2_sync_schedule_endpoint(
             cron_expr=req.cron_expr,
             date_window_mode=req.date_window_mode,
             lookback_days=req.lookback_days,
+            verbose=req.verbose,
+            template_path=req.template_path or "",
             dry_run=req.dry_run,
             enabled=req.enabled,
             created_by=current_user.get("username", "system"),

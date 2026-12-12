@@ -216,6 +216,8 @@ class ScheduleCreateRequest(BaseModel):
     mapping_mode: str = "upload"
     dry_run: bool = False
     use_tracker_api: bool = True
+    batch_size: int = Field(default=50, ge=1, le=200)
+    atomic_mode: Literal["OBJECT", "ALL"] = "OBJECT"
     incremental: bool = False
     emit_fhir_bundle: bool = False
     push_fhir_shr: bool = False
@@ -236,6 +238,8 @@ class ScheduleUpdateRequest(BaseModel):
     mapping_mode: Optional[str] = None
     dry_run: Optional[bool] = None
     use_tracker_api: Optional[bool] = None
+    batch_size: Optional[int] = Field(default=None, ge=1, le=200)
+    atomic_mode: Optional[Literal["OBJECT", "ALL"]] = None
     incremental: Optional[bool] = None
     emit_fhir_bundle: Optional[bool] = None
     push_fhir_shr: Optional[bool] = None
@@ -1179,6 +1183,8 @@ def create_interop_schedule(
             mapping_mode=req.mapping_mode,
             dry_run=req.dry_run,
             use_tracker_api=req.use_tracker_api,
+            batch_size=req.batch_size,
+            atomic_mode=req.atomic_mode,
             incremental=req.incremental,
             emit_fhir_bundle=req.emit_fhir_bundle,
             push_fhir_shr=req.push_fhir_shr,

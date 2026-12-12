@@ -593,6 +593,7 @@ def build_patient_row(
     program_value: str,
     visit_date: str = "",
     visit_end_date: Optional[str] = None,
+    require_form_completion: bool = True,
 ) -> Tuple[List[str], Dict[str, str]]:
     patient_id = clean_mrn_identifier(display.split(" - ", 1)[0].strip())
     record_id = build_record_id(org_unit_code, patient_id)
@@ -642,6 +643,13 @@ def build_patient_row(
         standalone_obs_entries.append((concept, column, value))
 
     combined_obs_entries = encounter_obs_entries + standalone_obs_entries
+    if require_form_completion and program_value in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
+        try:
+            from backend.modules.hmis.eligibility import has_required_form_obs
+            if not has_required_form_obs(combined_obs_entries, program_value):
+                return [], {}
+        except ImportError:
+            pass
     diagnoses = extract_diagnoses(combined_obs_entries)
     orders, medications, lab_results = collect_orders_and_medications(direct_orders, encounters)
 
