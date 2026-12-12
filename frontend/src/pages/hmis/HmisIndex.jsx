@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { FileSpreadsheet, Baby, ArrowRight, Layers, BarChart2, BookOpen } from 'lucide-react';
+import { FileSpreadsheet, Baby, Layers, BarChart2, BookOpen } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
+import HubModuleCard from '../../components/HubModuleCard';
 import { useI18n } from '../../context/I18nContext';
 import { useAuth } from '../../context/AuthContext';
+import { fetchWithCache, readQueryCache } from '../../utils/queryCache';
 
 const HMIS_GROUPS = [
   {
@@ -14,18 +15,21 @@ const HMIS_GROUPS = [
       {
         id: 'rmh-report',
         title: 'HMIS RMH Report (01.2)',
+        description: 'Reproductive & Maternal Health monthly report with on-screen preview and Excel/DHIS2 export.',
         icon: BarChart2,
         path: '/hmis/rmh-report',
       },
       {
         id: 'nch-report',
         title: 'HMIS NCH Report (04.2)',
+        description: 'Neonatal & Child Health NICU monthly indicators with live sheet preview before saving.',
         icon: Baby,
         path: '/hmis/nch-report',
       },
       {
         id: 'moh-aggregate',
         title: 'MOH Aggregate Report Exporter',
+        description: 'Pull and package multi-facility MOH DHIS2 aggregate datasets for national reporting.',
         icon: Layers,
         path: '/hmis/moh-aggregate',
       },
@@ -39,12 +43,14 @@ const HMIS_GROUPS = [
       {
         id: 'nicu-register',
         title: 'NICU Register (26-Column)',
+        description: 'Newborn inpatient admission, intervention, and discharge tallies with pre-save table preview.',
         icon: BookOpen,
         path: '/hmis/nicu-register',
       },
       {
         id: 'delivery-register',
         title: 'Delivery Register (34-Column)',
+        description: 'Maternal labor, delivery outcome, and obstetric tallies inspectable before local export.',
         icon: FileSpreadsheet,
         path: '/hmis/delivery-register',
       },
@@ -55,25 +61,32 @@ const HMIS_GROUPS = [
 const HmisIndex = () => {
   const { t } = useI18n();
   const { authHeader } = useAuth();
-  const [recentJobs, setRecentJobs] = useState([]);
-  const [loadingJobs, setLoadingJobs] = useState(true);
+  const [recentJobs, setRecentJobs] = useState(() => readQueryCache('jobs:hmis') || []);
 
   useEffect(() => {
-    fetch('/api/jobs?limit=50', { headers: authHeader() })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        const list = Array.isArray(data) ? data : data?.jobs || [];
-        const filtered = list.filter((j) => (j.module || '').includes('hmis') || (j.action || '').includes('hmis'));
-        setRecentJobs(filtered.slice(0, 5));
+    fetchWithCache('jobs:hmis', async () => {
+      const res = await fetch('/api/jobs?limit=50', { headers: authHeader() });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : data?.jobs || [];
+      return list
+        .filter((j) => (j.module || '').includes('hmis') || (j.action || '').includes('hmis'))
+        .slice(0, 5);
+    })
+      .then((filtered) => {
+        if (filtered) setRecentJobs(filtered);
       })
-      .catch((e) => console.error(e))
-      .finally(() => setLoadingJobs(false));
+      .catch((e) => console.error(e));
   }, [authHeader]);
 
   return (
     <div className="space-y-6 w-full">
       <PageHeader
         title={t('hmis.title', 'HMIS Reporting & Analytics')}
+        subtitle={t(
+          'hmis.subtitle',
+          'Generate, preview on-screen, and export monthly RMH/NCH HMIS reports and inpatient registers.'
+        )}
         breadcrumbs={[
           { label: t('nav.overview', 'Overview'), to: '/' },
           { label: t('nav.hmisReporting', 'HMIS Reporting'), to: '/hmis' },
@@ -96,30 +109,15 @@ const HmisIndex = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-                {group.tools.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <Link
-                      key={item.id}
-                      to={item.path}
-                      className="group block h-full focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 rounded-xl"
-                    >
-                      <div className="h-full p-5 sm:p-6 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-teal-500/80 dark:hover:border-teal-500/80 shadow-xs hover:shadow-md transition-all duration-150 flex items-center justify-between">
-                        <div className="flex items-center gap-4 min-w-0">
-                          <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0 border border-teal-200/60 dark:border-teal-800/60 group-hover:scale-105 transition-transform">
-                            <Icon className="w-5 h-5" />
-                          </div>
-                          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
-                            {item.title}
-                          </h3>
-                        </div>
-                        <div className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 group-hover:text-teal-600 group-hover:bg-teal-50 dark:group-hover:bg-teal-950/40 group-hover:translate-x-1 transition-all shrink-0 ml-3">
-                          <ArrowRight className="w-4 h-4" />
-                        </div>
-                      </div>
-                    </Link>
-                  );
-                })}
+                {group.tools.map((item) => (
+                  <HubModuleCard
+                    key={item.id}
+                    to={item.path}
+                    title={item.title}
+                    description={item.description}
+                    icon={item.icon}
+                  />
+                ))}
               </div>
             </div>
           );

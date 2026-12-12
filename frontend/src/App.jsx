@@ -8,6 +8,7 @@ import { ActiveJobsProvider } from './context/ActiveJobsContext';
 import { ToastProvider } from './ui/ToastProvider';
 import Layout from './components/Layout';
 import SessionGuardController from './components/SessionGuardModals';
+import { NavigationGuardProvider } from './context/NavigationGuardContext';
 import { Spinner, ErrorBoundary } from './ui';
 
 // Lazy-loaded route chunks
@@ -60,6 +61,7 @@ function App() {
           <ActiveJobsProvider>
           <ConnectionProvider>
             <BrowserRouter>
+            <NavigationGuardProvider>
             <ErrorBoundary>
               <Suspense fallback={<PageLoader />}>
                 <Routes>
@@ -98,6 +100,7 @@ function App() {
               </Routes>
             </Suspense>
           </ErrorBoundary>
+        </NavigationGuardProvider>
         </BrowserRouter>
       </ConnectionProvider>
       </ActiveJobsProvider>

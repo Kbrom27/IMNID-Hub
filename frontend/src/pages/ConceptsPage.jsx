@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import ConceptsIndex from './concepts/ConceptsIndex';
-import Openmrs3xToolsPage from './concepts/Openmrs3xToolsPage';
-import Legacy21ToolsPage from './concepts/Legacy21ToolsPage';
+import { Spinner } from '../ui';
+
+const ConceptsIndex = lazy(() => import('./concepts/ConceptsIndex'));
+const Openmrs3xToolsPage = lazy(() => import('./concepts/Openmrs3xToolsPage'));
+const Legacy21ToolsPage = lazy(() => import('./concepts/Legacy21ToolsPage'));
 
 const SUBPAGES = {
   '3x': Openmrs3xToolsPage,
@@ -13,17 +15,26 @@ const SUBPAGES = {
   legacy: Legacy21ToolsPage,
 };
 
-/**
- * ConceptsPage Delegator
- * Directs to the requested schema or concept tool sub-page or renders the hub overview.
- */
+const SubViewFallback = () => (
+  <div className="min-h-[40vh] flex flex-col items-center justify-center p-8 text-slate-400 gap-2.5">
+    <Spinner size="lg" />
+    <span className="text-xs font-semibold tracking-wider uppercase text-slate-500">
+      Loading concepts workspace...
+    </span>
+  </div>
+);
+
 const ConceptsPage = () => {
   const { feature } = useParams();
   const [searchParams] = useSearchParams();
   const tab = searchParams.get('tab');
 
   const TargetPage = SUBPAGES[feature] || SUBPAGES[tab] || ConceptsIndex;
-  return <TargetPage />;
+  return (
+    <Suspense fallback={<SubViewFallback />}>
+      <TargetPage />
+    </Suspense>
+  );
 };
 
 export default ConceptsPage;

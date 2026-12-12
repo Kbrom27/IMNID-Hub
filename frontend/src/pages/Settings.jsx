@@ -286,13 +286,43 @@ const Settings = () => {
         <AuditLogPanel />
       ) : (
         <>
-      {dirtySystems.size > 0 && (
-        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-medium flex items-center gap-2.5">
-          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-          <span>
-            {t('settings.unsavedWarning', 'You have unsaved credential changes on')} <strong>{dirtySystems.size}</strong>{' '}
-            {dirtySystems.size === 1 ? 'server card.' : 'server cards.'} Click <strong>Save Vault</strong> on each modified card to persist.
-          </span>
+      {dirtySystems.size > 0 && isOperator && (
+        <div className="sticky bottom-3 z-30 p-3.5 rounded-xl bg-slate-900/95 dark:bg-slate-800/95 text-white border border-amber-400/50 shadow-xl backdrop-blur-md flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-3 duration-150">
+          <div className="flex items-center gap-2.5 text-xs font-medium">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              {t('settings.unsavedWarning', 'You have unsaved credential changes on')}{' '}
+              <strong className="text-amber-300">{dirtySystems.size}</strong>{' '}
+              {dirtySystems.size === 1 ? 'server card.' : 'server cards.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setDirtySystems(new Set());
+                setFeedback({});
+                await loadConnections();
+              }}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-600 text-slate-200 hover:bg-slate-700 transition cursor-pointer"
+            >
+              Discard Changes
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const targets = connections.filter((c) => dirtySystems.has(c.system));
+                for (const conn of targets) {
+                  // Save each dirty connection sequentially to preserve per-card feedback
+                  await saveConnection(conn);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 transition shadow-xs cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save All ({dirtySystems.size})</span>
+            </button>
+          </div>
         </div>
       )}
 

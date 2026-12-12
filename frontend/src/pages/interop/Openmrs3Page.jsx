@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Download,
   Shuffle,
@@ -76,7 +76,18 @@ const Openmrs3Page = () => {
 
   const { visitTypes, loadingVisitTypes, visitTypeMsg, handleLoadVisitTypes } = useVisitTypes('o3');
 
-  const [subTab, setSubTab] = useState('export');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const validSteps = new Set(SUB_TABS.map((s) => s.id));
+  const initialStep = validSteps.has(searchParams.get('step')) ? searchParams.get('step') : 'export';
+  const [subTab, setSubTabState] = useState(initialStep);
+
+  const setSubTab = (nextStep) => {
+    setSubTabState(nextStep);
+    const next = new URLSearchParams(searchParams);
+    if (nextStep === 'export') next.delete('step');
+    else next.set('step', nextStep);
+    setSearchParams(next, { replace: true });
+  };
   const [importTarget, setImportTarget] = useState(null);
   const [syncTarget, setSyncTarget] = useState(null);
   const [showCredsOverride, setShowCredsOverride] = useState(false);
@@ -269,6 +280,7 @@ const Openmrs3Page = () => {
     <div className="space-y-6 w-full">
       <PageHeader
         title="OpenMRS 3.x (O3) ⟷ DHIS2 Tracker"
+        subtitle="Extract FHIR & REST patient encounters, transform to Tracker payloads, validate, or run full end-to-end sync."
         breadcrumbs={[
           { label: 'Interoperability', href: '/interop' },
           { label: 'OpenMRS 3.x Pipeline' },
@@ -291,9 +303,11 @@ const Openmrs3Page = () => {
           const isSelected = subTab === sub.id;
           return (
             <button
+              type="button"
               key={sub.id}
+              aria-pressed={isSelected}
               onClick={() => setSubTab(sub.id)}
-              className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg text-sm font-bold transition-all ${
+              className={`flex-1 min-w-[125px] sm:min-w-[140px] flex items-center justify-center gap-2 py-2.5 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
                 isSelected
                   ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700 ring-1 ring-teal-500/20'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 hover:bg-slate-200/60 dark:hover:bg-slate-700'
@@ -306,6 +320,9 @@ const Openmrs3Page = () => {
         })}
       </div>
 
+      {/* Split-Pane Layout on XL Screens when a Job is Active/Streaming */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className={activeJobId || liveLogs.length > 0 ? 'xl:col-span-7 min-w-0 space-y-6' : 'xl:col-span-12 min-w-0 space-y-6'}>
       {/* 1. Export */}
       {subTab === 'export' && (
         <Card>
@@ -1011,17 +1028,23 @@ const Openmrs3Page = () => {
           </CardContent>
         </Card>
       )}
+        </div>
 
-      {/* Progress & Live Logs */}
-      <JobPanel
-        jobId={activeJobId}
-        jobState={jobState}
-        logs={liveLogs}
-        isStreaming={isStreaming}
-        onCancel={isViewer ? undefined : cancelActiveJob}
-        onReset={resetJob}
-        title="Interoperability Job Execution"
-      />
+        {/* Sticky Live Execution Panel on Desktop XL */}
+        {(activeJobId || liveLogs.length > 0) && (
+          <div className="xl:col-span-5 xl:sticky xl:top-20 min-w-0">
+            <JobPanel
+              jobId={activeJobId}
+              jobState={jobState}
+              logs={liveLogs}
+              isStreaming={isStreaming}
+              onCancel={isViewer ? undefined : cancelActiveJob}
+              onReset={resetJob}
+              title="Interoperability Job Execution"
+            />
+          </div>
+        )}
+      </div>
 
       <ConfirmDialog
         open={showConfirm}

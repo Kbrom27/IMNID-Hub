@@ -6,6 +6,10 @@ import {
   CheckCircle2,
   RefreshCw,
   ArrowRight,
+  ArrowLeftRight,
+  Database,
+  FileSpreadsheet,
+  Clock,
   Play,
   Calendar,
   Download,
@@ -32,6 +36,7 @@ import {
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
+import { fetchWithCache, readQueryCache, reportServiceHealth } from '../utils/queryCache';
 
 const DATE_PRESETS = [
   { id: '1', label: 'Today', days: 1 },
@@ -50,6 +55,13 @@ const SOURCE_FILTERS = [
   { id: 'data_management', label: 'Data Management' },
 ];
 
+const QUICK_ACTIONS = [
+  { label: 'OpenMRS 3 Pipeline', to: '/interop/o3', icon: ArrowLeftRight },
+  { label: 'Bahmni Pipeline', to: '/interop/bahmni', icon: Database },
+  { label: 'HMIS Reporting', to: '/hmis', icon: FileSpreadsheet },
+  { label: 'Sync Schedulers', to: '/interop/scheduler', icon: Clock },
+  { label: 'DHIS2 Direct Sync', to: '/data-management/dhis2-sync', icon: RefreshCw },
+];
 const CHART_HEX_TO_TOKEN = {
   '#0d9488': 'var(--chart-teal)',
   '#059669': 'var(--chart-emerald)',
@@ -108,9 +120,12 @@ const Dashboard = () => {
   } = useConnections();
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const [stats, setStats] = useState(null);
-  const [jobs, setJobs] = useState([]);
-  const [loadingStats, setLoadingStats] = useState(true);
+  const [setupDismissed, setSetupDismissed] = useState(
+    () => localStorage.getItem('imnid_setup_dismissed') === 'true'
+  );
+  const [stats, setStats] = useState(() => readQueryCache('dashboard:stats:default') || null);
+  const [jobs, setJobs] = useState(() => readQueryCache('dashboard:jobs') || []);
+  const [loadingStats, setLoadingStats] = useState(() => !readQueryCache('dashboard:stats:default'));
 
   // Unified Analytics Filters (URL-synced for bookmarking & sharing)
   const validPresets = new Set(['1', '7', '14', '30', '90', 'all', 'custom']);
@@ -139,7 +154,7 @@ const Dashboard = () => {
   const [endDate, setEndDate] = useState(urlEnd || initialRange.end);
   const [sourceFilter, setSourceFilter] = useState(validSources.has(urlSource) ? urlSource : 'all');
   const [cohortMode, setCohortMode] = useState(validCohorts.has(urlCohort) ? urlCohort : 'newborns');
-  const [showLedger, setShowLedger] = useState(true);
+  const [showLedger, setShowLedger] = useState(() => localStorage.getItem('imnid_show_daily_ledger') === 'true');
   const [showZeroDays, setShowZeroDays] = useState(false);
   const [ledgerSortBy, setLedgerSortBy] = useState('date');
   const [ledgerSortDir, setLedgerSortDir] = useState('desc');
@@ -209,17 +224,26 @@ const Dashboard = () => {
         params.set('days', datePreset);
       }
       const statsUrl = `/api/dashboard/stats${params.toString() ? `?${params.toString()}` : ''}`;
+      const statsKey = params.toString() ? `dashboard:stats:${params.toString()}` : 'dashboard:stats:default';
 
-      const [statsRes, jobsRes] = await Promise.all([
-        fetch(statsUrl, { headers }),
-        fetch('/api/jobs', { headers }),
+      const [nextStats, nextJobs] = await Promise.all([
+        fetchWithCache(statsKey, async () => {
+          const r = await fetch(statsUrl, { headers });
+          if (!r.ok) return null;
+          return r.json();
+        }),
+        fetchWithCache('dashboard:jobs', async () => {
+          const r = await fetch('/api/jobs', { headers });
+          if (!r.ok) return null;
+          const jData = await r.json();
+          return Array.isArray(jData) ? jData : jData.jobs || [];
+        }),
       ]);
-      if (statsRes.ok) setStats(await statsRes.json());
-      if (jobsRes.ok) {
-        const jData = await jobsRes.json();
-        setJobs(Array.isArray(jData) ? jData : jData.jobs || []);
-      }
+      if (nextStats) setStats(nextStats);
+      if (nextJobs) setJobs(nextJobs);
+      reportServiceHealth(true);
     } catch (e) {
+      reportServiceHealth(false);
       console.error('Failed to load dashboard operational telemetry:', e);
     } finally {
       setLoadingStats(false);
@@ -556,6 +580,105 @@ const Dashboard = () => {
         onTestServer={testSingle}
       />
 
+      {/* 3.2 First-Run Setup Checklist (shown on fresh installs until first syncs complete or dismissed) */}
+      {!setupDismissed && !loadingStats && totalJobsCount === 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800/70 rounded-xl p-4 sm:p-5 shadow-card space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Welcome to IMNID Hub — Quick Setup Guide
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Complete these 3 steps to start syncing clinical records and generating HMIS reports.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSetupDismissed(true);
+                localStorage.setItem('imnid_setup_dismissed', 'true');
+              }}
+              className="text-xs font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <Link
+              to="/settings"
+              className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-700 bg-slate-50/70 dark:bg-slate-850/60 transition-colors flex items-start gap-2.5"
+            >
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  summary.connectedCount > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                }`}
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  1. Configure Credentials Vault
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Save OpenMRS 3, Bahmni, DHIS2, or REDCap URLs &amp; logins in Settings.
+                </p>
+              </div>
+            </Link>
+            <button
+              type="button"
+              onClick={testAll}
+              className="text-left p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-700 bg-slate-50/70 dark:bg-slate-850/60 transition-colors flex items-start gap-2.5 cursor-pointer"
+            >
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  summary.overallHealth === 'operational' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                }`}
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  2. Verify Live Connections
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Click &ldquo;Test all connections&rdquo; above to confirm systems respond cleanly.
+                </p>
+              </div>
+            </button>
+            <Link
+              to="/interop"
+              className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-700 bg-slate-50/70 dark:bg-slate-850/60 transition-colors flex items-start gap-2.5"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0 mt-0.5 text-teal-600 dark:text-teal-400" />
+              <div>
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  3. Run or Schedule First Sync
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Launch an OpenMRS 3 / Bahmni sync dry-run or set a daily schedule.
+                </p>
+              </div>
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* 3.5 Quick Actions Launchpad */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
+          {t('dashboard.quickActions', 'Quick Actions')}:
+        </span>
+        {QUICK_ACTIONS.map((qa) => {
+          const Icon = qa.icon;
+          return (
+            <Link
+              key={qa.to}
+              to={qa.to}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-teal-400 dark:hover:border-teal-600 hover:bg-teal-50/50 dark:hover:bg-teal-950/30 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors shadow-2xs"
+            >
+              <Icon className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+              <span>{qa.label}</span>
+            </Link>
+          );
+        })}
+      </div>
+
       {/* 4. Mature Date-Filtered Sync Command Center */}
       <section aria-label="Date-filtered sync analytics" className="space-y-4">
         {/* 4a. Unified Command Filter Bar (Date Presets + Date Pickers + Source Filter + Cohort + CSV Export) */}
@@ -564,7 +687,7 @@ const Dashboard = () => {
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
                 <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                Date Window:
+                {t('dashboard.dateWindow', 'Date Window:')}
               </span>
               <div
                 role="group"
@@ -592,7 +715,7 @@ const Dashboard = () => {
                   aria-label="Analytics start date"
                   value={startDate}
                   onChange={(e) => handleCustomStart(e.target.value)}
-                  className="h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-sans tabular-nums text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
                 <span className="text-slate-400">to</span>
                 <input
@@ -600,7 +723,7 @@ const Dashboard = () => {
                   aria-label="Analytics end date"
                   value={endDate}
                   onChange={(e) => handleCustomEnd(e.target.value)}
-                  className="h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-sans tabular-nums text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
             </div>
@@ -609,7 +732,7 @@ const Dashboard = () => {
               <div
                 role="group"
                 aria-label="Filter synced cohort"
-                className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
               >
                 <button
                   type="button"
@@ -620,7 +743,7 @@ const Dashboard = () => {
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  Newborns
+                  {t('dashboard.newborns', 'Newborns')}
                 </button>
                 <button
                   type="button"
@@ -631,7 +754,7 @@ const Dashboard = () => {
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  Mothers
+                  {t('dashboard.mothers', 'Mothers')}
                 </button>
                 <button
                   type="button"
@@ -642,7 +765,7 @@ const Dashboard = () => {
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  All Patients
+                  {t('dashboard.allPatients', 'All Patients')}
                 </button>
               </div>
               <Button
@@ -651,23 +774,23 @@ const Dashboard = () => {
                 icon={<Download className="w-3.5 h-3.5" />}
                 onClick={handleExportDailyCsv}
               >
-                Export Daily CSV
+                {t('dashboard.exportDailyCsv', 'Export Daily CSV')}
               </Button>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
                 <Filter className="w-3.5 h-3.5" />
-                Pipeline Scope:
+                {t('dashboard.pipelineScope', 'Pipeline Scope:')}
               </span>
               {SOURCE_FILTERS.map((sf) => (
                 <button
                   key={sf.id}
                   type="button"
                   onClick={() => setSourceFilter(sf.id)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
                     sourceFilter === sf.id
                       ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200 border-teal-400 dark:border-teal-700'
                       : 'bg-slate-50 dark:bg-slate-850 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -678,7 +801,7 @@ const Dashboard = () => {
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-3 text-xs font-sans tabular-nums">
               <span className="text-teal-700 dark:text-teal-400 font-bold">
                 Newborns: {Number(periodTotals.newborns_synced || 0).toLocaleString()}
               </span>
@@ -745,24 +868,24 @@ const Dashboard = () => {
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-4 gap-1.5 text-center font-mono tabular-nums">
+                <div className="mt-3 grid grid-cols-4 gap-1.5 text-center font-sans tabular-nums">
                   <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
                     <div className="text-sm font-bold text-teal-700 dark:text-teal-400">
                       {Number(sc.newborns || 0).toLocaleString()}
                     </div>
-                    <div className="text-[10px] font-sans text-slate-500">Newborns</div>
+                    <div className="text-[11px] text-slate-500">Newborns</div>
                   </div>
                   <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
                     <div className="text-sm font-bold text-sky-700 dark:text-sky-400">
                       {Number(sc.mothers ?? sc.maternal_or_other ?? 0).toLocaleString()}
                     </div>
-                    <div className="text-[10px] font-sans text-slate-500">Mothers</div>
+                    <div className="text-[11px] text-slate-500">Mothers</div>
                   </div>
                   <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
                     <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
                       {Number(sc.successful || 0).toLocaleString()}
                     </div>
-                    <div className="text-[10px] font-sans text-slate-500">Success</div>
+                    <div className="text-[11px] text-slate-500">Success</div>
                   </div>
                   <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-slate-850">
                     <div
@@ -772,7 +895,7 @@ const Dashboard = () => {
                     >
                       {Number(sc.rejected || 0).toLocaleString()}
                     </div>
-                    <div className="text-[10px] font-sans text-slate-500">Rejected</div>
+                    <div className="text-[11px] text-slate-500">Rejected</div>
                   </div>
                 </div>
               </button>
@@ -807,14 +930,14 @@ const Dashboard = () => {
                   <span className="text-emerald-700 dark:text-emerald-400">Successful: {pt.successful}</span>
                   <span className="text-rose-600 dark:text-rose-400">Rejected: {pt.rejected}</span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
-                  <span>O3: {s.o3?.newborns || 0}nb/{s.o3?.mothers || 0}m{s.o3?.rejected ? `/${s.o3.rejected}rej` : ''}</span>
+                <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 font-sans">
+                  <span>OpenMRS 3: {s.o3?.newborns || 0} Newborns / {s.o3?.mothers || 0} Mothers{s.o3?.rejected ? ` (${s.o3.rejected} rejected)` : ''}</span>
                   <span>·</span>
-                  <span>Bahmni: {s.bahmni?.newborns || 0}nb/{s.bahmni?.mothers || 0}m{s.bahmni?.rejected ? `/${s.bahmni.rejected}rej` : ''}</span>
+                  <span>Bahmni: {s.bahmni?.newborns || 0} Newborns / {s.bahmni?.mothers || 0} Mothers{s.bahmni?.rejected ? ` (${s.bahmni.rejected} rejected)` : ''}</span>
                   <span>·</span>
-                  <span>SmartCare: {s.smartcare?.newborns || 0}nb/{s.smartcare?.mothers || 0}m{s.smartcare?.rejected ? `/${s.smartcare.rejected}rej` : ''}</span>
+                  <span>SmartCare: {s.smartcare?.newborns || 0} / {s.smartcare?.mothers || 0}</span>
                   <span>·</span>
-                  <span>Data Mgmt: {s.data_management?.newborns || 0}nb/{s.data_management?.mothers || 0}m{s.data_management?.rejected ? `/${s.data_management.rejected}rej` : ''}</span>
+                  <span>Data Mgmt: {s.data_management?.newborns || 0} / {s.data_management?.mothers || 0}</span>
                 </div>
               </div>
             );
@@ -826,11 +949,25 @@ const Dashboard = () => {
           <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => setShowLedger((prev) => !prev)}
+              onClick={() =>
+                setShowLedger((prev) => {
+                  const next = !prev;
+                  localStorage.setItem('imnid_show_daily_ledger', String(next));
+                  return next;
+                })
+              }
+              aria-expanded={showLedger}
               className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer"
             >
               {showLedger ? <ChevronUp className="w-4 h-4 text-teal-600" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
-              <span>Daily Sync Breakdown Ledger ({dailyLedgerRows.length} day{dailyLedgerRows.length === 1 ? '' : 's'})</span>
+              <span>
+                {t('dashboard.dailyLedger', 'Daily Sync Breakdown Ledger')} ({dailyLedgerRows.length} day{dailyLedgerRows.length === 1 ? '' : 's'})
+              </span>
+              {!showLedger && (
+                <span className="text-[11px] font-medium text-teal-600 dark:text-teal-400 ml-1">
+                  Click to expand table
+                </span>
+              )}
             </button>
             {showLedger && (
               <div className="flex items-center gap-3">
@@ -858,8 +995,8 @@ const Dashboard = () => {
 
           {showLedger && (
             <div className="overflow-x-auto max-h-[260px]">
-              <table className="w-full text-left text-xs font-mono tabular-nums">
-                <thead className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-sans uppercase text-[10px] sticky top-0">
+              <table className="w-full text-left text-xs font-sans tabular-nums">
+                <thead className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-sans uppercase text-[11px] font-semibold sticky top-0">
                   <tr>
                     <th className="px-4 py-2.5">
                       <button type="button" onClick={() => toggleLedgerSort('date')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
@@ -989,7 +1126,7 @@ const Dashboard = () => {
       {/* 5. Two-Column Operational Layout: Recent Operations & Server Status */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
         <section aria-label="Recent operations" className="lg:col-span-7 xl:col-span-7">
-          <OperationsTable jobs={jobs} limit={8} />
+          <OperationsTable jobs={jobs} title={t('dashboard.recentOperations', 'Recent Operations')} limit={8} />
         </section>
 
         <section aria-label="Server status" className="lg:col-span-5 xl:col-span-5 space-y-3">

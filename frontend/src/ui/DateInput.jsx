@@ -43,7 +43,7 @@ const DateInput = React.forwardRef(
           value={value}
           onChange={onChange}
           disabled={disabled}
-          className={`w-full rounded-lg border text-sm font-medium transition-colors py-2.5 pl-10 pr-3.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-50 disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:cursor-not-allowed ${
+          className={`w-full rounded-lg border text-sm font-sans tabular-nums font-medium transition-colors py-2.5 pl-10 pr-3.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-50 disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:cursor-not-allowed ${
             hasError
               ? 'border-rose-400 dark:border-rose-600 focus-visible:ring-rose-500'
               : 'border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-600'

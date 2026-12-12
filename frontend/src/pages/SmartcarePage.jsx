@@ -510,6 +510,7 @@ const SmartcarePage = () => {
       {/* Top Header with Shared Single-Source-of-Truth Connection Badge (Requirement B3) */}
       <PageHeader
         title={t('smartcare.title', 'SmartCare to OpenMRS 3.x Migration')}
+        subtitle="Upload legacy SmartCare CSV exports, map demographic columns, preview records, and migrate cleanly to OpenMRS 3."
         breadcrumbs={[
           { label: t('nav.overview', 'Overview'), to: '/' },
           { label: t('nav.migration', 'Migration'), to: '/smartcare' },

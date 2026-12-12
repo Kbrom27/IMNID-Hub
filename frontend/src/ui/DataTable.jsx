@@ -69,7 +69,7 @@ const DataTable = ({
       {/* Scrollable table container */}
       <div className="overflow-x-auto w-full relative shadow-[inset_-10px_0_8px_-8px_rgba(0,0,0,0.12)]">
         <table className="w-full text-left text-xs sm:text-sm border-collapse min-w-[500px]">
-          <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[11px] font-bold sticky top-0 z-10">
+          <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wide text-xs font-semibold sticky top-0 z-10">
             <tr>
               {columns.map((col) => (
                 <th

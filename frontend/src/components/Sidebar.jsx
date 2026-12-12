@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { useNavigationGuard } from '../context/NavigationGuardContext';
 import {
   LayoutDashboard,
   Zap,
@@ -34,6 +35,7 @@ const NAV_LABEL_KEYS = {
   'Bahmni Pipeline': 'nav.bahmniPipeline',
   'Mediator Control': 'nav.mediatorControl',
   'Sync Scheduler': 'nav.syncScheduler',
+  'DHIS2 Sync Scheduler': 'nav.dhis2SyncScheduler',
   'DHIS2 Direct Sync': 'nav.dhis2Sync',
   'DHIS2 Tracker Data Import': 'nav.csvImport',
   'Metadata Importer': 'nav.metadataImport',
@@ -77,17 +79,17 @@ const NAV_GROUPS = [
         icon: Database,
         badgeCount: 11,
         subItems: [
-          { label: 'DHIS2 Direct Sync', to: '/data-management/dhis2-sync' },
-          { label: 'DHIS2 Sync Scheduler', to: '/data-management/dhis2-sync-scheduler' },
-          { label: 'DHIS2 Tracker Data Import', to: '/data-management/csv-import' },
-          { label: 'Metadata Importer', to: '/data-management/metadata-import' },
-          { label: 'Data Transformation', to: '/data-management/cleaning' },
-          { label: 'Analytical Data Export', to: '/data-management/analysis-export' },
-          { label: 'Data Export for Syncing', to: '/data-management/data-export' },
-          { label: 'Data Dictionary Generator', to: '/data-management/data-dictionary' },
-          { label: 'DHIS to REDCap Sync', to: '/data-management/redcap-import' },
-          { label: 'NCF to NID Sync', to: '/data-management/ncf-nid-sync' },
-          { label: 'Mother-Neonate Linker', to: '/data-management/mother-neonate-linker' },
+          { label: 'Data Transformation', to: '/data-management/cleaning', section: 'Prepare' },
+          { label: 'Data Dictionary Generator', to: '/data-management/data-dictionary', section: 'Prepare' },
+          { label: 'Analytical Data Export', to: '/data-management/analysis-export', section: 'Export & Import' },
+          { label: 'Data Export for Syncing', to: '/data-management/data-export', section: 'Export & Import' },
+          { label: 'DHIS2 Tracker Data Import', to: '/data-management/csv-import', section: 'Export & Import' },
+          { label: 'Metadata Importer', to: '/data-management/metadata-import', section: 'Export & Import' },
+          { label: 'DHIS2 Direct Sync', to: '/data-management/dhis2-sync', section: 'Sync & Link' },
+          { label: 'DHIS2 Sync Scheduler', to: '/data-management/dhis2-sync-scheduler', section: 'Sync & Link' },
+          { label: 'DHIS to REDCap Sync', to: '/data-management/redcap-import', section: 'Sync & Link' },
+          { label: 'NCF to NID Sync', to: '/data-management/ncf-nid-sync', section: 'Sync & Link' },
+          { label: 'Mother-Neonate Linker', to: '/data-management/mother-neonate-linker', section: 'Sync & Link' },
         ],
       },
     ],
@@ -170,12 +172,20 @@ export const Sidebar = ({
   onSidebarWidthChange,
 }) => {
   const location = useLocation();
+  const navigate = useNavigate();
+  const { confirmNavigation } = useNavigationGuard();
   useConnections();
   const { t } = useI18n();
   const tr = (label) => (NAV_LABEL_KEYS[label] ? t(NAV_LABEL_KEYS[label], label) : label);
 
-  // Active open accordion group key (single open group at a time)
-  const [openGroup, setOpenGroup] = useState(null);
+  // Persistent expanded groups: auto-opens active group without shutting user-expanded groups
+  const [openGroups, setOpenGroups] = useState(() => {
+    const initial = new Set();
+    ['/data-management', '/interop', '/concepts', '/hmis'].forEach((prefix) => {
+      if (location.pathname.startsWith(prefix)) initial.add(prefix);
+    });
+    return initial;
+  });
   const [isResizing, setIsResizing] = useState(false);
   const asideRef = useRef(null);
   const cleanupDragRef = useRef(null);
@@ -292,33 +302,43 @@ export const Sidebar = ({
     [clampWidth, handleResetWidth, isCollapsed, onSidebarWidthChange, setIsCollapsed, sidebarWidth]
   );
 
-  // Auto-expand group containing the active route (and collapse others)
+  // Ensure active route's group expands without collapsing other sections user opened
   useEffect(() => {
     const current = location.pathname;
-    if (current.startsWith('/data-management')) {
-      setOpenGroup('/data-management');
-    } else if (current.startsWith('/interop')) {
-      setOpenGroup('/interop');
-    } else if (current.startsWith('/concepts')) {
-      setOpenGroup('/concepts');
-    } else if (current.startsWith('/hmis')) {
-      setOpenGroup('/hmis');
-    } else {
-      // In overview / smartcare / settings, keep other accordions closed
-      setOpenGroup(null);
+    const match = ['/data-management', '/interop', '/concepts', '/hmis'].find((p) =>
+      current.startsWith(p)
+    );
+    if (match) {
+      setOpenGroups((prev) => {
+        if (prev.has(match)) return prev;
+        const next = new Set(prev);
+        next.add(match);
+        return next;
+      });
     }
   }, [location.pathname]);
 
-  // Strict accordion toggle: opening one closes all other groups
   const toggleGroup = (key, e) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
-    setOpenGroup((prev) => (prev === key ? null : key));
+    setOpenGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   };
 
-  const handleLinkClick = () => {
+  const handleLinkClick = (e, targetPath) => {
+    if (targetPath && confirmNavigation) {
+      const ok = confirmNavigation(e, () => {
+        if (isMobileOpen && setIsMobileOpen) setIsMobileOpen(false);
+        navigate(targetPath);
+      });
+      if (!ok) return;
+    }
     if (isMobileOpen && setIsMobileOpen) {
       setIsMobileOpen(false);
     }
@@ -370,13 +390,13 @@ export const Sidebar = ({
                   const hasSubs = item.subItems && item.subItems.length > 0;
                   const isGroupActive =
                     location.pathname === item.to || location.pathname.startsWith(item.to + '/');
-                  const isOpen = openGroup === item.to;
+                  const isOpen = openGroups.has(item.to);
 
                   const linkElement = (
                     <NavLink
                       to={item.to}
                       end={!hasSubs}
-                      onClick={handleLinkClick}
+                      onClick={(e) => handleLinkClick(e, item.to)}
                       className={({ isActive }) => {
                         const active = hasSubs ? isGroupActive : isActive;
                         return `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
@@ -407,12 +427,7 @@ export const Sidebar = ({
                             )}
 
                             {!isCollapsed && hasSubs && (
-                              <div className="flex items-center gap-1.5 flex-shrink-0">
-                                {item.badgeCount && (
-                                  <span className="text-xs font-sans tabular-nums font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-teal-300 border border-slate-700/80 leading-none">
-                                    {item.badgeCount}
-                                  </span>
-                                )}
+                              <div className="flex items-center flex-shrink-0">
                                 <span
                                   role="button"
                                   tabIndex={0}
@@ -450,27 +465,39 @@ export const Sidebar = ({
                         linkElement
                       )}
 
-                      {/* Sub-items for accordion group: standard row height */}
+                      {/* Sub-items with subtle section headers when grouped */}
                       {!isCollapsed && hasSubs && isOpen && (
                         <div className="ml-5 pl-2.5 border-l border-slate-700/60 space-y-0.5 py-1 animate-in fade-in duration-100">
-                          {item.subItems.map((sub) => {
+                          {item.subItems.map((sub, idx) => {
+                            const prevSection = idx > 0 ? item.subItems[idx - 1].section : null;
+                            const showSection = sub.section && sub.section !== prevSection;
                             const isSubActive =
                               location.pathname === sub.to ||
                               (location.search && sub.to.includes(location.search));
 
                             return (
-                              <NavLink
-                                key={sub.to}
-                                to={sub.to}
-                                onClick={handleLinkClick}
-                                className={`flex items-center px-2.5 h-8 min-h-[32px] rounded-md text-[13px] font-medium transition-colors truncate focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-teal-400 ${
-                                  isSubActive
-                                    ? 'text-teal-300 bg-teal-500/15 font-semibold'
-                                    : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-                                }`}
-                              >
-                                {tr(sub.label)}
-                              </NavLink>
+                              <React.Fragment key={sub.to}>
+                                {showSection && (
+                                  <div
+                                    className={`px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 select-none ${
+                                      idx > 0 ? 'pt-2 pb-0.5' : 'pt-0.5 pb-0.5'
+                                    }`}
+                                  >
+                                    {sub.section}
+                                  </div>
+                                )}
+                                <NavLink
+                                  to={sub.to}
+                                  onClick={(e) => handleLinkClick(e, sub.to)}
+                                  className={`flex items-center px-2.5 h-8 min-h-[32px] rounded-md text-[13px] font-medium transition-colors truncate focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-teal-400 ${
+                                    isSubActive
+                                      ? 'text-teal-300 bg-teal-500/15 font-semibold'
+                                      : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                                  }`}
+                                >
+                                  {tr(sub.label)}
+                                </NavLink>
+                              </React.Fragment>
                             );
                           })}
                         </div>
@@ -491,7 +518,7 @@ export const Sidebar = ({
       <div className="p-2 px-3 border-t border-slate-800/90 bg-slate-900/40 flex-shrink-0">
         <NavLink
           to="/settings"
-          onClick={handleLinkClick}
+          onClick={(e) => handleLinkClick(e, '/settings')}
           className={({ isActive }) => `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
             isActive
               ? 'bg-teal-500/15 text-teal-300 font-semibold shadow-xs'

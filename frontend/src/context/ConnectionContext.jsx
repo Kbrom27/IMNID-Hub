@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { reportServiceHealth } from '../utils/queryCache';
 
 export const CANONICAL_SYSTEMS = [
   {
@@ -79,8 +80,12 @@ export const ConnectionProvider = ({ children }) => {
         setConnections(data || {});
         setLastRefreshed(new Date());
         setSecondsAgo(0);
+        reportServiceHealth(true);
+      } else if (res.status >= 502) {
+        reportServiceHealth(false);
       }
     } catch (err) {
+      reportServiceHealth(false);
       console.warn('Failed to fetch connection status:', err);
     } finally {
       if (!isBackground) setLoading(false);

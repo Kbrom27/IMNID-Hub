@@ -25,10 +25,29 @@ import Dhis2SyncSchedulerPage from '../pages/data-management/Dhis2SyncSchedulerP
 import RedcapImportPage from '../pages/data-management/RedcapImportPage';
 import HmisPreviewExportCard from '../pages/hmis/HmisPreviewExportCard';
 import AnalysisExportPage from '../pages/data-management/AnalysisExportPage';
+import Login from '../pages/Login';
+import Topbar from '../components/Topbar';
+import Dashboard from '../pages/Dashboard';
+import ConceptsIndex from '../pages/concepts/ConceptsIndex';
+import DataManagementIndex from '../pages/data-management/DataManagementIndex';
+import ThemeProvider from '../context/ThemeContext';
 import ActiveJobsContext from '../context/ActiveJobsContext';
+import { NavigationGuardProvider } from '../context/NavigationGuardContext';
+import useUnsavedChangesGuard from '../hooks/useUnsavedChangesGuard';
+import CommandPalette from '../components/CommandPalette';
+import { useToast } from '../ui/ToastProvider';
+import { clearQueryCache } from '../utils/queryCache';
 
 vi.mock('../context/ConnectionContext', () => ({
-  useConnections: () => ({ summary: { connectedCount: 0, totalCount: 0, list: [] } }),
+  useConnections: () => ({
+    summary: { connectedCount: 0, totalCount: 0, list: [], overallHealth: 'operational', offlineSystems: [] },
+    loading: false,
+    secondsAgo: 5,
+    fetchStatus: vi.fn(),
+    testSingle: vi.fn(),
+    testAll: vi.fn(),
+    testingAll: false,
+  }),
 }));
 
 const { STABLE_AUTH_CONTEXT } = vi.hoisted(() => {
@@ -40,6 +59,9 @@ const { STABLE_AUTH_CONTEXT } = vi.hoisted(() => {
       isViewer: false,
       isOperator: true,
       authHeader: stableAuthHeader,
+      login: vi.fn(async () => ({ ok: true })),
+      changePassword: vi.fn(async () => ({ ok: true })),
+      logout: vi.fn(),
     },
   };
 });
@@ -51,6 +73,7 @@ vi.mock('../context/AuthContext', () => ({
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  clearQueryCache();
 });
 
 describe('Enterprise SVG Charts', () => {
@@ -1597,6 +1620,316 @@ describe('FieldLabel short labels and (i) description tooltips', () => {
       await vi.waitFor(() => expect(submittedRedcap).toHaveLength(1));
       expect(submittedRedcap[0].org_unit).toBe('ALL');
       expect(submittedRedcap[0].org_unit_id).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+      cleanup();
+    }
+  });
+});
+
+describe('Modern UI/UX Enhancements (Login, Shell, Hubs, Dashboard)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it('modernizes Login with password peek toggle, autocomplete, theme switch, and translated rotation rules', async () => {
+    STABLE_AUTH_CONTEXT.login.mockResolvedValueOnce({ must_change_password: true });
+    render(
+      <ThemeProvider>
+        <I18nProvider>
+          <MemoryRouter>
+            <Login />
+          </MemoryRouter>
+        </I18nProvider>
+      </ThemeProvider>
+    );
+
+    const userField = screen.getByLabelText('Username');
+    const passField = screen.getByLabelText('Password');
+    expect(userField).toHaveAttribute('autocomplete', 'username');
+    expect(passField).toHaveAttribute('autocomplete', 'current-password');
+    expect(passField).toHaveAttribute('type', 'password');
+
+    // Toggle password visibility via built-in TextInput peek
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+    expect(passField).toHaveAttribute('type', 'text');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide password' }));
+    expect(passField).toHaveAttribute('type', 'password');
+
+    // Switch to forced password rotation -> shows live password rule checklist
+    fireEvent.change(userField, { target: { value: 'admin' } });
+    fireEvent.change(passField, { target: { value: 'temp1234' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    expect(await screen.findByText(/Password Change Required/i)).toBeInTheDocument();
+    expect(screen.getByText(/At least 8 characters/i)).toBeInTheDocument();
+    expect(screen.getByText(/Passwords match/i)).toBeInTheDocument();
+  });
+
+  it('de-clutters Topbar with Escape dismissal and persistent multi-group Sidebar with Data Management sections', () => {
+    const jobCtxValue = {
+      jobs: [{ id: 'j_1', action: 'O3 Sync', module: 'interop', status: 'running', progress: 42 }],
+      runningJobs: [{ id: 'j_1', action: 'O3 Sync', module: 'interop', status: 'running', progress: 42 }],
+      recentResumableJobs: [],
+      isTrayOpen: false,
+      toggleTray: vi.fn(),
+    };
+
+    render(
+      <ThemeProvider>
+        <I18nProvider>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <MemoryRouter initialEntries={['/data-management/cleaning']}>
+              <Topbar onMenuClick={vi.fn()} isCollapsed={false} onToggleCollapse={vi.fn()} />
+              <Sidebar
+                isMobileOpen={false}
+                setIsMobileOpen={vi.fn()}
+                isCollapsed={false}
+                setIsCollapsed={vi.fn()}
+                sidebarWidth={280}
+                onSidebarWidthChange={vi.fn()}
+              />
+            </MemoryRouter>
+          </ActiveJobsContext.Provider>
+        </I18nProvider>
+      </ThemeProvider>
+    );
+
+    // Topbar activity bell opens popover and dismisses cleanly with Escape
+    const bellBtn = screen.getByRole('button', { name: /Activity Notifications/i });
+    expect(bellBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(bellBtn);
+    expect(bellBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Recent Activity')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(bellBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Data Management submenu renders sectioned organization cleanly
+    expect(screen.getByText('Prepare')).toBeInTheDocument();
+    expect(screen.getByText('Export & Import')).toBeInTheDocument();
+    expect(screen.getByText('Sync & Link')).toBeInTheDocument();
+
+    // User can expand another section simultaneously without auto-closing Data Management
+    fireEvent.click(screen.getByRole('button', { name: /Toggle HMIS Reporting submenu/i }));
+    expect(screen.getByText('HMIS RMH Report (01.2)')).toBeInTheDocument();
+    expect(screen.getByText('Data Transformation')).toBeInTheDocument();
+  });
+
+  it('adds Hub module descriptions, authHeader in ConceptsIndex, and Quick Actions + collapsible ledger on Dashboard', async () => {
+    const origFetch = globalThis.fetch;
+    const seenAuthHeaders = [];
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/jobs')) {
+        seenAuthHeaders.push(opts?.headers?.Authorization || null);
+        return { ok: true, json: async () => [] };
+      }
+      if (u.includes('/api/dashboard/stats')) {
+        return {
+          ok: true,
+          json: async () => ({
+            job_stats: { total: 4, completed: 4 },
+            analytics: {
+              totals: { newborns_synced: 10, mothers_synced: 6, successful_records: 16, rejected_records: 0, success_rate_pct: 100 },
+              by_source: [],
+              daily: [{ date: '2026-12-12', newborns_synced: 10, mothers_synced: 6, successful: 16, rejected: 0, by_source: {} }],
+              pathways: [],
+              methods: [],
+            },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    try {
+      render(
+        <I18nProvider>
+          <MemoryRouter>
+            <ConceptsIndex />
+          </MemoryRouter>
+        </I18nProvider>
+      );
+      await vi.waitFor(() => expect(seenAuthHeaders.length).toBeGreaterThanOrEqual(1));
+      expect(seenAuthHeaders[0]).toBe('Bearer test-token');
+      expect(screen.getByText(/Bulk concept importer, Bahmni Forms 1\.0\/2\.0/i)).toBeInTheDocument();
+
+      cleanup();
+      render(
+        <I18nProvider>
+          <MemoryRouter>
+            <DataManagementIndex />
+          </MemoryRouter>
+        </I18nProvider>
+      );
+      // Search matches description text too
+      fireEvent.change(screen.getByPlaceholderText(/Search data management tools/i), {
+        target: { value: 'One-Row-Per-TEI' },
+      });
+      expect(screen.getByText('Data Transformation')).toBeInTheDocument();
+      expect(screen.queryByText('NCF to NID Sync')).not.toBeInTheDocument();
+
+      cleanup();
+      render(
+        <I18nProvider>
+          <MemoryRouter>
+            <Dashboard />
+          </MemoryRouter>
+        </I18nProvider>
+      );
+      expect(await screen.findByText(/Quick Actions/i)).toBeInTheDocument();
+      // Daily ledger starts collapsed to reduce scroll, and expands on click
+      const ledgerBtn = screen.getByRole('button', { name: /Daily Sync Breakdown Ledger/i });
+      expect(ledgerBtn).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(ledgerBtn);
+      expect(ledgerBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(localStorage.getItem('imnid_show_daily_ledger')).toBe('true');
+    } finally {
+      globalThis.fetch = origFetch;
+      cleanup();
+    }
+  });
+
+  it('supports SPA unsaved-changes confirmation modal, Command Palette quick actions & recent jobs, JobPanel stages, and top-right actionable Toasts', async () => {
+    // 1. SPA Unsaved Changes Guard intercepts Sidebar navigation with confirmation dialog
+    const DirtySettingsStub = () => {
+      useUnsavedChangesGuard(true, 'Unsaved DHIS2 password changes will be lost.');
+      return <div>Dirty Page</div>;
+    };
+
+    render(
+      <ThemeProvider>
+        <I18nProvider>
+          <MemoryRouter initialEntries={['/settings']}>
+            <NavigationGuardProvider>
+              <Sidebar
+                isMobileOpen={false}
+                setIsMobileOpen={vi.fn()}
+                isCollapsed={false}
+                setIsCollapsed={vi.fn()}
+                sidebarWidth={280}
+                onSidebarWidthChange={vi.fn()}
+              />
+              <DirtySettingsStub />
+            </NavigationGuardProvider>
+          </MemoryRouter>
+        </I18nProvider>
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('link', { name: /Dashboard/i }));
+    expect(await screen.findByText(/Unsaved Changes/i)).toBeInTheDocument();
+    expect(screen.getByText(/Unsaved DHIS2 password changes will be lost/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Stay & Keep Editing/i }));
+    expect(screen.queryByText(/Unsaved Changes/i)).not.toBeInTheDocument();
+
+    // 2. Command Palette executes Quick Actions (Switch Dark Mode) & matches Recent Jobs
+    cleanup();
+    const jobCtxValue = {
+      jobs: [{ id: 'job_9988', action: 'Bahmni Sync', module: 'interop_bahmni', status: 'completed' }],
+      runningJobs: [],
+      recentResumableJobs: [],
+      isTrayOpen: false,
+      toggleTray: vi.fn(),
+    };
+    const onClosePalette = vi.fn();
+    render(
+      <ThemeProvider>
+        <I18nProvider>
+          <ActiveJobsContext.Provider value={jobCtxValue}>
+            <MemoryRouter>
+              <CommandPalette isOpen onClose={onClosePalette} />
+            </MemoryRouter>
+          </ActiveJobsContext.Provider>
+        </I18nProvider>
+      </ThemeProvider>
+    );
+
+    const paletteInput = screen.getByPlaceholderText(/Search tools, jobs, or run quick actions/i);
+    expect(screen.getByText('Quick Actions')).toBeInTheDocument();
+    fireEvent.change(paletteInput, { target: { value: 'Dark Mode' } });
+    fireEvent.click(screen.getByText(/Switch to Dark Mode/i));
+    expect(onClosePalette).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    // Search matches recent job ID cleanly
+    fireEvent.change(paletteInput, { target: { value: 'job_9988' } });
+    expect(screen.getByText(/Bahmni Sync \(#job_9988\)/i)).toBeInTheDocument();
+
+    // 3. JobPanel renders 3-stage pipeline timeline & Top-Right Toast supports inline action without colliding with bottom-right tray
+    cleanup();
+    const ActionToastTrigger = () => {
+      const toast = useToast();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            toast.info('Sync finished cleanly.', 'Pipeline Complete', {
+              label: 'Inspect Result',
+              onClick: vi.fn(),
+            })
+          }
+        >
+          Fire Toast
+        </button>
+      );
+    };
+
+    render(
+      <ToastProvider>
+        <MemoryRouter>
+          <ActionToastTrigger />
+          <JobPanel
+            jobId="job_stage_1"
+            isStreaming
+            jobState={{ status: 'running', progress: 55, message: 'Transforming records...' }}
+            logs={['[INFO] Extracted 42 patients', '[INFO] Transforming rows']}
+            title="OpenMRS 3 Sync"
+          />
+        </MemoryRouter>
+      </ToastProvider>
+    );
+
+    expect(screen.getByText('Extract EMR')).toBeInTheDocument();
+    expect(screen.getByText('Transform & Map')).toBeInTheDocument();
+    expect(screen.getByText('Push to DHIS2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fire Toast' }));
+    const toastMsg = await screen.findByText('Sync finished cleanly.');
+    const toastViewport = toastMsg.closest('[aria-live="polite"]');
+    expect(toastViewport.className).toContain('top-20');
+    expect(toastViewport.className).not.toContain('bottom-4');
+    expect(screen.getByRole('button', { name: 'Inspect Result' })).toBeInTheDocument();
+
+    // 4. Fresh-install Dashboard (0 jobs) renders dismissible Quick Setup Guide
+    cleanup();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/api/dashboard/stats')) {
+        return {
+          ok: true,
+          json: async () => ({
+            job_stats: { total: 0, completed: 0 },
+            analytics: { totals: {}, by_source: [], daily: [], pathways: [], methods: [] },
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    try {
+      render(
+        <I18nProvider>
+          <MemoryRouter>
+            <Dashboard />
+          </MemoryRouter>
+        </I18nProvider>
+      );
+      expect(await screen.findByText(/Welcome to IMNID Hub — Quick Setup Guide/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.queryByText(/Welcome to IMNID Hub — Quick Setup Guide/i)).not.toBeInTheDocument();
+      expect(localStorage.getItem('imnid_setup_dismissed')).toBe('true');
     } finally {
       globalThis.fetch = origFetch;
       cleanup();

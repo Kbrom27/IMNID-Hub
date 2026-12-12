@@ -433,6 +433,7 @@ export const JobHistory = () => {
       {/* 1. Shared PageHeader without subtitle */}
       <PageHeader
         title={t('jobs.title', 'Job Monitor')}
+        subtitle="Inspect active, completed, failed, and resumable background syncs, exports, and live logs."
         breadcrumbs={[{ label: t('nav.overview', 'Overview'), to: '/' }, { label: t('jobs.title', 'Job Monitor') }]}
         actions={
           <div className="flex items-center gap-2">

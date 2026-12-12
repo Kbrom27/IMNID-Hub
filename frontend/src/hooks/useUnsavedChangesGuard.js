@@ -1,11 +1,22 @@
 import { useEffect } from 'react';
+import { useNavigationGuard } from '../context/NavigationGuardContext';
 
 /**
  * useUnsavedChangesGuard
- * Warns the user via the browser beforeunload prompt when navigating away or closing
- * the tab while unsaved form changes are pending.
+ * Protects against both browser tab closes (`beforeunload`) and in-app SPA navigation
+ * via NavigationGuardContext whenever unsaved changes are active.
  */
-export const useUnsavedChangesGuard = (isDirty, message = 'You have unsaved changes. Are you sure you want to leave?') => {
+export const useUnsavedChangesGuard = (
+  isDirty,
+  message = 'You have unsaved changes. Are you sure you want to leave?'
+) => {
+  const { setDirtyState } = useNavigationGuard();
+
+  useEffect(() => {
+    setDirtyState(Boolean(isDirty), message);
+    return () => setDirtyState(false);
+  }, [isDirty, message, setDirtyState]);
+
   useEffect(() => {
     if (!isDirty) return undefined;
     const handleBeforeUnload = (e) => {

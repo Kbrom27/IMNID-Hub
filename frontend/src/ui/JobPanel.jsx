@@ -45,6 +45,36 @@ function formatPanelText(val, fallback = '') {
   return String(val);
 }
 
+function deriveExecutionStages(title, status, progress, message, logs) {
+  const ctxText = `${title || ''} ${message || ''} ${(logs || []).slice(-10).join(' ')}`.toLowerCase();
+  let labels = ['Prepare', 'Execute', 'Finalize'];
+  if (/interop|openmrs|bahmni|sync/.test(ctxText)) {
+    labels = ['Extract EMR', 'Transform & Map', 'Push to DHIS2'];
+  } else if (/hmis|report|register/.test(ctxText)) {
+    labels = ['Extract Cases', 'Compute Tallies', 'Build Workbook'];
+  } else if (/redcap|nid|concept/.test(ctxText)) {
+    labels = ['Load Schema', 'Validate & Map', 'Commit Updates'];
+  }
+
+  let activeIdx = 0;
+  if (status === 'completed') {
+    activeIdx = 3;
+  } else if (progress >= 72 || /push|import|dhis2|commit|workbook|saving/.test(ctxText)) {
+    activeIdx = 2;
+  } else if (progress >= 32 || /transform|map|tall|validat/.test(ctxText)) {
+    activeIdx = 1;
+  }
+
+  return labels.map((label, idx) => {
+    let state = 'pending';
+    if (idx < activeIdx) state = 'done';
+    else if (idx === activeIdx) {
+      state = status === 'failed' ? 'failed' : status === 'completed' ? 'done' : 'active';
+    }
+    return { label, state };
+  });
+}
+
 /**
  * JobPanel Component
  * Standard execution status and live streaming panel for background jobs across all modules.
@@ -525,6 +555,45 @@ const JobPanel = ({
             </p>
           </div>
         )}
+
+        {/* Stage Execution Timeline */}
+        <div className="grid grid-cols-3 gap-2 pt-0.5">
+          {deriveExecutionStages(
+            title,
+            status,
+            progress,
+            safeJobState.message,
+            effectiveLogs
+          ).map((stg, idx) => (
+            <div
+              key={stg.label}
+              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+                stg.state === 'done'
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
+                  : stg.state === 'active'
+                  ? 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200'
+                  : stg.state === 'failed'
+                  ? 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200'
+                  : 'bg-slate-50 dark:bg-slate-850/40 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
+              }`}
+            >
+              <span
+                className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                  stg.state === 'done'
+                    ? 'bg-emerald-600 text-white'
+                    : stg.state === 'active'
+                    ? 'bg-teal-600 text-white animate-pulse'
+                    : stg.state === 'failed'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {stg.state === 'done' ? '✓' : stg.state === 'failed' ? '!' : idx + 1}
+              </span>
+              <span className="truncate">{stg.label}</span>
+            </div>
+          ))}
+        </div>
 
         {/* Progress & Status Message */}
         <div className="space-y-1.5">

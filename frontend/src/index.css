@@ -212,6 +212,43 @@
     outline: 2px solid transparent;
     outline-offset: 2px;
   }
+
+  /* Pure-CSS enter animations matching animate-in / fade-in / zoom / slide classes */
+  @keyframes imnidEnter {
+    from {
+      opacity: var(--tw-enter-opacity, 0);
+      transform: translate3d(var(--tw-enter-x, 0), var(--tw-enter-y, 0), 0) scale(var(--tw-enter-scale, 1));
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  .animate-in {
+    animation: imnidEnter var(--tw-animate-duration, 150ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .fade-in {
+    --tw-enter-opacity: 0;
+  }
+  .zoom-in-95 {
+    --tw-enter-scale: 0.96;
+  }
+  .slide-in-from-top-1 {
+    --tw-enter-y: -6px;
+  }
+  .slide-in-from-bottom-3 {
+    --tw-enter-y: 12px;
+  }
+  .duration-100 {
+    --tw-animate-duration: 100ms;
+  }
+  .duration-150 {
+    --tw-animate-duration: 150ms;
+  }
+  .duration-200 {
+    --tw-animate-duration: 200ms;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

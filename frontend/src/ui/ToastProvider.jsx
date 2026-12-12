@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 
 const ToastContext = createContext(null);
@@ -37,54 +37,119 @@ function formatToastMessage(val) {
 
 /**
  * ToastProvider & useToast
- * Non-blocking accessible toast notifications system replacing browser alert().
+ * Non-blocking stacked notifications anchored top-right (clear of bottom-right ActiveJobsTray)
+ * with pause-on-hover timers, bounded queue (max 4), and optional action button.
  */
 export const ToastProvider = ({ children }) => {
   const [toasts, setToasts] = useState([]);
+  const timersRef = useRef(new Map());
 
-  const addToast = useCallback((toast) => {
-    const id = Math.random().toString(36).substring(2, 9);
-    const newToast = {
-      id,
-      variant: toast.variant || 'info',
-      title: toast.title || null,
-      message: toast.message || '',
-      duration: toast.duration !== undefined ? toast.duration : 4500,
-    };
-
-    setToasts((prev) => [...prev, newToast]);
-
-    if (newToast.duration > 0) {
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, newToast.duration);
+  const clearToastTimer = useCallback((id) => {
+    const entry = timersRef.current.get(id);
+    if (entry?.timer) {
+      clearTimeout(entry.timer);
+      timersRef.current.delete(id);
     }
-
-    return id;
   }, []);
 
-  const removeToast = useCallback((id) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  const removeToast = useCallback(
+    (id) => {
+      clearToastTimer(id);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    },
+    [clearToastTimer]
+  );
+
+  const startTimer = useCallback(
+    (id, remainingMs) => {
+      if (!remainingMs || remainingMs <= 0) return;
+      clearToastTimer(id);
+      const startedAt = Date.now();
+      const timer = setTimeout(() => {
+        removeToast(id);
+      }, remainingMs);
+      timersRef.current.set(id, { timer, remainingMs, startedAt });
+    },
+    [clearToastTimer, removeToast]
+  );
+
+  const pauseTimer = useCallback(
+    (id) => {
+      const entry = timersRef.current.get(id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      const elapsed = Date.now() - entry.startedAt;
+      const nextRemaining = Math.max(400, entry.remainingMs - elapsed);
+      timersRef.current.set(id, { timer: null, remainingMs: nextRemaining, startedAt: 0 });
+    },
+    []
+  );
+
+  const resumeTimer = useCallback(
+    (id) => {
+      const entry = timersRef.current.get(id);
+      if (!entry || entry.timer) return;
+      startTimer(id, entry.remainingMs);
+    },
+    [startTimer]
+  );
+
+  useEffect(() => {
+    const refMap = timersRef.current;
+    return () => {
+      refMap.forEach((entry) => entry?.timer && clearTimeout(entry.timer));
+      refMap.clear();
+    };
   }, []);
 
-  const showToast = (messageOrObj, variant = 'info', title = null) => {
-    if (messageOrObj && typeof messageOrObj === 'object' && !(messageOrObj instanceof Error) && (messageOrObj.variant || messageOrObj.title)) {
-      const v = messageOrObj.variant === 'error' ? 'danger' : (messageOrObj.variant || 'info');
-      const msg = formatToastMessage(messageOrObj.message ?? messageOrObj.detail ?? messageOrObj.error ?? messageOrObj);
+  const addToast = useCallback(
+    (toast) => {
+      const id = Math.random().toString(36).substring(2, 9);
+      const duration = toast.duration !== undefined ? toast.duration : 4500;
+      const newToast = {
+        id,
+        variant: toast.variant || 'info',
+        title: toast.title || null,
+        message: toast.message || '',
+        action: toast.action || null,
+        duration,
+      };
+
+      setToasts((prev) => [...prev.slice(-3), newToast]);
+      if (duration > 0) {
+        startTimer(id, duration);
+      }
+      return id;
+    },
+    [startTimer]
+  );
+
+  const showToast = (messageOrObj, variant = 'info', title = null, action = null) => {
+    if (
+      messageOrObj &&
+      typeof messageOrObj === 'object' &&
+      !(messageOrObj instanceof Error) &&
+      (messageOrObj.variant || messageOrObj.title || messageOrObj.action)
+    ) {
+      const v = messageOrObj.variant === 'error' ? 'danger' : messageOrObj.variant || 'info';
+      const msg = formatToastMessage(
+        messageOrObj.message ?? messageOrObj.detail ?? messageOrObj.error ?? messageOrObj
+      );
       return addToast({ ...messageOrObj, message: msg, variant: v });
     }
     const v = variant === 'error' ? 'danger' : variant;
     const msg = formatToastMessage(messageOrObj);
-    return addToast({ variant: v, message: msg, title });
+    return addToast({ variant: v, message: msg, title, action });
   };
 
   const toast = {
     show: addToast,
     showToast,
-    success: (message, title) => addToast({ variant: 'success', message, title }),
-    error: (message, title) => addToast({ variant: 'danger', message, title, duration: 6000 }),
-    warning: (message, title) => addToast({ variant: 'warning', message, title }),
-    info: (message, title) => addToast({ variant: 'info', message, title }),
+    success: (message, title, action) => addToast({ variant: 'success', message, title, action }),
+    error: (message, title, action) =>
+      addToast({ variant: 'danger', message, title, action, duration: 6000 }),
+    warning: (message, title, action) => addToast({ variant: 'warning', message, title, action }),
+    info: (message, title, action) => addToast({ variant: 'info', message, title, action }),
     dismiss: removeToast,
   };
 
@@ -96,25 +161,27 @@ export const ToastProvider = ({ children }) => {
   };
 
   const borders = {
-    success: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-emerald-500 dark:border-l-emerald-400 bg-white dark:bg-slate-900',
-    danger: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-rose-500 dark:border-l-rose-400 bg-white dark:bg-slate-900',
-    warning: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-amber-500 dark:border-l-amber-400 bg-white dark:bg-slate-900',
-    info: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-sky-500 dark:border-l-sky-400 bg-white dark:bg-slate-900',
+    success: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-emerald-500 dark:border-l-emerald-400 bg-white/95 dark:bg-slate-900/95',
+    danger: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-rose-500 dark:border-l-rose-400 bg-white/95 dark:bg-slate-900/95',
+    warning: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-amber-500 dark:border-l-amber-400 bg-white/95 dark:bg-slate-900/95',
+    info: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-sky-500 dark:border-l-sky-400 bg-white/95 dark:bg-slate-900/95',
   };
 
   return (
     <ToastContext.Provider value={toast}>
       {children}
-      {/* Toast viewport */}
+      {/* Top-right stacked Toast viewport (never collides with bottom-right ActiveJobsTray) */}
       <div
         aria-live="polite"
-        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-3 sm:px-0"
+        className="fixed top-20 right-4 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-3 sm:px-0"
       >
         {toasts.map((t) => (
           <div
             key={t.id}
             role="status"
-            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-lg border shadow-lg transition-all animate-in slide-in-from-bottom-3 duration-200 ${
+            onMouseEnter={() => pauseTimer(t.id)}
+            onMouseLeave={() => resumeTimer(t.id)}
+            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl border backdrop-blur-sm shadow-xl transition-all animate-in fade-in slide-in-from-top-1 duration-150 ${
               borders[t.variant] || borders.info
             }`}
           >
@@ -128,12 +195,24 @@ export const ToastProvider = ({ children }) => {
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed break-words">
                 {t.message}
               </p>
+              {t.action?.label && typeof t.action.onClick === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    t.action.onClick();
+                    removeToast(t.id);
+                  }}
+                  className="mt-1.5 text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {t.action.label}
+                </button>
+              )}
             </div>
             <button
               type="button"
               onClick={() => removeToast(t.id)}
               aria-label="Dismiss notification"
-              className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+              className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -145,20 +224,19 @@ export const ToastProvider = ({ children }) => {
 };
 
 export const useToast = () => {
-  const context = useContext(ToastContext);
-  if (!context) {
-    // Fallback if rendered outside provider
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
     return {
-      show: (t) => console.log('Toast:', t),
-      showToast: (msg, variant, title) => console.log(`Toast [${variant}]:`, msg, title),
-      success: (msg) => console.log('Success:', msg),
-      error: (msg) => console.error('Error:', msg),
-      warning: (msg) => console.warn('Warning:', msg),
-      info: (msg) => console.info('Info:', msg),
+      show: () => {},
+      showToast: () => {},
+      success: () => {},
+      error: () => {},
+      warning: () => {},
+      info: () => {},
       dismiss: () => {},
     };
   }
-  return context;
+  return ctx;
 };
 
 export default ToastProvider;
