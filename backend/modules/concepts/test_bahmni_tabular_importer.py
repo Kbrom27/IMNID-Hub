@@ -186,9 +186,9 @@ class BahmniTabularImporterTests(unittest.TestCase):
             ui = merged_app["config"]["conceptSetUI"]
             self.assertIn("Vitals", ui)
             self.assertIn("Existing Hospital Concept", ui)
-            self.assertEqual(ui["LCG Observation"], {"allowAddMore": True, "isTabular": True})
-            self.assertEqual(ui["LCG Pulse"], {"required": True})
-            self.assertEqual(ui["LCG Companion"], {"dropdown": True})
+            self.assertEqual(ui["LCG Observation"], {"allowAddMore": True, "isTabular": False})
+            self.assertEqual(ui["LCG Woman"], {"isTabular": True})
+            self.assertEqual(ui["LCG Pulse"], {"required": True, "disableAddNotes": True})
             self.assertNotIn("conceptSetUI", ui)
             self.assertNotIn("Delivery summary", ui)
 
@@ -258,9 +258,10 @@ class BahmniTabularImporterTests(unittest.TestCase):
 
             self.assertEqual(res.exit_code, 0)
             merged_app = json.loads(Path(res.merged_app_path).read_text(encoding="utf-8"))
-            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Observation"], {"isTabular": True, "allowAddMore": True})
+            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Observation"], {"allowAddMore": True, "isTabular": False})
+            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Woman"], {"isTabular": True})
             self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Time of observation"], {"required": True})
-            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Companion"], {"dropdown": True})
+            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Pulse"], {"disableAddNotes": True})
 
             merged_dash = json.loads(Path(res.merged_dashboard_path).read_text(encoding="utf-8"))
             sections = merged_dash["general"]["sections"]

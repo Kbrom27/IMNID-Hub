@@ -336,57 +336,70 @@ def render_lcg_html_template() -> str:
       table-layout: fixed;
       background: #ffffff;
     }
-    table.imnid-lcg-table th,
-    table.imnid-lcg-table td {
-      border: 1px solid #94a3b8;
-      padding: 3px 4px;
-      text-align: center;
-      vertical-align: middle;
-      font-size: 11px;
+    .imnid-lcg-root table.imnid-lcg-table th,
+    .imnid-lcg-root table.imnid-lcg-table td {
+      border: 1px solid #94a3b8 !important;
+      padding: 3px 4px !important;
+      text-align: center !important;
+      vertical-align: middle !important;
+      font-size: 11px !important;
       word-wrap: break-word;
     }
-    .imnid-lcg-sec-col {
-      width: 26px;
-      background: #f1f5f9;
-      font-weight: 800;
-      font-size: 10px;
-      color: #0f4c5c;
+    .imnid-lcg-root table.imnid-lcg-table thead tr th {
+      background: #f1f5f9 !important;
+      color: #0f172a !important;
+      font-weight: 700 !important;
+    }
+    .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-sec-col {
+      width: 28px !important;
+      background: #f1f5f9 !important;
+      font-weight: 800 !important;
+      font-size: 9.5px !important;
+      color: #0f4c5c !important;
       writing-mode: vertical-rl;
       transform: rotate(180deg);
       letter-spacing: 0.6px;
       padding: 6px 2px !important;
+      white-space: nowrap;
     }
-    .imnid-lcg-param-col {
-      width: 122px;
+    .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-param-col,
+    .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-param-col {
+      width: 142px;
       text-align: left !important;
-      font-weight: 600;
-      background: #f8fafc;
-      padding-left: 6px !important;
+      font-weight: 600 !important;
+      background: #f8fafc !important;
+      color: #0f172a !important;
+      padding-left: 7px !important;
+      word-break: normal !important;
+      overflow-wrap: normal !important;
     }
-    .imnid-lcg-alert-col {
-      width: 72px;
-      background: #fef2f2;
-      color: #991b1b;
-      font-weight: 700;
+    .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-alert-col,
+    .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-alert-col {
+      width: 78px;
+      background: #fef2f2 !important;
+      color: #991b1b !important;
+      font-weight: 700 !important;
       font-size: 10px !important;
     }
-    .imnid-lcg-hr-col {
+    .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-hr-col,
+    .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-hr-col {
       width: 48px;
       cursor: pointer;
     }
-    .imnid-lcg-hr-col:hover {
-      background: #f0fdfa;
+    .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-hr-col:hover,
+    .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-hr-col:hover {
+      background: #f0fdfa !important;
     }
-    .imnid-lcg-stage-hdr-1 {
-      background: #0f766e;
-      color: #ffffff;
-      font-weight: 700;
+    .imnid-lcg-root table.imnid-lcg-table thead tr th.imnid-lcg-stage-hdr-1 {
+      background: #0f766e !important;
+      color: #ffffff !important;
+      font-weight: 700 !important;
       letter-spacing: 0.5px;
     }
-    .imnid-lcg-stage-hdr-2 {
-      background: #0369a1;
-      color: #ffffff;
-      font-weight: 700;
+    .imnid-lcg-root table.imnid-lcg-table thead tr th.imnid-lcg-stage-hdr-2 {
+      background: #0369a1 !important;
+      color: #ffffff !important;
+      font-weight: 700 !important;
       letter-spacing: 0.5px;
     }
     .imnid-lcg-stage-sep {
@@ -467,7 +480,7 @@ def render_lcg_html_template() -> str:
       flex-direction: column;
       overflow: hidden;
     }
-    .imnid-lcg-modal-hdr {
+    .imnid-lcg-root .imnid-lcg-modal-hdr {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -475,7 +488,7 @@ def render_lcg_html_template() -> str:
       background: #0f766e;
       color: #ffffff;
     }
-    .imnid-lcg-modal-hdr h4 { margin: 0; font-size: 14px; font-weight: 700; }
+    .imnid-lcg-root .imnid-lcg-modal-hdr h4 { margin: 0; font-size: 14px; font-weight: 700; color: #ffffff !important; }
     .imnid-lcg-modal-body {
       padding: 14px 16px;
       overflow-y: auto;
@@ -615,6 +628,12 @@ def render_lcg_html_template() -> str:
   <!-- Main WHO LCG Grid -->
   <div class="imnid-lcg-table-wrap">
     <table class="imnid-lcg-table">
+      <colgroup>
+        <col style="width:28px;" />
+        <col style="width:142px;" />
+        <col style="width:78px;" />
+        <col ng-repeat="slot in lcg.allSlots track by slot.uid" style="width:48px;" />
+      </colgroup>
       <thead>
         <tr>
           <th colspan="2" class="imnid-lcg-param-col">Time</th>
@@ -1293,15 +1312,17 @@ def render_lcg_custom_control_block(
     }}
 
     function toLocalInputValue(dateObj) {{
-        var dt = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();
-        var pad = function (n) {{ return (n < 10 ? '0' : '') + n; }};
-        return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()) +
-            'T' + pad(dt.getHours()) + ':' + pad(dt.getMinutes());
+        // AngularJS 1.4.x <input type="datetime-local"> strictly requires a Date object (with seconds/ms = 0), NOT a string!
+        if (dateObj === null || dateObj === undefined || dateObj === '') return null;
+        var dt = (dateObj instanceof Date) ? new Date(dateObj.getTime()) : new Date(dateObj);
+        if (isNaN(dt.getTime())) return null;
+        dt.setSeconds(0, 0);
+        return dt;
     }}
 
     function fromLocalInputToOpenmrs(val) {{
         if (!val) return null;
-        var dt = new Date(val);
+        var dt = (val instanceof Date) ? val : new Date(val);
         if (isNaN(dt.getTime())) return null;
         return dt.toISOString().replace('Z', '+0000');
     }}
@@ -1713,9 +1734,9 @@ def render_lcg_custom_control_block(
                     ctrl.errorMessage = '';
                     ctrl.headerDraft = {{
                         parity: ctrl.header.parity !== '' ? Number(ctrl.header.parity) : '',
-                        labour_onset_input: ctrl.header.labour_onset ? toLocalInputValue(new Date(ctrl.header.labour_onset)) : '',
-                        active_diagnosis_input: ctrl.header.active_diagnosis ? toLocalInputValue(new Date(ctrl.header.active_diagnosis)) : '',
-                        ruptured_membranes_input: ctrl.header.ruptured_membranes ? toLocalInputValue(new Date(ctrl.header.ruptured_membranes)) : '',
+                        labour_onset_input: ctrl.header.labour_onset ? toLocalInputValue(ctrl.header.labour_onset) : null,
+                        active_diagnosis_input: ctrl.header.active_diagnosis ? toLocalInputValue(ctrl.header.active_diagnosis) : null,
+                        ruptured_membranes_input: ctrl.header.ruptured_membranes ? toLocalInputValue(ctrl.header.ruptured_membranes) : null,
                         risk_factors: ctrl.header.risk_factors || ''
                     }};
                     ctrl.showHeaderModal = true;

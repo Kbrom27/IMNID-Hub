@@ -417,6 +417,40 @@ def ensure_tabular_row_sets(rows: List[bci.Row]) -> List[str]:
     return wrapped_names
 
 
+def _direct_child_sets(rec: bci.Rec, plan: bci.Plan) -> List[bci.Rec]:
+    """Return direct child ConvSets of `rec` (excluding self-references)."""
+    c = plan.canon(rec)
+    out: List[bci.Rec] = []
+    seen: Set[int] = {c.rid}
+    for ref in c.final_refs:
+        if ref.rec is None:
+            continue
+        ch = plan.canon(ref.rec)
+        if ch.kind == "set" and ch.rid not in seen:
+            seen.add(ch.rid)
+            out.append(ch)
+    return out
+
+
+def _collect_flat_leaf_child_sets(rec: bci.Rec, plan: bci.Plan, visited: Optional[Set[int]] = None) -> List[bci.Rec]:
+    """Return all descendant ConvSets under `rec` whose direct children are ONLY leaf concepts
+    (so Bahmni 0.93's native `isTabular: true` renders each as a clean 1-level horizontal table
+    instead of stacking multi-field sub-sections inside narrow columns)."""
+    if visited is None:
+        visited = set()
+    c = plan.canon(rec)
+    if c.rid in visited:
+        return []
+    visited.add(c.rid)
+    sub_sets = _direct_child_sets(c, plan)
+    if not sub_sets:
+        return [c]
+    flat_sets: List[bci.Rec] = []
+    for sub in sub_sets:
+        flat_sets.extend(_collect_flat_leaf_child_sets(sub, plan, visited))
+    return flat_sets
+
+
 def _find_repeating_obs_set(form_rec: bci.Rec, plan: bci.Plan) -> Optional[bci.Rec]:
     """Identify the repeating observation child set inside a top-level form (if any)."""
     form_c = plan.canon(form_rec)
@@ -491,16 +525,33 @@ def synthesize_tabular_configs_from_plan(
         if need_ui:
             is_child_set = (rep_set is not None and rep_set.rid != form_rec.rid)
             if enable_native_tabular_obs and is_child_set:
-                synth_ui[target_set.final_name] = {"isTabular": True, "allowAddMore": True}
+                nested_children = _direct_child_sets(target_set, plan)
+                if not nested_children:
+                    # Flat repeating row set (e.g. PREECLAMPSIA CHART Section, Fluid Balance Chart Section)
+                    synth_ui[target_set.final_name] = {"isTabular": True, "allowAddMore": True}
+                    tabular_targets = [target_set]
+                else:
+                    # Hierarchical repeating block (e.g. LCG Observation -> 6 sub-sections):
+                    # keep outer block as repeatable `+ Add Section` and make each flat sub-section tabular!
+                    synth_ui[target_set.final_name] = {"allowAddMore": True, "isTabular": False}
+                    tabular_targets = _collect_flat_leaf_child_sets(target_set, plan)
+                    for ft in tabular_targets:
+                        if ft.rid != target_set.rid:
+                            synth_ui[ft.final_name] = {"isTabular": True}
+                for tt in tabular_targets:
+                    for lf in _collect_leaf_concepts_in_order(tt, plan):
+                        if not lf.final_name:
+                            continue
+                        cfg_lf = synth_ui.setdefault(lf.final_name, {})
+                        cfg_lf["disableAddNotes"] = True
+                        if lf.dtype == "Coded" and not any(
+                            cfg_lf.get(fl) for fl in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
+                        ):
+                            cfg_lf["dropdown"] = True
             else:
                 synth_ui[target_set.final_name] = {"allowAddMore": True}
             if group_by_concept:
-                synth_ui[group_by_concept] = {"required": True}
-            # Compact dropdowns for Coded concepts inside tabular rows so cells fit cleanly
-            if enable_native_tabular_obs and is_child_set:
-                for lf in leaves:
-                    if lf.dtype == "Coded" and lf.final_name and lf.final_name not in synth_ui:
-                        synth_ui[lf.final_name] = {"dropdown": True}
+                synth_ui.setdefault(group_by_concept, {})["required"] = True
 
         if need_dashboard and leaf_names:
             title = form_rec.row.short or form_rec.final_name
@@ -1143,10 +1194,15 @@ def run_tabular_import(
     )
 
     # Upgrade child repeating sets in conceptSetUI with Bahmni 0.93's native `isTabular: true`
-    # (+ compact `dropdown: true` on coded cells) even when using legacy package snippets like LCG
+    # - Flat repeating child sets (only leaf children) get `isTabular: True, allowAddMore: True`.
+    # - Nested repeating child sets (like LCG Observation -> 6 sub-sections) keep `allowAddMore: True, isTabular: False`
+    #   and place `isTabular: True` on each flat leaf sub-section instead so sub-forms never stack in skinny columns!
+    # - All leaf cells inside tabular rows get `disableAddNotes: True` (+ compact `dropdown: True` on Coded leaves).
     if enable_native_tabular_obs and struct_plan is not None:
-        child_rep_names: Set[str] = set()
-        tabular_coded_leaves: List[str] = []
+        flat_repeating_names: Set[str] = set()
+        nested_repeating_names: Set[str] = set()
+        flat_subsection_names: Set[str] = set()
+        tabular_leaf_entries: List[Tuple[str, str]] = []  # (final_name, dtype)
         seen_fids: Set[int] = set()
         for r in struct_plan.recs:
             if not r.is_form:
@@ -1158,26 +1214,60 @@ def run_tabular_import(
             rep_s = _find_repeating_obs_set(fc, struct_plan)
             if rep_s is not None and rep_s.rid != fc.rid:
                 final_rep = rename_map.get(bci.norm(rep_s.final_name), rep_s.final_name)
-                child_rep_names.add(final_rep)
-                for lf in _collect_leaf_concepts_in_order(rep_s, struct_plan):
-                    if lf.dtype == "Coded" and lf.final_name:
-                        tabular_coded_leaves.append(rename_map.get(bci.norm(lf.final_name), lf.final_name))
+                nested_kids = _direct_child_sets(rep_s, struct_plan)
+                if not nested_kids:
+                    flat_repeating_names.add(final_rep)
+                    tab_targets = [rep_s]
+                else:
+                    nested_repeating_names.add(final_rep)
+                    tab_targets = [
+                        ft for ft in _collect_flat_leaf_child_sets(rep_s, struct_plan)
+                        if ft.rid != rep_s.rid
+                    ]
+                    for ft in tab_targets:
+                        flat_subsection_names.add(rename_map.get(bci.norm(ft.final_name), ft.final_name))
+                for tt in tab_targets:
+                    for lf in _collect_leaf_concepts_in_order(tt, struct_plan):
+                        if lf.final_name:
+                            tabular_leaf_entries.append((
+                                rename_map.get(bci.norm(lf.final_name), lf.final_name),
+                                str(lf.dtype or ""),
+                            ))
 
-        for rep_nm in child_rep_names:
+        for rep_nm in flat_repeating_names:
             cur_cfg = adapted_ui.get(rep_nm)
             if isinstance(cur_cfg, dict):
                 cur_cfg["isTabular"] = True
                 cur_cfg.setdefault("allowAddMore", True)
             else:
                 adapted_ui[rep_nm] = {"isTabular": True, "allowAddMore": True}
-        for coded_nm in tabular_coded_leaves:
-            cur_c = adapted_ui.get(coded_nm)
+
+        for nested_nm in nested_repeating_names:
+            cur_cfg = adapted_ui.get(nested_nm)
+            if isinstance(cur_cfg, dict):
+                cur_cfg["allowAddMore"] = True
+                cur_cfg["isTabular"] = False
+            else:
+                adapted_ui[nested_nm] = {"allowAddMore": True, "isTabular": False}
+
+        for sub_nm in flat_subsection_names:
+            cur_sub = adapted_ui.get(sub_nm)
+            if isinstance(cur_sub, dict):
+                cur_sub["isTabular"] = True
+            else:
+                adapted_ui[sub_nm] = {"isTabular": True}
+
+        for leaf_nm, leaf_dt in tabular_leaf_entries:
+            cur_c = adapted_ui.get(leaf_nm)
             if cur_c is None:
-                adapted_ui[coded_nm] = {"dropdown": True}
-            elif isinstance(cur_c, dict) and not any(
-                cur_c.get(flag) for flag in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
-            ):
-                cur_c["dropdown"] = True
+                cur_c = {}
+                adapted_ui[leaf_nm] = cur_c
+            if isinstance(cur_c, dict):
+                cur_c["disableAddNotes"] = True
+                if leaf_dt == "Coded" and not any(
+                    cur_c.get(flag) for flag in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
+                ):
+                    cur_c["dropdown"] = True
 
     # 3b. Generate Interactive HTML/JS Custom Display Control + Valid Forms 2.0 Bundles (for BOTH WHO LCG & ALL Other Tabular Forms!)
     cdc_dir = os.path.join(config_dir, "customDisplayControl")
@@ -1332,22 +1422,44 @@ def run_tabular_import(
                     live_row_nm = str(schema.get("rowSetName") or "").strip()
                     live_form_nm = str(schema.get("formName") or "").strip()
                     if enable_native_tabular_obs and live_row_nm and bci.norm(live_row_nm) != bci.norm(live_form_nm):
-                        cur_r = adapted_ui.get(live_row_nm)
-                        if isinstance(cur_r, dict):
-                            cur_r["isTabular"] = True
-                            cur_r.setdefault("allowAddMore", True)
+                        nested_sec_names = [
+                            str(col["section"]).strip()
+                            for col in (schema.get("columns") or [])
+                            if col.get("section") and str(col["section"]).strip()
+                        ]
+                        if nested_sec_names:
+                            cur_r = adapted_ui.get(live_row_nm)
+                            if isinstance(cur_r, dict):
+                                cur_r["allowAddMore"] = True
+                                cur_r["isTabular"] = False
+                            else:
+                                adapted_ui[live_row_nm] = {"allowAddMore": True, "isTabular": False}
+                            for snm in dict.fromkeys(nested_sec_names):
+                                cur_s = adapted_ui.get(snm)
+                                if isinstance(cur_s, dict):
+                                    cur_s["isTabular"] = True
+                                else:
+                                    adapted_ui[snm] = {"isTabular": True}
                         else:
-                            adapted_ui[live_row_nm] = {"isTabular": True, "allowAddMore": True}
+                            cur_r = adapted_ui.get(live_row_nm)
+                            if isinstance(cur_r, dict):
+                                cur_r["isTabular"] = True
+                                cur_r.setdefault("allowAddMore", True)
+                            else:
+                                adapted_ui[live_row_nm] = {"isTabular": True, "allowAddMore": True}
                         for col in (schema.get("columns") or []):
-                            if col.get("datatype") == "Coded" and col.get("name"):
+                            if col.get("name"):
                                 cname = str(col["name"])
                                 cur_cc = adapted_ui.get(cname)
                                 if cur_cc is None:
-                                    adapted_ui[cname] = {"dropdown": True}
-                                elif isinstance(cur_cc, dict) and not any(
-                                    cur_cc.get(fl) for fl in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
-                                ):
-                                    cur_cc["dropdown"] = True
+                                    cur_cc = {}
+                                    adapted_ui[cname] = cur_cc
+                                if isinstance(cur_cc, dict):
+                                    cur_cc["disableAddNotes"] = True
+                                    if col.get("datatype") == "Coded" and not any(
+                                        cur_cc.get(fl) for fl in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
+                                    ):
+                                        cur_cc["dropdown"] = True
 
         if generic_schemas:
             os.makedirs(forms2_dir, exist_ok=True)

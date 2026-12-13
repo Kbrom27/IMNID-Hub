@@ -587,46 +587,56 @@ def build_generic_tabular_dashboard_section(
 
 
 # Clean scoped CSS injected once into Bahmni Clinical so native `isTabular: true`
-# tables in Consultation -> Observations scroll horizontally cleanly and have crisp borders.
+# tables in Consultation -> Observations scroll horizontally cleanly on their wrapper div,
+# keep readable select/input widths, hide redundant comment clutter, and have crisp borders.
 NATIVE_TABULAR_OBS_CSS = """
-.observations-tab fieldset.leaf-observation-node > div > table {
-  display: block;
+.observations-tab fieldset.leaf-observation-node > div {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  overflow-y: visible;
+  margin-bottom: 10px;
+}
+.observations-tab fieldset.leaf-observation-node > div > table {
+  display: table !important;
+  width: 100%;
   border-collapse: collapse;
   background: #ffffff;
   border: 1px solid #cbd5e1;
   border-radius: 4px;
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 .observations-tab fieldset.leaf-observation-node > div > table caption {
   display: table-caption;
+  caption-side: top;
   font-size: 13px;
   font-weight: 700;
   color: #0f4c5c;
-  padding: 6px 8px;
+  padding: 6px 10px;
   background: #f1f5f9;
-  border-bottom: 1px solid #cbd5e1;
+  border: 1px solid #cbd5e1;
+  border-bottom: none;
   text-align: left;
 }
-.observations-tab fieldset.leaf-observation-node > div > table th {
-  background: #f8fafc;
-  color: #1e293b;
-  font-size: 11px;
-  font-weight: 700;
-  border: 1px solid #cbd5e1;
-  padding: 6px 8px;
-  min-width: 115px;
-  vertical-align: middle;
-  text-align: left;
+.observations-tab fieldset.leaf-observation-node > div > table thead tr th {
+  background: #f8fafc !important;
+  color: #0f172a !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  border: 1px solid #cbd5e1 !important;
+  padding: 6px 8px !important;
+  min-width: 128px;
+  vertical-align: middle !important;
+  text-align: left !important;
   white-space: normal;
+  line-height: 1.3;
 }
 .observations-tab fieldset.leaf-observation-node > div > table td {
-  border: 1px solid #cbd5e1;
-  padding: 5px 6px;
-  min-width: 115px;
-  vertical-align: top;
-  background: #ffffff;
+  border: 1px solid #cbd5e1 !important;
+  padding: 6px 7px !important;
+  min-width: 128px;
+  vertical-align: top !important;
+  background: #ffffff !important;
 }
 .observations-tab fieldset.leaf-observation-node > div > table td .field-value,
 .observations-tab fieldset.leaf-observation-node > div > table td input,
@@ -634,14 +644,12 @@ NATIVE_TABULAR_OBS_CSS = """
 .observations-tab fieldset.leaf-observation-node > div > table td textarea {
   width: 100% !important;
   max-width: 100% !important;
-  min-width: 85px;
+  min-width: 116px !important;
   box-sizing: border-box;
   float: none !important;
-}
-.observations-tab fieldset.leaf-observation-node > div > table td .form-group {
   margin: 0 !important;
-  padding: 0 !important;
 }
+.observations-tab fieldset.leaf-observation-node > div > table td .form-group,
 .observations-tab fieldset.leaf-observation-node > div > table td .form-field {
   margin: 0 0 4px 0 !important;
   padding: 0 !important;
@@ -651,8 +659,19 @@ NATIVE_TABULAR_OBS_CSS = """
   float: none !important;
   display: block;
   text-align: left !important;
-  font-size: 10px;
-  margin-bottom: 2px;
+  font-size: 11px;
+  margin-bottom: 3px;
+}
+.observations-tab fieldset.leaf-observation-node > div > table td .concept-set-description {
+  display: none !important;
+}
+.observations-tab fieldset.leaf-observation-node > div > table td .comment-toggle {
+  margin-top: 2px;
+  padding: 2px 6px;
+  height: auto;
+}
+.observations-tab fieldset.leaf-observation-node > div > table td:last-child .add-more-btn {
+  white-space: nowrap;
 }
 """.strip()
 
@@ -735,11 +754,12 @@ def render_generic_tabular_html_template() -> str:
       vertical-align: middle;
       text-align: left;
     }
-    table.imnid-tab-table thead th {
-      background: #0f766e;
-      color: #ffffff;
-      font-weight: 700;
+    .imnid-tab-root table.imnid-tab-table thead tr th {
+      background: #0f766e !important;
+      color: #ffffff !important;
+      font-weight: 700 !important;
       white-space: nowrap;
+      border-color: #0d9488 !important;
     }
     table.imnid-tab-table tbody tr:nth-child(even) td { background: #f8fafc; }
     table.imnid-tab-table tbody tr:hover td { background: #f0fdfa; }
@@ -800,7 +820,7 @@ def render_generic_tabular_html_template() -> str:
       flex-direction: column;
       overflow: hidden;
     }
-    .imnid-tab-modal-hdr {
+    .imnid-tab-root .imnid-tab-modal-hdr {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -808,7 +828,7 @@ def render_generic_tabular_html_template() -> str:
       background: #0f766e;
       color: #ffffff;
     }
-    .imnid-tab-modal-hdr h4 { margin: 0; font-size: 14px; font-weight: 700; }
+    .imnid-tab-root .imnid-tab-modal-hdr h4 { margin: 0; font-size: 14px; font-weight: 700; color: #ffffff !important; }
     .imnid-tab-modal-body {
       padding: 14px 16px;
       overflow-y: auto;
@@ -1103,12 +1123,25 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
         return (n < 10 ? '0' : '') + n;
     }}
 
-    function toLocalDatetimeInput(v) {{
-        if (!v) return '';
-        var d = (v instanceof Date) ? v : new Date(v);
-        if (isNaN(d.getTime())) return '';
-        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
-            'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    function toLocalDatetimeModel(v) {{
+        // AngularJS 1.4.x <input type="datetime-local"> requires a Date instance (seconds/ms = 0), NOT a string!
+        if (!v) return null;
+        var d = (v instanceof Date) ? new Date(v.getTime()) : new Date(v);
+        if (isNaN(d.getTime())) return null;
+        d.setSeconds(0, 0);
+        return d;
+    }}
+
+    function toDateModel(v) {{
+        // AngularJS 1.4.x <input type="date"> requires a Date instance (local midnight), NOT a string!
+        if (!v) return null;
+        if (typeof v === 'string') {{
+            var m = v.trim().match(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})/);
+            if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+        }}
+        var d = (v instanceof Date) ? new Date(v.getTime()) : new Date(v);
+        if (isNaN(d.getTime())) return null;
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
     }}
 
     function toDateInput(v) {{
@@ -1555,14 +1588,14 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
                     (schema.columns || []).forEach(function (col) {{
                         var raw = entry && entry.values ? entry.values[col.key] : undefined;
                         if (raw !== undefined && raw !== null && raw !== '') {{
-                            if (col.datatype === 'Datetime') vals[col.key] = toLocalDatetimeInput(raw);
-                            else if (col.datatype === 'Date') vals[col.key] = toDateInput(raw);
+                            if (col.datatype === 'Datetime') vals[col.key] = toLocalDatetimeModel(raw);
+                            else if (col.datatype === 'Date') vals[col.key] = toDateModel(raw);
                             else if (col.datatype === 'Numeric') vals[col.key] = Number(raw);
                             else vals[col.key] = String(raw);
                         }} else if (!entry && col.key === schema.timeColumnKey) {{
-                            vals[col.key] = col.datatype === 'Date' ? toDateInput(new Date()) : toLocalDatetimeInput(new Date());
+                            vals[col.key] = col.datatype === 'Date' ? toDateModel(new Date()) : toLocalDatetimeModel(new Date());
                         }} else {{
-                            vals[col.key] = '';
+                            vals[col.key] = (col.datatype === 'Datetime' || col.datatype === 'Date') ? null : '';
                         }}
                     }});
                     ctrl.draft = {{
@@ -1579,12 +1612,12 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
                     (schema.headerFields || []).forEach(function (hf) {{
                         var raw = ctrl.headerValues[hf.key];
                         if (raw !== undefined && raw !== null && raw !== '') {{
-                            if (hf.datatype === 'Datetime') hd[hf.key] = toLocalDatetimeInput(raw);
-                            else if (hf.datatype === 'Date') hd[hf.key] = toDateInput(raw);
+                            if (hf.datatype === 'Datetime') hd[hf.key] = toLocalDatetimeModel(raw);
+                            else if (hf.datatype === 'Date') hd[hf.key] = toDateModel(raw);
                             else if (hf.datatype === 'Numeric') hd[hf.key] = Number(raw);
                             else hd[hf.key] = String(raw);
                         }} else {{
-                            hd[hf.key] = '';
+                            hd[hf.key] = (hf.datatype === 'Datetime' || hf.datatype === 'Date') ? null : '';
                         }}
                     }});
                     ctrl.headerDraft = hd;

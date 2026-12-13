@@ -199,10 +199,26 @@ console.log(JSON.stringify({
             self.assertIn("<who-labour-care-guide", lcg_sec["config"]["template"])
             self.assertIn("patient='patient'", lcg_sec["config"]["template"])
             self.assertEqual(lcg_sec["config"]["conceptMap"]["urine_acetone"]["uuid"], "89abf10f-7ef9-5bbb-bd84-72d385c6c9a4")
-            # Native Observations table enabled on LCG Observation + valid Form Builder import envelope created
+            # Native Observations table: LCG Observation is a nested container -> keep allowAddMore=True, isTabular=False;
+            # enable isTabular=True on its 6 flat leaf sub-sections + disableAddNotes=True on leaf cells!
             merged_app1 = json.loads(Path(res1.merged_app_path).read_text(encoding="utf-8"))
-            self.assertTrue(merged_app1["config"]["conceptSetUI"]["LCG Observation"].get("isTabular"))
-            self.assertTrue(merged_app1["config"]["conceptSetUI"]["LCG Observation"].get("allowAddMore"))
+            ui1 = merged_app1["config"]["conceptSetUI"]
+            self.assertFalse(ui1["LCG Observation"].get("isTabular"))
+            self.assertTrue(ui1["LCG Observation"].get("allowAddMore"))
+            for sub in ("LCG Supportive Care", "LCG Baby", "LCG Woman", "LCG Labour Progress", "LCG Medication", "LCG Shared Decision-Making"):
+                self.assertEqual(ui1[sub], {"isTabular": True})
+            self.assertTrue(ui1["LCG Companion"].get("dropdown"))
+            self.assertTrue(ui1["LCG Companion"].get("disableAddNotes"))
+            # Verify embedded LCG HTML template fixes (<colgroup>, stage header !important, modal h4 white !important)
+            lcg_html_txt = Path(res1.lcg_html_path).read_text(encoding="utf-8")
+            self.assertIn("<colgroup>", lcg_html_txt)
+            self.assertIn("th.imnid-lcg-stage-hdr-1", lcg_html_txt)
+            self.assertIn(".imnid-lcg-modal-hdr h4", lcg_html_txt)
+            self.assertIn("color: #ffffff !important;", lcg_html_txt)
+            # Verify AngularJS 1.4.9 datefmt fix: toLocalInputValue returns a Date object (not a string!)
+            lcg_js_txt = Path(res1.lcg_custom_js_path).read_text(encoding="utf-8")
+            self.assertIn("dt.setSeconds(0, 0);", lcg_js_txt)
+            self.assertIn("return dt;", lcg_js_txt)
             self.assertTrue(res1.forms2_import_paths and os.path.isfile(res1.forms2_import_paths[0]))
             f2_env = json.loads(Path(res1.forms2_import_paths[0]).read_text(encoding="utf-8"))
             self.assertIn("formJson", f2_env)
@@ -353,11 +369,12 @@ console.log(JSON.stringify({
             # 1. Auto-wrapped flat form into inner repeating Section set
             self.assertEqual(res.wrapped_row_sets, ["Fluid Balance Chart Section"])
 
-            # 2. app.json enables native Bahmni isTabular + allowAddMore + compact dropdown for coded cell
+            # 2. app.json enables native Bahmni isTabular + allowAddMore on flat row set + compact dropdown & disableAddNotes
             merged_app = json.loads(Path(res.merged_app_path).read_text(encoding="utf-8"))
             ui = merged_app["config"]["conceptSetUI"]
             self.assertEqual(ui["Fluid Balance Chart Section"], {"isTabular": True, "allowAddMore": True})
-            self.assertEqual(ui["FB Route"], {"dropdown": True})
+            self.assertEqual(ui["FB Route"], {"disableAddNotes": True, "dropdown": True})
+            self.assertTrue(ui["FB Intake ml"].get("disableAddNotes"))
 
             # 3. dashboard.json creates VISIBLE dedicated tab (displayByDefault: true) with <imnid-tabular-form>
             merged_dash = json.loads(Path(res.merged_dashboard_path).read_text(encoding="utf-8"))
