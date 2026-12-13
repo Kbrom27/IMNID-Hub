@@ -2,6 +2,7 @@
 @import '@fontsource/plus-jakarta-sans/500.css';
 @import '@fontsource/plus-jakarta-sans/600.css';
 @import '@fontsource/plus-jakarta-sans/700.css';
+@import '@fontsource/plus-jakarta-sans/800.css';
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
 
@@ -16,18 +17,18 @@
   --radius-lg: 12px;
   --radius-xl: 14px;
 
-  /* Shadows scale - refined for crisp card boundaries */
-  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.04);
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.06), 0 2px 4px -2px rgb(0 0 0 / 0.04);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04);
+  /* Shadows scale - refined luminous depth */
+  --shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.04);
+  --shadow-md: 0 4px 12px -2px rgb(15 23 42 / 0.06), 0 2px 4px -2px rgb(15 23 42 / 0.04);
+  --shadow-lg: 0 12px 28px -6px rgb(15 23 42 / 0.10), 0 4px 10px -4px rgb(15 23 42 / 0.05);
 
-  /* Light Theme Surfaces & Text (WCAG AA compliant) */
-  --bg-app: #f8fafc;
+  /* Light Theme Surfaces & Text (Luminous Health-Tech) */
+  --bg-app: #f3f6fa;
   --bg-surface: #ffffff;
-  --bg-surface-hover: #f1f5f9;
-  --bg-muted: #f8fafc;
+  --bg-surface-hover: #f8fafc;
+  --bg-muted: #f1f5f9;
 
-  --border-subtle: #f1f5f9;
+  --border-subtle: #eef2f7;
   --border-default: #e2e8f0;
   --border-strong: #cbd5e1;
 
@@ -62,10 +63,10 @@
 
 /* Dark Theme via class or data-theme */
 .dark, [data-theme="dark"] {
-  --bg-app: #090d16;
-  --bg-surface: #0f172a;
-  --bg-surface-hover: #1e293b;
-  --bg-muted: #172033;
+  --bg-app: #070b14;
+  --bg-surface: #0e1525;
+  --bg-surface-hover: #172236;
+  --bg-muted: #131c2e;
 
   --border-subtle: #1e293b;
   --border-default: #334155;
@@ -98,10 +99,10 @@
 
 @layer base {
   html {
-    font-size: 14px;
+    font-size: 15px;
     color: var(--text-primary);
     background-color: var(--bg-app);
-    letter-spacing: normal;
+    letter-spacing: -0.005em;
     word-spacing: normal;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
@@ -114,7 +115,7 @@
     background-color: var(--bg-app);
     line-height: 1.5;
     font-size: 14px;
-    letter-spacing: normal;
+    letter-spacing: -0.005em;
     word-spacing: normal;
   }
 
@@ -189,21 +190,45 @@
   letter-spacing: 0;
 }
 
+/* Luminous ambient canvas & surface helpers */
+.imnid-app-canvas {
+  background-color: var(--bg-app);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 18% -10%, rgba(20, 184, 166, 0.065), transparent 55%),
+    radial-gradient(ellipse 65% 45% at 88% 0%, rgba(56, 189, 248, 0.055), transparent 52%);
+}
+.dark .imnid-app-canvas {
+  background-color: var(--bg-app);
+  background-image:
+    radial-gradient(ellipse 75% 45% at 20% -10%, rgba(20, 184, 166, 0.09), transparent 55%),
+    radial-gradient(ellipse 60% 45% at 85% 0%, rgba(56, 189, 248, 0.06), transparent 52%);
+}
+
+.imnid-dot-grid {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.imnid-dot-grid-light {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.06) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
 /* Operation health badges & cards elevation helpers */
 .hub-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-default);
-  box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.04), 0 1px 2px -1px rgb(0 0 0 / 0.04);
-  border-radius: 12px;
+  box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 6px 20px -6px rgb(15 23 42 / 0.06);
+  border-radius: 16px;
 }
 .dark .hub-card {
-  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.35);
+  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.05), 0 6px 22px -6px rgb(0 0 0 / 0.5);
 }
 .hub-card:hover {
-  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.06), 0 2px 4px -2px rgb(0 0 0 / 0.04);
+  box-shadow: 0 6px 16px -4px rgb(15 23 42 / 0.08), 0 14px 32px -10px rgb(15 23 42 / 0.12);
 }
 .dark .hub-card:hover {
-  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 4px 10px -1px rgb(0 0 0 / 0.45);
+  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.08), 0 10px 28px -6px rgb(0 0 0 / 0.6);
 }
 
 @layer utilities {
@@ -248,6 +273,27 @@
   }
   .duration-200 {
     --tw-animate-duration: 200ms;
+  }
+
+  @keyframes imnidShimmer {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(200%);
+    }
+  }
+
+  .imnid-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+  .imnid-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+    animation: imnidShimmer 1.8s ease-in-out infinite;
   }
 }
 

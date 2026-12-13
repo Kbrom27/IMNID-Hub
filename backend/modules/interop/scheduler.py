@@ -157,7 +157,23 @@ def _derive_effective_job_status(job_status: str, success_count: int, fail_count
 
 
 def _row_to_schedule(row) -> Dict[str, Any]:
+    import json
+    from backend.modules.interop.config import format_visit_type_label, normalize_visit_type_names
+
     d = dict(row)
+    raw_vt_json = str(d.get("visit_type_names_json") or "").strip()
+    parsed_vts: List[str] = []
+    if raw_vt_json:
+        try:
+            loaded = json.loads(raw_vt_json)
+            if isinstance(loaded, list):
+                parsed_vts = normalize_visit_type_names(visit_type_names=loaded)
+        except Exception:
+            parsed_vts = []
+    if not parsed_vts:
+        parsed_vts = normalize_visit_type_names(visit_type_name=d.get("visit_type_name"))
+    d["visit_type_names"] = parsed_vts
+    d["visit_type_name"] = format_visit_type_label(visit_type_names=parsed_vts) if parsed_vts else str(d.get("visit_type_name") or "")
     d["dry_run"] = bool(d.get("dry_run", 0))
     d["use_tracker_api"] = bool(d.get("use_tracker_api", 1))
     try:
@@ -229,7 +245,8 @@ def create_schedule(
     name: str,
     system: str,
     facility_name: str,
-    visit_type_name: str,
+    visit_type_name: str = "",
+    visit_type_names: Optional[List[str]] = None,
     cron_expr: str,
     facility_code: str = "",
     extraction_mode: str = "auto",
@@ -247,15 +264,30 @@ def create_schedule(
     enabled: bool = True,
     created_by: str = "system",
 ) -> Dict[str, Any]:
-    from backend.modules.interop.config import validate_neonatal_target_for_run
+    import json
+    from backend.modules.interop.config import (
+        format_visit_type_label,
+        normalize_visit_type_names,
+        validate_neonatal_target_for_run,
+    )
 
     validate_cron_expr(cron_expr)
     norm_sys = "o3" if str(system or "").strip().lower() in ("o3", "openmrs3", "openmrs 3.x") else "bahmni"
+    selected_vtypes = normalize_visit_type_names(
+        visit_type_name=visit_type_name,
+        visit_type_names=visit_type_names,
+    )
+    if not selected_vtypes:
+        raise ValueError("At least one visit type is required for a sync schedule.")
+    if norm_sys == "o3" and len(selected_vtypes) > 1:
+        selected_vtypes = [selected_vtypes[0]]
+    visit_label = format_visit_type_label(visit_type_names=selected_vtypes)
     norm_neonatal_target = validate_neonatal_target_for_run(
         neonatal_target,
         facility_code=facility_code,
         facility_name=facility_name,
-        visit_type_name=visit_type_name,
+        visit_type_name=visit_label,
+        visit_type_names=selected_vtypes,
     )
     sid = f"sched_{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
@@ -269,11 +301,12 @@ def create_schedule(
         """
         INSERT INTO interop_schedules (
             id, name, system, extraction_mode, facility_name, facility_code, visit_type_name,
+            visit_type_names_json,
             dhis2_target, cron_expr, lookback_days, mapping_mode, dry_run, use_tracker_api,
             batch_size, atomic_mode,
             incremental, emit_fhir_bundle, push_fhir_shr, neonatal_target, enabled, created_by, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             sid,
@@ -282,7 +315,8 @@ def create_schedule(
             (extraction_mode or "auto").strip().lower(),
             facility_name.strip(),
             (facility_code or "").strip(),
-            visit_type_name.strip(),
+            visit_label,
+            json.dumps(selected_vtypes),
             _normalize_dhis2_target_label(dhis2_target),
             cron_expr.strip(),
             lb_days,
@@ -312,21 +346,42 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
         return None
     if "cron_expr" in updates and updates["cron_expr"] is not None:
         validate_cron_expr(str(updates["cron_expr"]))
+    import json
+    from backend.modules.interop.config import (
+        format_visit_type_label,
+        normalize_visit_type_names,
+        validate_neonatal_target_for_run,
+    )
+
     allowed = {
         "name", "system", "extraction_mode", "facility_name", "facility_code",
-        "visit_type_name", "dhis2_target", "cron_expr", "lookback_days",
+        "visit_type_name", "visit_type_names_json", "dhis2_target", "cron_expr", "lookback_days",
         "mapping_mode", "dry_run", "use_tracker_api", "batch_size", "atomic_mode",
         "incremental", "emit_fhir_bundle", "push_fhir_shr", "neonatal_target", "enabled",
     }
     norm_updates = dict(updates)
+    if "visit_type_names" in norm_updates or "visit_type_name" in norm_updates:
+        raw_list = norm_updates.pop("visit_type_names", None)
+        raw_str = norm_updates.get("visit_type_name")
+        if raw_list is not None or raw_str is not None:
+            selected_vtypes = normalize_visit_type_names(
+                visit_type_name=raw_str,
+                visit_type_names=raw_list,
+            )
+            if not selected_vtypes:
+                raise ValueError("At least one visit type is required for a sync schedule.")
+            eff_sys = str(norm_updates.get("system") or existing.get("system") or "bahmni").strip().lower()
+            if eff_sys in ("o3", "openmrs3", "openmrs 3.x") and len(selected_vtypes) > 1:
+                selected_vtypes = [selected_vtypes[0]]
+            norm_updates["visit_type_name"] = format_visit_type_label(visit_type_names=selected_vtypes)
+            norm_updates["visit_type_names_json"] = json.dumps(selected_vtypes)
+
     if "facility_name" in norm_updates and norm_updates["facility_name"] is not None and not norm_updates.get("facility_code"):
         try:
             from backend.modules.interop.facility_registry import resolve_facility_code
             norm_updates["facility_code"] = resolve_facility_code(str(norm_updates["facility_name"]))
         except Exception:
             pass
-
-    from backend.modules.interop.config import validate_neonatal_target_for_run
 
     eff_target = (
         norm_updates["neonatal_target"]
@@ -435,13 +490,18 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
     dhis2_creds = get_dhis2_credentials(target_key)
     fac_code = sched.get("facility_code") or resolve_facility_code(sched["facility_name"])
 
-    from backend.modules.interop.config import validate_neonatal_target_for_run
+    from backend.modules.interop.config import normalize_visit_type_names, validate_neonatal_target_for_run
 
+    sched_vtypes = normalize_visit_type_names(
+        visit_type_name=sched.get("visit_type_name"),
+        visit_type_names=sched.get("visit_type_names"),
+    )
     norm_neonatal_target = validate_neonatal_target_for_run(
         sched.get("neonatal_target", "ncf"),
         facility_code=fac_code,
         facility_name=sched["facility_name"],
         visit_type_name=sched["visit_type_name"],
+        visit_type_names=sched_vtypes,
     )
 
     worker_args: Dict[str, Any] = {
@@ -451,7 +511,7 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         "emr_tls_verify": emr_creds.get("tls_verify", True),
         "facility_name": sched["facility_name"],
         "facility_code": fac_code,
-        "visit_type_name": sched["visit_type_name"],
+        "visit_type_name": sched_vtypes[0] if (is_o3 and sched_vtypes) else sched["visit_type_name"],
         "start_date": start_date,
         "end_date": end_date,
         "dhis2_url": dhis2_creds["base_url"],
@@ -473,6 +533,7 @@ def trigger_schedule_now(schedule_id: str, triggered_by: str = "scheduler") -> D
         mod_name = "interop_o3_scheduled"
     else:
         worker_args["mapping_mode"] = sched.get("mapping_mode", "upload")
+        worker_args["visit_type_names"] = sched_vtypes
         worker_fn = run_bahmni_pipeline_worker
         mod_name = "interop_bahmni_scheduled"
 

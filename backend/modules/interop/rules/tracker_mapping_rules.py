@@ -101,29 +101,34 @@ FIELD_RULES: Dict[str, Dict[str, object]] = {
             "Medication order date [Physicians Medication Order]",
             "Date [Physicians Medication Order]",
             "Date & Time [Physicians Medication Order]",
-            "visit_date",
         ],
         "strict_preferred_sources": True,
         "transform": "date",
     },
     "Laboratory :: Laboratory event date": {
-        "preferred_sources": ["visit_date"],
+        "preferred_sources": [
+            "Laboratory event date [Laboratory]",
+            "Date [Laboratory]",
+            "Date & Time [Laboratory]",
+        ],
+        "strict_preferred_sources": True,
         "transform": "date",
     },
     "Physicians Medication Order :: Physician Medication order event date": {
-        "preferred_sources": ["visit_date"],
+        "preferred_sources": [
+            "Physician Medication order event date [Physicians Medication Order]",
+            "Medication order date [Physicians Medication Order]",
+            "Date [Physicians Medication Order]",
+        ],
+        "strict_preferred_sources": True,
         "transform": "date",
     },
-    "Physicians Medication Order :: Ordered medication name": {
-        "preferred_sources": ["medications"],
-        "transform": "all_text",
-    },
-    "Investigation sheet :: other inv n": {
-        "preferred_sources": ["lab_results"],
-        "transform": "all_text",
-    },
     "Investigation sheet :: Date and Time inv n": {
-        "preferred_sources": ["visit_date"],
+        "preferred_sources": [
+            "Date and Time inv n [Investigation sheet]",
+            "Date & Time [Investigation sheet]",
+            "Date and Time [Investigation sheet]",
+        ],
         "strict_preferred_sources": True,
         "transform": "datetime",
     },
@@ -572,8 +577,9 @@ def resolve_configured_option_value(
     raw_text = str(raw_value or "").strip()
     if any(
         raw_text.casefold() == str(option.get("code") or "").strip().casefold()
+        or raw_text.casefold() == str(option.get("label") or "").strip().casefold()
         for option in options
-        if option.get("code")
+        if option.get("code") or option.get("label")
     ):
         return ""
 

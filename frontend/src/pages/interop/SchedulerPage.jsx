@@ -37,9 +37,14 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
 import { useInteropJob } from './useInteropJob';
 import { useVisitTypes } from './useVisitTypes';
-import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
+import NeonatalTargetSelector, {
+  canUseNeonatalNidTarget,
+  classifyVisitTypesProgram,
+  normalizeVisitTypeList,
+} from './NeonatalTargetSelector';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
 import TrackerEngineOptionsPanel from './TrackerEngineOptionsPanel';
+import MultiVisitTypeSelect from './MultiVisitTypeSelect';
 
 const SCHEDULER_MODULES = [
   'interop_bahmni_scheduled',
@@ -55,6 +60,7 @@ const defaultScheduleForm = (system = 'bahmni', facilityName = 'Adama Teaching H
   mapping_mode: 'system',
   facility_name: facilityName,
   visit_type_name: 'Delivery',
+  visit_type_names: ['Delivery'],
   dhis2_target: 'online',
   cron_expr: '0 2 * * *',
   lookback_days: 1,
@@ -173,6 +179,8 @@ const SchedulerPage = () => {
   };
 
   const handleStartEdit = (sched) => {
+    const parsedVts = normalizeVisitTypeList(sched.visit_type_name, sched.visit_type_names);
+    const effectiveVts = parsedVts.length > 0 ? parsedVts : ['Delivery'];
     setEditingId(sched.id);
     setForm({
       name: sched.name || '',
@@ -180,7 +188,8 @@ const SchedulerPage = () => {
       extraction_mode: sched.extraction_mode || 'auto',
       mapping_mode: sched.mapping_mode || 'system',
       facility_name: sched.facility_name || '',
-      visit_type_name: sched.visit_type_name || 'Delivery',
+      visit_type_name: effectiveVts.join(', '),
+      visit_type_names: effectiveVts,
       dhis2_target: sched.dhis2_target || 'online',
       cron_expr: sched.cron_expr || '0 2 * * *',
       lookback_days: Number.isFinite(Number(sched.lookback_days)) ? Number(sched.lookback_days) : 1,
@@ -205,6 +214,15 @@ const SchedulerPage = () => {
       showToast('Please select a target facility.', 'error');
       return;
     }
+    const selectedVts = normalizeVisitTypeList(form.visit_type_name, form.visit_type_names);
+    if (selectedVts.length === 0) {
+      showToast('Please select at least one visit type.', 'error');
+      return;
+    }
+    if (classifyVisitTypesProgram(form.visit_type_name, selectedVts) === 'mixed') {
+      showToast('Cannot mix Maternal and Neonatal visit types in one schedule.', 'error');
+      return;
+    }
     if (!form.cron_expr.trim()) {
       showToast('Please enter a valid 5-field cron expression.', 'error');
       return;
@@ -212,13 +230,18 @@ const SchedulerPage = () => {
 
     setSaving(true);
     try {
+      const effectiveVts = form.system === 'o3' ? [selectedVts[0]] : selectedVts;
+      const effectiveVtLabel = effectiveVts.join(', ');
       const eligibleNid = canUseNeonatalNidTarget({
         facilities,
         facilityName: form.facility_name,
-        visitTypeName: form.visit_type_name,
+        visitTypeName: effectiveVtLabel,
+        visitTypeNames: effectiveVts,
       });
       const payload = {
         ...form,
+        visit_type_name: effectiveVtLabel,
+        visit_type_names: effectiveVts,
         neonatal_target: eligibleNid && form.neonatal_target === 'nid' ? 'nid' : 'ncf',
       };
       const url = editingId
@@ -306,11 +329,12 @@ const SchedulerPage = () => {
 
   const visitTypeOptions = Array.from(
     new Set([
-      form.visit_type_name,
+      ...(form.visit_type_names || []),
       'Delivery',
+      'Labour',
+      'Gyn',
       'IPD',
       'NICU',
-      'All',
       ...(visitTypes || []).map((v) => v.name).filter(Boolean),
     ].filter(Boolean))
   ).map((name) => ({ value: name, label: name }));
@@ -318,7 +342,11 @@ const SchedulerPage = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
+        hero
+        accent="violet"
+        icon={<Clock className="w-5 h-5" />}
         title="Automated Sync Scheduler"
+        subtitle="Schedule recurring Bahmni 2.x and OpenMRS 3.x Tracker synchronizations with visual time pickers."
         breadcrumbs={[
           { label: 'Interoperability', to: '/interop' },
           { label: 'Sync Scheduler' },
@@ -327,9 +355,9 @@ const SchedulerPage = () => {
           <div className="flex items-center gap-2">
             <Link
               to="/interop/mediator"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-all"
             >
-              <Activity className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+              <Activity className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
               Mediator &amp; Checkpoints
             </Link>
             <Button
@@ -458,25 +486,50 @@ const SchedulerPage = () => {
                     Load from EMR
                   </button>
                 </div>
-                <Select
-                  id="scheduler-visit-type"
-                  aria-label="Visit Type"
-                  value={form.visit_type_name}
-                  onChange={(e) => {
-                    const nextVt = e.target.value;
-                    const keepNid = canUseNeonatalNidTarget({
-                      facilities,
-                      facilityName: form.facility_name,
-                      visitTypeName: nextVt,
-                    });
-                    setForm({
-                      ...form,
-                      visit_type_name: nextVt,
-                      neonatal_target: keepNid ? form.neonatal_target : 'ncf',
-                    });
-                  }}
-                  options={visitTypeOptions}
-                />
+                {form.system === 'bahmni' ? (
+                  <MultiVisitTypeSelect
+                    id="scheduler-visit-type"
+                    ariaLabel="Visit Type"
+                    value={form.visit_type_names}
+                    onChange={(nextList) => {
+                      const nextLabel = nextList.join(', ');
+                      const keepNid = canUseNeonatalNidTarget({
+                        facilities,
+                        facilityName: form.facility_name,
+                        visitTypeName: nextLabel,
+                        visitTypeNames: nextList,
+                      });
+                      setForm({
+                        ...form,
+                        visit_type_names: nextList,
+                        visit_type_name: nextLabel,
+                        neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                      });
+                    }}
+                    options={visitTypeOptions}
+                  />
+                ) : (
+                  <Select
+                    id="scheduler-visit-type"
+                    aria-label="Visit Type"
+                    value={(form.visit_type_names || [])[0] || form.visit_type_name}
+                    onChange={(e) => {
+                      const nextVt = e.target.value;
+                      const keepNid = canUseNeonatalNidTarget({
+                        facilities,
+                        facilityName: form.facility_name,
+                        visitTypeName: nextVt,
+                      });
+                      setForm({
+                        ...form,
+                        visit_type_name: nextVt,
+                        visit_type_names: nextVt ? [nextVt] : [],
+                        neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                      });
+                    }}
+                    options={visitTypeOptions}
+                  />
+                )}
               </div>
 
               <div className="md:col-span-2 lg:col-span-3">
@@ -535,6 +588,7 @@ const SchedulerPage = () => {
                   facilities={facilities}
                   facilityName={form.facility_name}
                   visitTypeName={form.visit_type_name}
+                  visitTypeNames={form.visit_type_names}
                   namePrefix="scheduler"
                 />
               </div>

@@ -157,6 +157,7 @@ def init_db():
     for _user_col in (
         "ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0",
         "ALTER TABLE users ADD COLUMN allowed_facilities TEXT DEFAULT '[\"*\"]'",
+        "ALTER TABLE users ADD COLUMN module_permissions TEXT DEFAULT NULL",
     ):
         try:
             cursor.execute(_user_col)
@@ -272,6 +273,7 @@ def init_db():
         "ALTER TABLE interop_schedules ADD COLUMN neonatal_target TEXT NOT NULL DEFAULT 'ncf'",
         "ALTER TABLE interop_schedules ADD COLUMN batch_size INTEGER NOT NULL DEFAULT 50",
         "ALTER TABLE interop_schedules ADD COLUMN atomic_mode TEXT NOT NULL DEFAULT 'OBJECT'",
+        "ALTER TABLE interop_schedules ADD COLUMN visit_type_names_json TEXT NOT NULL DEFAULT ''",
     ):
         try:
             cursor.execute(_sched_col)
@@ -729,10 +731,46 @@ def parse_allowed_facilities(raw_val: Any) -> List[str]:
     return ["*"]
 
 
+def get_live_user_auth_state(user_id: Any, username: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Fetch live role, facility scope, and module permissions for an authenticated DB user."""
+    if not user_id:
+        return None
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    if uid <= 0:
+        return None
+    from backend.core.permissions import normalize_module_permissions
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT id, username, role, must_change_password, allowed_facilities, module_permissions FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    if username and str(row["username"]) != str(username):
+        return None
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "must_change_password": bool(row["must_change_password"]),
+        "allowed_facilities": parse_allowed_facilities(row["allowed_facilities"]),
+        "module_permissions": normalize_module_permissions(row["role"], row["module_permissions"]),
+    }
+
+
 def list_users_summary() -> List[Dict[str, Any]]:
+    from backend.core.permissions import normalize_module_permissions
+
     conn = get_db_connection()
     rows = conn.execute(
-        "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users ORDER BY id ASC"
+        "SELECT id, username, role, must_change_password, allowed_facilities, module_permissions, created_at FROM users ORDER BY id ASC"
     ).fetchall()
     conn.close()
     out: List[Dict[str, Any]] = []
@@ -740,6 +778,7 @@ def list_users_summary() -> List[Dict[str, Any]]:
         d = dict(r)
         d["must_change_password"] = bool(d.get("must_change_password"))
         d["allowed_facilities"] = parse_allowed_facilities(d.get("allowed_facilities"))
+        d["module_permissions"] = normalize_module_permissions(d.get("role"), d.get("module_permissions"))
         out.append(d)
     return out
 
@@ -763,17 +802,22 @@ def create_user_account(
     password: str,
     role: str = "operator",
     allowed_facilities: Optional[List[str]] = None,
+    module_permissions: Optional[Dict[str, str]] = None,
     must_change_password: bool = True,
 ) -> Dict[str, Any]:
+    from backend.core.permissions import VALID_ROLES, normalize_module_permissions
+
     clean_username = str(username or "").strip()
     if len(clean_username) < 3:
         raise ValueError("Username must be at least 3 characters.")
     if len(password or "") < 8:
         raise ValueError("Password must be at least 8 characters.")
     clean_role = str(role or "operator").strip().lower()
-    if clean_role not in ("admin", "operator", "viewer"):
-        raise ValueError("Role must be 'admin', 'operator', or 'viewer'.")
+    if clean_role not in VALID_ROLES:
+        raise ValueError("Role must be 'admin', 'operator', 'viewer', or 'custom'.")
     cleaned_facs = [str(x).strip() for x in (allowed_facilities or []) if str(x).strip()] or ["*"]
+    resolved_perms = normalize_module_permissions(clean_role, module_permissions)
+    stored_perms_json = None if clean_role == "admin" else json.dumps(resolved_perms)
 
     conn = get_db_connection()
     try:
@@ -783,8 +827,8 @@ def create_user_account(
         now = datetime.now(timezone.utc).isoformat()
         conn.execute(
             """
-            INSERT INTO users (username, password_hash, role, must_change_password, allowed_facilities, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO users (username, password_hash, role, must_change_password, allowed_facilities, module_permissions, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 clean_username,
@@ -792,12 +836,13 @@ def create_user_account(
                 clean_role,
                 1 if must_change_password else 0,
                 json.dumps(cleaned_facs),
+                stored_perms_json,
                 now,
             ),
         )
         conn.commit()
         row = conn.execute(
-            "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users WHERE username = ?",
+            "SELECT id, username, role, must_change_password, allowed_facilities, module_permissions, created_at FROM users WHERE username = ?",
             (clean_username,),
         ).fetchone()
     finally:
@@ -809,6 +854,7 @@ def create_user_account(
         "role": row["role"],
         "must_change_password": bool(row["must_change_password"]),
         "allowed_facilities": parse_allowed_facilities(row["allowed_facilities"]),
+        "module_permissions": normalize_module_permissions(row["role"], row["module_permissions"]),
         "created_at": row["created_at"],
     }
 
@@ -818,13 +864,16 @@ def update_user_account(
     *,
     role: Optional[str] = None,
     allowed_facilities: Optional[List[str]] = None,
+    module_permissions: Optional[Dict[str, str]] = None,
     new_password: Optional[str] = None,
     must_change_password: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
+    from backend.core.permissions import VALID_ROLES, normalize_module_permissions
+
     conn = get_db_connection()
     try:
         existing = conn.execute(
-            "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users WHERE id = ?",
+            "SELECT id, username, role, must_change_password, allowed_facilities, module_permissions, created_at FROM users WHERE id = ?",
             (int(user_id),),
         ).fetchone()
         if not existing:
@@ -833,8 +882,8 @@ def update_user_account(
         next_role = existing["role"]
         if role is not None:
             clean_role = str(role).strip().lower()
-            if clean_role not in ("admin", "operator", "viewer"):
-                raise ValueError("Role must be 'admin', 'operator', or 'viewer'.")
+            if clean_role not in VALID_ROLES:
+                raise ValueError("Role must be 'admin', 'operator', 'viewer', or 'custom'.")
             if existing["role"] == "admin" and clean_role != "admin":
                 admin_count = conn.execute("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'").fetchone()["c"]
                 if int(admin_count) <= 1:
@@ -846,6 +895,16 @@ def update_user_account(
             if allowed_facilities is not None
             else existing["allowed_facilities"]
         )
+
+        if next_role == "admin":
+            next_perms_json = None
+        elif module_permissions is not None:
+            next_perms_json = json.dumps(normalize_module_permissions(next_role, module_permissions))
+        elif role is not None and next_role != existing["role"]:
+            next_perms_json = json.dumps(normalize_module_permissions(next_role, None))
+        else:
+            next_perms_json = existing["module_permissions"]
+
         next_must_change = (
             (1 if must_change_password else 0)
             if must_change_password is not None
@@ -858,23 +917,23 @@ def update_user_account(
             conn.execute(
                 """
                 UPDATE users
-                SET role = ?, allowed_facilities = ?, password_hash = ?, must_change_password = ?
+                SET role = ?, allowed_facilities = ?, module_permissions = ?, password_hash = ?, must_change_password = ?
                 WHERE id = ?
                 """,
-                (next_role, next_facs, hash_password(new_password), next_must_change, int(user_id)),
+                (next_role, next_facs, next_perms_json, hash_password(new_password), next_must_change, int(user_id)),
             )
         else:
             conn.execute(
                 """
                 UPDATE users
-                SET role = ?, allowed_facilities = ?, must_change_password = ?
+                SET role = ?, allowed_facilities = ?, module_permissions = ?, must_change_password = ?
                 WHERE id = ?
                 """,
-                (next_role, next_facs, next_must_change, int(user_id)),
+                (next_role, next_facs, next_perms_json, next_must_change, int(user_id)),
             )
         conn.commit()
         row = conn.execute(
-            "SELECT id, username, role, must_change_password, allowed_facilities, created_at FROM users WHERE id = ?",
+            "SELECT id, username, role, must_change_password, allowed_facilities, module_permissions, created_at FROM users WHERE id = ?",
             (int(user_id),),
         ).fetchone()
     finally:
@@ -886,6 +945,7 @@ def update_user_account(
         "role": row["role"],
         "must_change_password": bool(row["must_change_password"]),
         "allowed_facilities": parse_allowed_facilities(row["allowed_facilities"]),
+        "module_permissions": normalize_module_permissions(row["role"], row["module_permissions"]),
         "created_at": row["created_at"],
     }
 
@@ -908,7 +968,13 @@ def delete_user_account(user_id: int) -> bool:
 
 
 def make_watermark_key(system: str, facility_key: str, visit_type: str) -> str:
-    return f"{system.strip().lower()}:{facility_key.strip().lower()}:{visit_type.strip().lower()}"
+    raw_vt = str(visit_type or "").strip()
+    if "," in raw_vt or ";" in raw_vt:
+        parts = sorted({p.strip().lower() for p in re.split(r"[,;]+", raw_vt) if p.strip()})
+        norm_vt = ",".join(parts)
+    else:
+        norm_vt = raw_vt.lower()
+    return f"{system.strip().lower()}:{facility_key.strip().lower()}:{norm_vt}"
 
 
 def get_watermark(system: str, facility_key: str, visit_type: str) -> Optional[Dict[str, Any]]:

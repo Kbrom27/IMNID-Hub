@@ -123,18 +123,19 @@ class Dhis2Client:
         return resp
 
     def whoami(self):
-        return self._get("/api/me.json", params={"fields": "id,username"})
+        from backend.core.dhis2_org_units import ME_ORG_UNIT_FIELDS
 
-    def get_org_units(self):
-        data = self._get(
-            "/api/organisationUnits.json",
-            params={
-                "fields": "id,name,level,ancestors[name]",
-                "paging": "false",
-            },
-            timeout=180,
+        return self._get("/api/me.json", params={"fields": ME_ORG_UNIT_FIELDS})
+
+    def get_org_units(self, me_data=None):
+        from backend.core.dhis2_org_units import fetch_user_accessible_org_units
+
+        ous, _ = fetch_user_accessible_org_units(
+            lambda ep, params: self._get(f"/api/{ep.lstrip('/')}", params=params, timeout=180),
+            fields="id,name,level,path,ancestors[id,name]",
+            me_data=me_data,
         )
-        return data.get("organisationUnits", [])
+        return ous
 
     def get_relationship_types(self):
         data = self._get(

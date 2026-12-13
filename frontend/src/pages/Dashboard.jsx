@@ -56,11 +56,46 @@ const SOURCE_FILTERS = [
 ];
 
 const QUICK_ACTIONS = [
-  { label: 'OpenMRS 3 Pipeline', to: '/interop/o3', icon: ArrowLeftRight },
-  { label: 'Bahmni Pipeline', to: '/interop/bahmni', icon: Database },
-  { label: 'HMIS Reporting', to: '/hmis', icon: FileSpreadsheet },
-  { label: 'Sync Schedulers', to: '/interop/scheduler', icon: Clock },
-  { label: 'DHIS2 Direct Sync', to: '/data-management/dhis2-sync', icon: RefreshCw },
+  {
+    label: 'OpenMRS 3 Pipeline',
+    caption: 'FHIR & REST Tracker sync',
+    to: '/interop/o3',
+    icon: ArrowLeftRight,
+    accent: 'from-teal-500/15 to-cyan-500/10 text-teal-600 dark:text-teal-400 border-teal-200/80 dark:border-teal-800/70',
+    hover: 'hover:border-teal-300 dark:hover:border-teal-700',
+  },
+  {
+    label: 'Bahmni Pipeline',
+    caption: 'EMR maternal & NICU sync',
+    to: '/interop/bahmni',
+    icon: Database,
+    accent: 'from-cyan-500/15 to-sky-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-200/80 dark:border-cyan-800/70',
+    hover: 'hover:border-cyan-300 dark:hover:border-cyan-700',
+  },
+  {
+    label: 'HMIS Reporting',
+    caption: '01.2 RMH, 04.2 NCH & registers',
+    to: '/hmis',
+    icon: FileSpreadsheet,
+    accent: 'from-emerald-500/15 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/70',
+    hover: 'hover:border-emerald-300 dark:hover:border-emerald-700',
+  },
+  {
+    label: 'Sync Schedulers',
+    caption: 'Automated daily & weekly jobs',
+    to: '/interop/scheduler',
+    icon: Clock,
+    accent: 'from-violet-500/15 to-purple-500/10 text-violet-600 dark:text-violet-400 border-violet-200/80 dark:border-violet-800/70',
+    hover: 'hover:border-violet-300 dark:hover:border-violet-700',
+  },
+  {
+    label: 'DHIS2 Direct Sync',
+    caption: 'Offline ↔ Online & NCF/NID',
+    to: '/data-management/dhis2-sync',
+    icon: RefreshCw,
+    accent: 'from-blue-500/15 to-indigo-500/10 text-blue-600 dark:text-blue-400 border-blue-200/80 dark:border-blue-800/70',
+    hover: 'hover:border-blue-300 dark:hover:border-blue-700',
+  },
 ];
 const CHART_HEX_TO_TOKEN = {
   '#0d9488': 'var(--chart-teal)',
@@ -494,9 +529,15 @@ const Dashboard = () => {
 
   return (
     <div className="space-y-6 w-full">
-      {/* 1. Shared PageHeader with Breadcrumb, Title, and Primary Actions */}
+      {/* 1. Luminous Hero PageHeader with Breadcrumb, Title, Subtitle, and Primary Actions */}
       <PageHeader
+        hero
+        accent="teal"
         title={t('dashboard.title', 'Dashboard')}
+        subtitle={t(
+          'dashboard.subtitle',
+          'Real-time overview of clinical interoperability pipelines, facility servers, and maternal-neonatal sync telemetry.'
+        )}
         breadcrumbs={[{ label: t('nav.overview', 'Overview'), to: '/' }]}
         actions={
           <>
@@ -505,7 +546,7 @@ const Dashboard = () => {
                 type="button"
                 onClick={handleRefreshAll}
                 disabled={loadingStats || connLoading}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 shadow-2xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-800/90 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 shadow-xs transition-all cursor-pointer"
                 aria-label="Refresh telemetry"
               >
                 <RefreshCw
@@ -525,7 +566,6 @@ const Dashboard = () => {
               loading={testingAll}
               icon={<Play className="w-4 h-4 fill-current" />}
               size="md"
-              className="shadow-xs"
             >
               {testingAll ? t('dashboard.testing', 'Testing Endpoints...') : t('dashboard.testAll', 'Test all connections')}
             </Button>
@@ -659,32 +699,45 @@ const Dashboard = () => {
         </div>
       )}
 
-      {/* 3.5 Quick Actions Launchpad */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
-          {t('dashboard.quickActions', 'Quick Actions')}:
-        </span>
-        {QUICK_ACTIONS.map((qa) => {
-          const Icon = qa.icon;
-          return (
-            <Link
-              key={qa.to}
-              to={qa.to}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-teal-400 dark:hover:border-teal-600 hover:bg-teal-50/50 dark:hover:bg-teal-950/30 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors shadow-2xs"
-            >
-              <Icon className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              <span>{qa.label}</span>
-            </Link>
-          );
-        })}
-      </div>
+      {/* 3.5 Quick Actions Visual Launchpad */}
+      <section aria-label="Quick Actions" className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            {t('dashboard.quickActions', 'Quick Actions')}
+          </h2>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {QUICK_ACTIONS.map((qa) => {
+            const Icon = qa.icon;
+            return (
+              <Link
+                key={qa.to}
+                to={qa.to}
+                className={`group p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#0e1525] shadow-card hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 flex items-center gap-3 ${qa.hover}`}
+              >
+                <div className={`w-9 h-9 rounded-xl bg-gradient-to-br border flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform ${qa.accent}`}>
+                  <Icon className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {qa.label}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {qa.caption}
+                  </div>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      </section>
 
       {/* 4. Mature Date-Filtered Sync Command Center */}
       <section aria-label="Date-filtered sync analytics" className="space-y-4">
         {/* 4a. Unified Command Filter Bar (Date Presets + Date Pickers + Source Filter + Cohort + CSV Export) */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 shadow-card space-y-3">
+        <div className="bg-white dark:bg-[#0e1525] border border-slate-200/80 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 shadow-card space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
                 <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400" />
                 {t('dashboard.dateWindow', 'Date Window:')}
@@ -692,16 +745,16 @@ const Dashboard = () => {
               <div
                 role="group"
                 aria-label="Date range presets"
-                className="inline-flex flex-wrap rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                className="inline-flex flex-wrap rounded-xl p-1 bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 text-[11px] font-semibold"
               >
                 {DATE_PRESETS.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => handleSelectPreset(p.id)}
-                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                       datePreset === p.id
-                        ? 'bg-teal-600 text-white shadow-xs'
+                        ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
@@ -709,21 +762,21 @@ const Dashboard = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-900/70 text-xs">
                 <input
                   type="date"
                   aria-label="Analytics start date"
                   value={startDate}
                   onChange={(e) => handleCustomStart(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-sans tabular-nums text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  className="bg-transparent text-slate-800 dark:text-slate-100 font-sans tabular-nums text-xs focus:outline-none"
                 />
-                <span className="text-slate-400">to</span>
+                <span className="text-slate-400 font-medium">→</span>
                 <input
                   type="date"
                   aria-label="Analytics end date"
                   value={endDate}
                   onChange={(e) => handleCustomEnd(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-800 dark:text-slate-100 font-sans tabular-nums text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  className="bg-transparent text-slate-800 dark:text-slate-100 font-sans tabular-nums text-xs focus:outline-none"
                 />
               </div>
             </div>
@@ -732,14 +785,14 @@ const Dashboard = () => {
               <div
                 role="group"
                 aria-label="Filter synced cohort"
-                className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                className="inline-flex rounded-xl p-1 bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold"
               >
                 <button
                   type="button"
                   onClick={() => setCohortMode('newborns')}
-                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                     cohortMode === 'newborns'
-                      ? 'bg-teal-600 text-white shadow-xs'
+                      ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -748,9 +801,9 @@ const Dashboard = () => {
                 <button
                   type="button"
                   onClick={() => setCohortMode('mothers')}
-                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                     cohortMode === 'mothers'
-                      ? 'bg-sky-600 text-white shadow-xs'
+                      ? 'bg-gradient-to-b from-sky-500 to-sky-600 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -759,9 +812,9 @@ const Dashboard = () => {
                 <button
                   type="button"
                   onClick={() => setCohortMode('all')}
-                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                     cohortMode === 'all'
-                      ? 'bg-teal-600 text-white shadow-xs'
+                      ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
@@ -846,10 +899,10 @@ const Dashboard = () => {
                 key={sc.id}
                 type="button"
                 onClick={() => setSourceFilter(isSelected ? 'all' : sc.id)}
-                className={`text-left p-4 rounded-xl border transition-all cursor-pointer shadow-card ${
+                className={`text-left p-4 rounded-2xl border transition-all duration-200 cursor-pointer shadow-card hover:shadow-card-hover hover:-translate-y-0.5 ${
                   isSelected
-                    ? 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-500 ring-1 ring-teal-500/40'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-teal-400/70 dark:hover:border-teal-700'
+                    ? 'bg-teal-50/75 dark:bg-teal-950/35 border-teal-500 ring-2 ring-teal-500/25'
+                    : 'bg-white dark:bg-[#0e1525] border-slate-200/80 dark:border-slate-800/90 hover:border-teal-400/70 dark:hover:border-teal-700'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -945,7 +998,7 @@ const Dashboard = () => {
         />
 
         {/* 4d. Collapsible Daily Sync Ledger Table (Date -> Newborns / Successful / Rejected / 4 Domains) */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-card overflow-hidden">
+        <div className="bg-white dark:bg-[#0e1525] border border-slate-200/80 dark:border-slate-800/90 rounded-2xl shadow-card overflow-hidden">
           <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
@@ -1148,7 +1201,7 @@ const Dashboard = () => {
             </Link>
           </div>
 
-          <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+          <div className="space-y-2.5">
             {(summary?.systems || summary?.list || []).map((sys) => (
               <ServerTile
                 key={sys.key}

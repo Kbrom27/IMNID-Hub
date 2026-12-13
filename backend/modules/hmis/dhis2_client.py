@@ -176,9 +176,13 @@ class DHIS2Client:
             key=lambda x: x["name"].lower(),
         )
 
-        # 2. Org Units
-        ous_data = self.get("organisationUnits", {"fields": "id,name,level", "paging": "false"})
-        ou_list = ous_data.get("organisationUnits", [])
+        # 2. Org Units (scoped to the authenticated DHIS2 user's accessible hierarchy)
+        from backend.core.dhis2_org_units import fetch_user_accessible_org_units
+
+        ou_list, _ = fetch_user_accessible_org_units(
+            self.get,
+            fields="id,name,level,path",
+        )
         levels = sorted({int(o.get("level", 0)) for o in ou_list if o.get("level") is not None})
         root_level = levels[0] if levels else 1
         region_level = root_level + 1

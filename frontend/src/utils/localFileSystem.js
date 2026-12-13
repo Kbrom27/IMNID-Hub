@@ -224,59 +224,84 @@ export async function saveBlobToNestedDirectory(dirHandle, relativePath, blob) {
   return fileHandle;
 }
 
+const SAVE_FILE_TYPE_MAP = {
+  xlsx: {
+    description: 'Excel Spreadsheet (*.xlsx)',
+    accept: {
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+    },
+  },
+  xls: {
+    description: 'Excel Workbook (*.xls)',
+    accept: { 'application/vnd.ms-excel': ['.xls'] },
+  },
+  csv: {
+    description: 'CSV Document (*.csv)',
+    accept: { 'text/csv': ['.csv'] },
+  },
+  json: {
+    description: 'JSON Document (*.json)',
+    accept: { 'application/json': ['.json'] },
+  },
+  js: {
+    description: 'JavaScript File (*.js)',
+    accept: { 'application/javascript': ['.js'] },
+  },
+  txt: {
+    description: 'Text File (*.txt)',
+    accept: { 'text/plain': ['.txt'] },
+  },
+  zip: {
+    description: 'ZIP Archive (*.zip)',
+    accept: { 'application/zip': ['.zip'] },
+  },
+};
+
 /**
- * Prompt user to select destination file location using native OS Save As dialog
+ * Open the native OS Save As picker synchronously inside a user gesture
+ * so transient user activation does not expire during network fetches.
  */
-export async function saveBlobWithPicker(fileName, blob) {
-  if (typeof window === 'undefined' || !('showSaveFilePicker' in window)) {
+export async function pickSaveFileHandle(fileName) {
+  if (typeof window === 'undefined' || typeof window.showSaveFilePicker !== 'function') {
     return null;
   }
-
-  const ext = fileName.split('.').pop()?.toLowerCase() || '';
-  const typeMap = {
-    xlsx: {
-      description: 'Excel Spreadsheet (*.xlsx)',
-      accept: {
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
-      },
-    },
-    xls: {
-      description: 'Excel Workbook (*.xls)',
-      accept: { 'application/vnd.ms-excel': ['.xls'] },
-    },
-    csv: {
-      description: 'CSV Document (*.csv)',
-      accept: { 'text/csv': ['.csv'] },
-    },
-    json: {
-      description: 'JSON Document (*.json)',
-      accept: { 'application/json': ['.json'] },
-    },
-    js: {
-      description: 'JavaScript File (*.js)',
-      accept: { 'application/javascript': ['.js'] },
-    },
-    txt: {
-      description: 'Text File (*.txt)',
-      accept: { 'text/plain': ['.txt'] },
-    },
-    zip: {
-      description: 'ZIP Archive (*.zip)',
-      accept: { 'application/zip': ['.zip'] },
-    },
-  };
-
-  const types = typeMap[ext] ? [typeMap[ext]] : [];
-
-  const fileHandle = await window.showSaveFilePicker({
+  const ext = String(fileName || '').split('.').pop()?.toLowerCase() || '';
+  const types = SAVE_FILE_TYPE_MAP[ext] ? [SAVE_FILE_TYPE_MAP[ext]] : [];
+  return window.showSaveFilePicker({
     suggestedName: fileName,
     types: types.length > 0 ? types : undefined,
   });
+}
 
+/**
+ * Write a Blob to an already-acquired FileSystemFileHandle.
+ */
+export async function writeBlobToFileHandle(fileHandle, blob) {
   const writable = await fileHandle.createWritable();
   await writable.write(blob);
   await writable.close();
   return fileHandle;
+}
+
+/**
+ * Open the native OS directory picker (File System Access API).
+ */
+export async function pickDirectoryHandle() {
+  if (typeof window === 'undefined' || typeof window.showDirectoryPicker !== 'function') {
+    return null;
+  }
+  return window.showDirectoryPicker({ mode: 'readwrite' });
+}
+
+/**
+ * Prompt user to select destination file location using native OS Save As dialog
+ */
+export async function saveBlobWithPicker(fileName, blob) {
+  const fileHandle = await pickSaveFileHandle(fileName);
+  if (!fileHandle) {
+    return null;
+  }
+  return writeBlobToFileHandle(fileHandle, blob);
 }
 
 /**

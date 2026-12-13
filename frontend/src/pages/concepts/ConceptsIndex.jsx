@@ -45,6 +45,9 @@ const ConceptsIndex = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
+        hero
+        accent="violet"
+        icon={<Layers className="w-5 h-5" />}
         title={t('concepts.title', 'Concepts & Forms')}
         subtitle={t(
           'concepts.subtitle',
@@ -58,13 +61,14 @@ const ConceptsIndex = () => {
 
       {/* Balanced 2-Column Standard Card Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-        {CONCEPTS_MODULES.map((item) => (
+        {CONCEPTS_MODULES.map((item, idx) => (
           <HubModuleCard
             key={item.id}
             to={item.path}
             title={item.title}
             description={item.description}
             icon={item.icon}
+            accent={idx === 0 ? 'violet' : 'amber'}
           />
         ))}
       </div>

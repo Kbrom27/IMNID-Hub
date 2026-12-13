@@ -377,6 +377,16 @@ class ApiClient:
         preferred_paths = [
             (
                 f"obs?patient={patient_uuid}"
+                "&v=custom:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "order:(uuid,orderNumber,orderType:(display),concept:(uuid,display)),"
+                "encounter:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid)),"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,order:(uuid,orderType:(display),concept:(display)),"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value)))))"
+            ),
+            (
+                f"obs?patient={patient_uuid}"
                 "&v=custom:(uuid,display,obsDatetime,concept:(uuid,name,display),value,"
                 "encounter:(uuid,encounterDatetime,encounterType:(uuid,display),form:(name,display,uuid)),"
                 "groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value)))))"
@@ -410,6 +420,30 @@ class ApiClient:
     def get_patient_orders(self, patient_uuid: str) -> List[Dict]:
         preferred_paths = [
             (
+                f"order?patient={patient_uuid}&status=any"
+                "&v=custom:(uuid,display,action,voided,instructions,dosingInstructions,commentToFulfiller,"
+                "dateActivated,dateCreated,dateStopped,autoExpireDate,scheduledDate,"
+                "orderer:(display,person:(display)),orderType:(display),type,"
+                "concept:(uuid,display),drug:(display,name,strength),dose,"
+                "doseUnits:(display),frequency:(display,name),duration,durationUnits:(display),"
+                "quantity,quantityUnits:(display),route:(display),asNeeded)"
+            ),
+            (
+                f"order?patient={patient_uuid}&status=any"
+                "&v=custom:(uuid,display,action,voided,instructions,commentToFulfiller,dateActivated,dateCreated,"
+                "orderer:(display),orderType:(display),type,concept:(display),drug:(display),dose,"
+                "doseUnits:(display),frequency:(display),duration,durationUnits:(display),"
+                "quantity,route:(display))"
+            ),
+            (
+                f"order?patient={patient_uuid}"
+                "&v=custom:(uuid,display,action,voided,instructions,dosingInstructions,commentToFulfiller,"
+                "dateActivated,dateCreated,orderer:(display,person:(display)),"
+                "orderType:(display),type,concept:(display),drug:(display),dose,"
+                "doseUnits:(display),frequency:(display),duration,durationUnits:(display),"
+                "quantity,route:(display))"
+            ),
+            (
                 f"order?patient={patient_uuid}"
                 "&v=custom:(display,action,instructions,commentToFulfiller,dateActivated,dateCreated,"
                 "orderType:(display),type,concept:(display),drug:(display),dose,"
@@ -440,6 +474,20 @@ class ApiClient:
 
     def get_patient_encounters(self, patient_uuid: str) -> List[Dict]:
         preferred_paths = [
+            (
+                f"encounter?patient={patient_uuid}"
+                "&v=custom:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid),"
+                "obs:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "order:(uuid,orderType:(display),concept:(display)),"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value)))),"
+                "orders:(uuid,display,action,voided,instructions,dosingInstructions,commentToFulfiller,"
+                "dateActivated,dateCreated,dateStopped,autoExpireDate,scheduledDate,"
+                "orderer:(display,person:(display)),orderType:(display),type,"
+                "concept:(display),drug:(display,name,strength),dose,doseUnits:(display),"
+                "frequency:(display,name),duration,durationUnits:(display),quantity,route:(display),asNeeded))"
+            ),
             (
                 f"encounter?patient={patient_uuid}"
                 "&v=custom:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid),"
@@ -476,4 +524,77 @@ class ApiClient:
                 continue
         if last_err is not None:
             raise last_err
+        return []
+
+    def get_bahmni_diagnoses(self, patient_uuid: str) -> List[Dict]:
+        """Fetch Bahmni 0.93 built-in patient diagnoses (gracefully returns [] if endpoint unavailable)."""
+        for path in (
+            f"bahmnicore/diagnosis/search?patientUuid={patient_uuid}",
+            f"bahmnicore/diagnosis?patientUuid={patient_uuid}",
+        ):
+            try:
+                payload = self.get_json(path)
+                if isinstance(payload, list):
+                    return [d for d in payload if isinstance(d, dict)]
+                if isinstance(payload, dict):
+                    for key in ("results", "diagnoses", "data"):
+                        val = payload.get(key)
+                        if isinstance(val, list):
+                            return [d for d in val if isinstance(d, dict)]
+            except requests.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else 0
+                if status in (401, 403, 429, 502, 503, 504):
+                    raise
+                continue
+            except Exception:
+                continue
+        return []
+
+    def get_bahmni_drug_orders(self, patient_uuid: str) -> List[Dict]:
+        """Fetch Bahmni 0.93 built-in prescribed & active drug orders (gracefully returns [] if unavailable)."""
+        for path in (
+            f"bahmnicore/drugOrders/prescribedAndActive?patientUuid={patient_uuid}",
+            f"bahmnicore/drugOrders/active?patientUuid={patient_uuid}",
+        ):
+            try:
+                payload = self.get_json(path)
+                if isinstance(payload, list):
+                    return [d for d in payload if isinstance(d, dict)]
+                if isinstance(payload, dict):
+                    out: List[Dict] = []
+                    for key in ("prescribedDrugOrders", "activeDrugOrders", "results", "drugOrders"):
+                        val = payload.get(key)
+                        if isinstance(val, list):
+                            out.extend(d for d in val if isinstance(d, dict))
+                    if out:
+                        return out
+            except requests.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else 0
+                if status in (401, 403, 429, 502, 503, 504):
+                    raise
+                continue
+            except Exception:
+                continue
+        return []
+
+    def get_bahmni_lab_order_results(self, patient_uuid: str) -> List[Dict]:
+        """Fetch Bahmni 0.93 built-in OpenELIS lab order results (gracefully returns [] if unavailable)."""
+        for path in (
+            f"bahmnicore/labOrderResults?patientUuid={patient_uuid}",
+        ):
+            try:
+                payload = self.get_json(path)
+                if isinstance(payload, list):
+                    return [d for d in payload if isinstance(d, dict)]
+                if isinstance(payload, dict):
+                    results = payload.get("results") or payload.get("labOrderResults")
+                    if isinstance(results, list):
+                        return [d for d in results if isinstance(d, dict)]
+            except requests.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else 0
+                if status in (401, 403, 429, 502, 503, 504):
+                    raise
+                continue
+            except Exception:
+                continue
         return []

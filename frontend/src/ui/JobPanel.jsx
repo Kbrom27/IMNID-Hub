@@ -438,14 +438,14 @@ const JobPanel = ({
   if (!jobId && incomingLogs.length === 0 && fetchedLogs.length === 0) return null;
 
   return (
-    <Card className={`border-slate-300 dark:border-slate-700 shadow-md ${className}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-800/50">
-        <div className="flex items-center gap-3 min-w-0">
+    <Card className={`border-slate-200/90 dark:border-slate-800 shadow-card overflow-hidden ${className}`}>
+      <CardHeader className="flex flex-row items-center justify-between gap-3 bg-gradient-to-r from-slate-50/90 via-white to-teal-50/30 dark:from-slate-900/80 dark:via-[#0e1525] dark:to-teal-950/20">
+        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
           <CardTitle className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
             {title}
           </CardTitle>
           {jobId && (
-            <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+            <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300">
               #{jobId}
             </span>
           )}
@@ -495,10 +495,10 @@ const JobPanel = ({
         {/* Failed / Canceled Banner with Resume from Checkpoint action */}
         {(status === 'failed' || status === 'canceled' || status === 'cancelled') && (
           <div
-            className={`p-3 rounded-lg border space-y-1.5 ${
+            className={`p-3.5 rounded-xl border space-y-1.5 shadow-2xs ${
               status === 'failed'
-                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
-                : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+                ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-200/90 dark:border-rose-800/80'
+                : 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200/90 dark:border-amber-800/80'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -557,7 +557,7 @@ const JobPanel = ({
         )}
 
         {/* Stage Execution Timeline */}
-        <div className="grid grid-cols-3 gap-2 pt-0.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-0.5">
           {deriveExecutionStages(
             title,
             status,
@@ -567,25 +567,25 @@ const JobPanel = ({
           ).map((stg, idx) => (
             <div
               key={stg.label}
-              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-all ${
                 stg.state === 'done'
-                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
+                  ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200/90 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300 shadow-2xs'
                   : stg.state === 'active'
-                  ? 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200'
+                  ? 'bg-gradient-to-r from-teal-50/90 to-cyan-50/40 dark:from-teal-950/40 dark:to-cyan-950/20 border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200 ring-1 ring-teal-500/20 shadow-xs'
                   : stg.state === 'failed'
                   ? 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200'
-                  : 'bg-slate-50 dark:bg-slate-850/40 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
+                  : 'bg-slate-50/80 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 text-slate-400 dark:text-slate-500'
               }`}
             >
               <span
-                className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
                   stg.state === 'done'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
                     : stg.state === 'active'
-                    ? 'bg-teal-600 text-white animate-pulse'
+                    ? 'bg-teal-600 text-white animate-pulse shadow-2xs'
                     : stg.state === 'failed'
                     ? 'bg-rose-600 text-white'
-                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 {stg.state === 'done' ? '✓' : stg.state === 'failed' ? '!' : idx + 1}
@@ -612,36 +612,36 @@ const JobPanel = ({
 
         {/* Counts summary if present */}
         {(safeJobState.total > 0 || safeJobState.success_count > 0 || safeJobState.fail_count > 0 || safeJobState.artifacts?.rejected_count > 0) && (
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 p-3 rounded-md bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-50/85 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800 text-xs">
             <div>
-              <span className="text-slate-400 block text-[10px] uppercase font-bold">Total</span>
-              <span className="font-bold text-slate-800 dark:text-slate-200 text-sm">
+              <span className="text-slate-400 block text-[10px] uppercase tracking-wider font-bold">Total</span>
+              <span className="font-extrabold tabular-nums text-slate-900 dark:text-slate-100 text-base">
                 {safeJobState.total || 0}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block text-[10px] uppercase font-bold">Processed</span>
-              <span className="font-bold text-teal-600 dark:text-teal-400 text-sm">
+              <span className="text-slate-400 block text-[10px] uppercase tracking-wider font-bold">Processed</span>
+              <span className="font-extrabold tabular-nums text-teal-600 dark:text-teal-400 text-base">
                 {(safeJobState.success_count || 0) + (safeJobState.fail_count || 0) + (safeJobState.artifacts?.rejected_count || 0)}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block text-[10px] uppercase font-bold">Success</span>
-              <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">
+              <span className="text-slate-400 block text-[10px] uppercase tracking-wider font-bold">Success</span>
+              <span className="font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400 text-base">
                 {safeJobState.success_count || 0}
               </span>
             </div>
             {safeJobState.artifacts?.rejected_count !== undefined && (
               <div>
-                <span className="text-slate-400 block text-[10px] uppercase font-bold">Rejected</span>
-                <span className="font-bold text-amber-600 dark:text-amber-400 text-sm">
+                <span className="text-slate-400 block text-[10px] uppercase tracking-wider font-bold">Rejected</span>
+                <span className="font-extrabold tabular-nums text-amber-600 dark:text-amber-400 text-base">
                   {safeJobState.artifacts.rejected_count || 0}
                 </span>
               </div>
             )}
             <div>
-              <span className="text-slate-400 block text-[10px] uppercase font-bold">Failed</span>
-              <span className="font-bold text-rose-600 dark:text-rose-400 text-sm">
+              <span className="text-slate-400 block text-[10px] uppercase tracking-wider font-bold">Failed</span>
+              <span className="font-extrabold tabular-nums text-rose-600 dark:text-rose-400 text-base">
                 {safeJobState.fail_count || 0}
               </span>
             </div>
@@ -650,7 +650,7 @@ const JobPanel = ({
 
         {/* Completed: show file info, location status, and action buttons */}
         {status === 'completed' && (primaryResultFile || csvResultFile) && (
-          <div className="p-3.5 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 space-y-2">
+          <div className="p-3.5 rounded-xl bg-gradient-to-r from-emerald-50/90 to-teal-50/45 dark:from-emerald-950/40 dark:to-teal-950/25 border border-emerald-200/90 dark:border-emerald-800/75 space-y-2 shadow-2xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">

@@ -6,7 +6,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from clients.openmrs_client import ApiClient
@@ -50,13 +50,12 @@ def sanitize_filename(value: str) -> str:
     return cleaned.strip("._") or "openmrs_export"
 
 
-def determine_program_from_visit_type(visit_type_name: str) -> str:
-    normalized = visit_type_name.casefold()
-    if any(marker in normalized for marker in ("nicu", "neonatal", "ncu")):
-        return NEONATAL_PROGRAM
-    if any(marker in normalized for marker in ("delivery", "labour", "labor", "obs", "obstetric")):
-        return MATERNAL_PROGRAM
-    return ""
+def determine_program_from_visit_type(visit_type_name: Any) -> str:
+    try:
+        from config import determine_program_from_visit_types
+    except ImportError:
+        from backend.modules.interop.config import determine_program_from_visit_types
+    return determine_program_from_visit_types(visit_type_name=visit_type_name)
 
 
 def clean_mrn_identifier(raw_mrn: str) -> str:
@@ -585,6 +584,110 @@ def get_patients_by_visit_type(
     return patients
 
 
+def get_merged_patients_by_visit_types(
+    visits: Sequence[Dict],
+    visit_type_uuids: Sequence[str],
+    visit_start_date: Optional[str],
+    visit_end_date: Optional[str],
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Group matching visits across one or more visit types by patient_uuid.
+
+    If a patient appears in multiple selected visit types (e.g., Gyn and Labour)
+    within [visit_start_date, visit_end_date], they are emitted ONCE with the union
+    of their matched visit UUIDs and visit date windows so clinical forms from all
+    matched visits merge onto a single patient record without duplicating enrollments.
+
+    Returns ``(merged_patients, matched_visit_count)``.
+    """
+    target_uuids = {str(u).strip() for u in visit_type_uuids if str(u or "").strip()}
+    grouped: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+    matched_visit_count = 0
+
+    for visit in visits:
+        if not isinstance(visit, dict):
+            continue
+        vt_dict = safe_dict(visit.get("visitType"))
+        vt_uuid = str(vt_dict.get("uuid") or "").strip()
+        if target_uuids and vt_uuid not in target_uuids:
+            continue
+        if not visit_matches_date_range(visit, visit_start_date, visit_end_date):
+            continue
+        patient = visit.get("patient") or {}
+        patient_uuid = str(patient.get("uuid") or "").strip()
+        if not patient_uuid:
+            continue
+
+        matched_visit_count += 1
+        raw_date = visit.get("startDatetime") or visit.get("startDate") or ""
+        visit_date = raw_date[:10] if isinstance(raw_date, str) else ""
+        raw_stop = visit.get("stopDatetime") or visit.get("stopDate") or ""
+        stop_date = raw_stop[:10] if isinstance(raw_stop, str) and raw_stop else (visit_end_date or "")
+        visit_uuid = str(visit.get("uuid") or "").strip()
+        vt_name = str(vt_dict.get("name") or vt_dict.get("display") or "").strip()
+        display = str(patient.get("display") or "").strip()
+
+        entry = grouped.get(patient_uuid)
+        if entry is None:
+            entry = {
+                "patient_uuid": patient_uuid,
+                "display": display,
+                "visit_date": visit_date,
+                "stop_date": stop_date,
+                "visit_windows": [],
+                "visit_uuids": set(),
+                "visit_types": [],
+                "visit_count": 0,
+            }
+            grouped[patient_uuid] = entry
+
+        if display and not entry["display"]:
+            entry["display"] = display
+        if visit_uuid:
+            entry["visit_uuids"].add(visit_uuid)
+        if vt_name and vt_name not in entry["visit_types"]:
+            entry["visit_types"].append(vt_name)
+        entry["visit_count"] += 1
+
+        win = (visit_date, stop_date)
+        if win not in entry["visit_windows"]:
+            entry["visit_windows"].append(win)
+
+        # Canonical visit_date = earliest start across merged visits; stop_date = latest stop
+        if visit_date and (not entry["visit_date"] or visit_date < entry["visit_date"]):
+            entry["visit_date"] = visit_date
+        if not stop_date:
+            # Open visit extends through end of query window
+            entry["stop_date"] = visit_end_date or ""
+        elif entry["stop_date"] and stop_date > entry["stop_date"]:
+            entry["stop_date"] = stop_date
+
+    for entry in grouped.values():
+        entry["visit_windows"].sort(key=lambda w: (w[0] or "", w[1] or ""))
+
+    return list(grouped.values()), matched_visit_count
+
+
+def _matches_any_visit_window(
+    raw_dt: Any,
+    windows: Sequence[Tuple[str, str]],
+) -> bool:
+    if not windows:
+        return True
+    for ws, we in windows:
+        if is_within_visit_window(raw_dt, ws, we):
+            return True
+    return False
+
+
+def _obs_visit_uuid(obs: Dict[str, Any]) -> str:
+    enc = obs.get("encounter")
+    if isinstance(enc, dict):
+        vis = enc.get("visit")
+        if isinstance(vis, dict):
+            return str(vis.get("uuid") or "").strip()
+    return ""
+
+
 def build_patient_row(
     api: ApiClient,
     patient_uuid: str,
@@ -594,6 +697,9 @@ def build_patient_row(
     visit_date: str = "",
     visit_end_date: Optional[str] = None,
     require_form_completion: bool = True,
+    *,
+    visit_windows: Optional[Sequence[Tuple[str, str]]] = None,
+    visit_uuids: Optional[Sequence[str]] = None,
 ) -> Tuple[List[str], Dict[str, str]]:
     patient_id = clean_mrn_identifier(display.split(" - ", 1)[0].strip())
     record_id = build_record_id(org_unit_code, patient_id)
@@ -612,27 +718,61 @@ def build_patient_row(
     encounters = api.get_patient_encounters(patient_uuid)
     direct_orders = api.get_patient_orders(patient_uuid)
 
-    if visit_date or visit_end_date:
-        encounters = [
-            enc for enc in encounters
-            if is_within_visit_window(enc.get("encounterDatetime") or enc.get("encounterDate"), visit_date, visit_end_date)
-        ]
+    effective_windows: List[Tuple[str, str]] = []
+    if visit_windows:
+        effective_windows = [(str(ws or ""), str(we or "")) for ws, we in visit_windows if ws or we]
+    elif visit_date or visit_end_date:
+        effective_windows = [(str(visit_date or ""), str(visit_end_date or ""))]
+    matched_visit_uuids = {str(u).strip() for u in (visit_uuids or []) if str(u or "").strip()}
+
+    if effective_windows or matched_visit_uuids:
+        filtered_encounters = []
+        for enc in encounters:
+            if not isinstance(enc, dict):
+                continue
+            enc_v_uuid = str(safe_dict(enc.get("visit")).get("uuid") or "").strip()
+            enc_dt = enc.get("encounterDatetime") or enc.get("encounterDate")
+            if (matched_visit_uuids and enc_v_uuid and enc_v_uuid in matched_visit_uuids) or _matches_any_visit_window(enc_dt, effective_windows):
+                filtered_encounters.append(enc)
+        encounters = filtered_encounters
+
         filtered_obs = []
         for obs in obs_list:
+            if not isinstance(obs, dict):
+                continue
+            obs_v_uuid = _obs_visit_uuid(obs)
             obs_dt = obs.get("obsDatetime")
             if not obs_dt and isinstance(obs.get("encounter"), dict):
                 obs_dt = obs.get("encounter", {}).get("encounterDatetime")
-            if is_within_visit_window(obs_dt, visit_date, visit_end_date):
+            if (matched_visit_uuids and obs_v_uuid and obs_v_uuid in matched_visit_uuids) or _matches_any_visit_window(obs_dt, effective_windows):
                 filtered_obs.append(obs)
         obs_list = filtered_obs
+
         direct_orders = [
             ord_item for ord_item in direct_orders
-            if is_within_visit_window(
+            if isinstance(ord_item, dict) and _matches_any_visit_window(
                 ord_item.get("dateActivated") or ord_item.get("dateCreated") or ord_item.get("scheduledDate"),
-                visit_date,
-                visit_end_date,
+                effective_windows,
             )
         ]
+
+    # Sort chronologically ascending so merged forms from later visits (e.g. Gyn -> Labour) append deterministically
+    encounters = sorted(
+        encounters,
+        key=lambda e: str((e or {}).get("encounterDatetime") or (e or {}).get("encounterDate") or ""),
+    )
+    obs_list = sorted(
+        obs_list,
+        key=lambda o: str(
+            (o or {}).get("obsDatetime")
+            or safe_dict((o or {}).get("encounter")).get("encounterDatetime")
+            or ""
+        ),
+    )
+    direct_orders = sorted(
+        direct_orders,
+        key=lambda o: str((o or {}).get("dateActivated") or (o or {}).get("dateCreated") or (o or {}).get("scheduledDate") or ""),
+    )
 
     encounter_obs_entries = flatten_encounter_obs(encounters)
     seen_encounter_pairs = {(concept, value) for concept, _column, value in encounter_obs_entries}
@@ -652,6 +792,74 @@ def build_patient_row(
             pass
     diagnoses = extract_diagnoses(combined_obs_entries)
     orders, medications, lab_results = collect_orders_and_medications(direct_orders, encounters)
+
+    # Bahmni 0.93 built-in structured extraction (Medications, Diagnoses, Lab Results, Dual Partograph)
+    bahmni_med_orders: List[Dict[str, str]] = []
+    bahmni_diagnoses: List[Dict[str, str]] = []
+    bahmni_lab_results: List[Dict[str, str]] = []
+    bahmni_partograph_entries: List[Dict[str, Any]] = []
+    try:
+        try:
+            from export.bahmni_builtins_extract import (
+                BAHMNI_DIAGNOSES_COL,
+                BAHMNI_LAB_RESULTS_COL,
+                BAHMNI_MED_ORDERS_COL,
+                BAHMNI_PARTOGRAPH_ENTRIES_COL,
+                extract_structured_diagnoses,
+                extract_structured_drug_orders,
+                extract_structured_lab_results,
+                extract_structured_partograph_entries,
+            )
+        except ImportError:
+            from backend.modules.interop.export.bahmni_builtins_extract import (
+                BAHMNI_DIAGNOSES_COL,
+                BAHMNI_LAB_RESULTS_COL,
+                BAHMNI_MED_ORDERS_COL,
+                BAHMNI_PARTOGRAPH_ENTRIES_COL,
+                extract_structured_diagnoses,
+                extract_structured_drug_orders,
+                extract_structured_lab_results,
+                extract_structured_partograph_entries,
+            )
+        import json as _json
+
+        raw_b_diags = api.get_bahmni_diagnoses(patient_uuid) if hasattr(api, "get_bahmni_diagnoses") else []
+        raw_b_drugs = api.get_bahmni_drug_orders(patient_uuid) if hasattr(api, "get_bahmni_drug_orders") else []
+        raw_b_labs = api.get_bahmni_lab_order_results(patient_uuid) if hasattr(api, "get_bahmni_lab_order_results") else []
+
+        bahmni_med_orders = extract_structured_drug_orders(
+            direct_orders, encounters, raw_b_drugs, windows=effective_windows or None
+        )
+        bahmni_diagnoses = extract_structured_diagnoses(
+            encounters, obs_list, raw_b_diags, windows=effective_windows or None
+        )
+        bahmni_lab_results = extract_structured_lab_results(
+            encounters, obs_list, raw_b_labs, windows=effective_windows or None
+        )
+        if program_value == MATERNAL_PROGRAM:
+            bahmni_partograph_entries = extract_structured_partograph_entries(encounters, obs_list)
+
+        # Keep legacy text summary columns enriched with non-revised built-in diagnoses & actual lab results
+        if bahmni_diagnoses:
+            diag_names = [d["name"] for d in bahmni_diagnoses if d.get("name")]
+            if diag_names:
+                diagnoses = list(dict.fromkeys(diag_names))
+        if bahmni_med_orders:
+            for mo in bahmni_med_orders:
+                txt = " ".join(p for p in (mo.get("name"), mo.get("dose"), mo.get("frequency")) if p).strip()
+                if txt and txt not in medications:
+                    medications.append(txt)
+        if bahmni_lab_results:
+            for lr in bahmni_lab_results:
+                txt = f"{lr['test']}: {lr['value']}".strip()
+                if txt and txt not in lab_results:
+                    lab_results.append(txt)
+    except Exception:
+        BAHMNI_MED_ORDERS_COL = "_bahmni_med_orders_json"
+        BAHMNI_DIAGNOSES_COL = "_bahmni_diagnoses_json"
+        BAHMNI_LAB_RESULTS_COL = "_bahmni_lab_results_json"
+        BAHMNI_PARTOGRAPH_ENTRIES_COL = "_bahmni_partograph_entries_json"
+        _json = None  # type: ignore
 
     preferred_name = person.get("preferredName") or {}
     preferred_address = person.get("preferredAddress") or {}
@@ -712,6 +920,16 @@ def build_patient_row(
     obs_values: Dict[str, str] = OrderedDict()
     for _concept, column, value in combined_obs_entries:
         append_unique_value(obs_values, column, value)
+
+    if _json is not None:
+        if bahmni_med_orders:
+            obs_values[BAHMNI_MED_ORDERS_COL] = _json.dumps(bahmni_med_orders, ensure_ascii=False)
+        if bahmni_diagnoses:
+            obs_values[BAHMNI_DIAGNOSES_COL] = _json.dumps(bahmni_diagnoses, ensure_ascii=False)
+        if bahmni_lab_results:
+            obs_values[BAHMNI_LAB_RESULTS_COL] = _json.dumps(bahmni_lab_results, ensure_ascii=False)
+        if bahmni_partograph_entries:
+            obs_values[BAHMNI_PARTOGRAPH_ENTRIES_COL] = _json.dumps(bahmni_partograph_entries, ensure_ascii=False)
 
     # Bahmni 2.x parity: resolve mother relationship for neonatal records to enable native DHIS2 TEI linking
     if program_value == NEONATAL_PROGRAM and hasattr(api, "get_patient_relationships"):
@@ -880,7 +1098,11 @@ def write_patients_csv(
             for fixed_row, obs_values in buffered_rows:
                 row = [clean_csv_cell(value) for value in fixed_row]
                 for column in all_obs_columns:
-                    row.append(clean_csv_cell(obs_values.get(column, "")))
+                    raw_v = obs_values.get(column, "")
+                    if column.startswith("_") and column.endswith("_json"):
+                        row.append(str(raw_v or "").replace("\r", " ").replace("\n", " "))
+                    else:
+                        row.append(clean_csv_cell(raw_v))
                 writer.writerow(row)
         os.replace(tmp_name, output_filename)
     except Exception:

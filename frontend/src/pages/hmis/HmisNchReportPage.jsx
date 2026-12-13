@@ -3,10 +3,7 @@ import {
   BarChart2,
   Calendar,
   Database,
-  Download,
-  FileSpreadsheet,
   Server,
-  CheckCircle2,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -15,12 +12,10 @@ import {
   CardTitle,
   CardContent,
   Button,
-  TextInput,
   Select,
   DateInput,
   JobPanel,
   FileDropzone,
-  DirectoryPicker,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useHmisJob } from './useHmisJob';
@@ -30,22 +25,9 @@ import {
   BahmniVisitTypeSelect,
 } from './HmisServerSelectors';
 import HmisPreviewExportCard from './HmisPreviewExportCard';
+import { HMIS_ETH_MONTHS } from './hmisMonths';
 
-const ETH_MONTHS = [
-  { val: 1, name: 'Meskerem (Sep–Oct)' },
-  { val: 2, name: 'Tikimt (Oct–Nov)' },
-  { val: 3, name: 'Hidar (Nov–Dec)' },
-  { val: 4, name: 'Tahsas (Dec–Jan)' },
-  { val: 5, name: 'Tir (Jan–Feb)' },
-  { val: 6, name: 'Yakatit (Feb–Mar)' },
-  { val: 7, name: 'Magabit (Mar–Apr)' },
-  { val: 8, name: 'Miyazya (Apr–May)' },
-  { val: 9, name: 'Ginbot (May–Jun)' },
-  { val: 10, name: 'Sene (Jun–Jul)' },
-  { val: 11, name: 'Hamle (Jul–Aug)' },
-  { val: 12, name: 'Nehase (Aug–Sep)' },
-  { val: 13, name: 'Pagumen (Sep)' },
-];
+const ETH_MONTHS = HMIS_ETH_MONTHS;
 
 const TAB_ITEMS = [
   { key: 'dhis2', label: 'DHIS2 Tracker', icon: Database },
@@ -70,21 +52,23 @@ const HmisNchReportPage = () => {
     handleSubmitJob,
     handleCancelJob,
     resetJob,
+    previewTabRef,
   } = useHmisJob();
+
+  // Opens a new browser tab synchronously on click; the generated workbook loads there automatically when ready
+  const submitAndOpen = (endpoint, payload) =>
+    handleSubmitJob(endpoint, payload, { openInNewTab: true, tabTitle: 'MoH 04.2 NCH Report' });
 
   const [sourceTab, setSourceTab] = useState('dhis2');
   const [periodType, setPeriodType] = useState('reporting'); // 'reporting' | 'custom'
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
-  const [outputFilename, setOutputFilename] = useState('nch_report.xlsx');
   const [dhis2System, setDhis2System] = useState('dhis2_online');
   const [programUid, setProgramUid] = useState('Neonatal Care Form');
   const [facility, setFacility] = useState('');
   const [ouMode, setOuMode] = useState('SELECTED');
-  const [outputDir, setOutputDir] = useState('/data/exports');
 
   const [openmrsMode, setOpenmrsMode] = useState('live');
-  const openmrsVisitType = 'NICU';
   const [openmrsCsvFile, setOpenmrsCsvFile] = useState(null);
   const [openmrsCsvPath, setOpenmrsCsvPath] = useState('');
   const [bahmniMode, setBahmniMode] = useState('live');
@@ -123,14 +107,12 @@ const HmisNchReportPage = () => {
     ? (customStartDate && customEndDate ? `${customStartDate}_${customEndDate}` : periodCode)
     : periodCode;
 
-  const getSanitizedFilename = (rawName, fallback) => {
-    const clean = (rawName || '').trim();
-    if (!clean) return fallback;
-    return clean.toLowerCase().endsWith('.xlsx') ? clean : `${clean}.xlsx`;
-  };
+  const safePeriodTag = String(effectivePeriod || periodCode).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const buildDefaultFilename = (sourceSuffix = '') =>
+    `nch_04_2_report${sourceSuffix ? `_${sourceSuffix}` : ''}_${safePeriodTag}.xlsx`;
 
   const handleRunDhis2Report = () => {
-    handleSubmitJob('/api/hmis/nh/aggregate-report', {
+    submitAndOpen('/api/hmis/nh/aggregate-report', {
       system: dhis2System,
       program_uid: programUid || 'Neonatal Care Form',
       org_unit: facility || undefined,
@@ -138,32 +120,29 @@ const HmisNchReportPage = () => {
       period: effectivePeriod,
       start: effectiveStart,
       end: effectiveEnd,
-      output_filename: getSanitizedFilename(outputFilename, 'nch_report.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename(),
     });
   };
 
   const handleRunOpenmrsReport = () => {
-    handleSubmitJob('/api/hmis/nh/aggregate-report-openmrs', {
+    submitAndOpen('/api/hmis/nh/aggregate-report-openmrs', {
       input_file: openmrsMode === 'csv' ? openmrsCsvPath || (openmrsCsvFile?.name || '') : undefined,
       visit_type: 'NICU',
       period: effectivePeriod,
       start: effectiveStart,
       end: effectiveEnd,
-      output_filename: getSanitizedFilename(outputFilename, 'nch_report_openmrs.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename('openmrs'),
     });
   };
 
   const handleRunBahmniReport = () => {
-    handleSubmitJob('/api/hmis/nh/aggregate-report-bahmni', {
+    submitAndOpen('/api/hmis/nh/aggregate-report-bahmni', {
       input_file: bahmniMode === 'csv' ? bahmniCsvPath || (bahmniCsvFile?.name || '') : undefined,
       visit_type: bahmniVisitType || 'NICU',
       period: effectivePeriod,
       start: effectiveStart,
       end: effectiveEnd,
-      output_filename: getSanitizedFilename(outputFilename, 'nch_report_bahmni.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename('bahmni'),
     });
   };
 
@@ -234,7 +213,7 @@ const HmisNchReportPage = () => {
                 {startDate || '—'} → {endDate || '—'}
               </span>
               <span className="text-teal-600 dark:text-teal-400 font-medium ml-1.5">
-                ({periodCode})
+                ({calendarInfo?.ethiopian_window ? `${calendarInfo.ethiopian_window} · ` : ''}{periodCode})
               </span>
             </div>
           </div>
@@ -325,21 +304,7 @@ const HmisNchReportPage = () => {
               label="Target Org Unit"
             />
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <DirectoryPicker
-                label="Output Directory"
-                value={outputDir}
-                onChange={setOutputDir}
-              />
-              <TextInput
-                label="Output File Name"
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nch_report.xlsx"
-              />
-            </div>
-
-            <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
                 variant="primary"
                 onClick={handleRunDhis2Report}
@@ -348,6 +313,9 @@ const HmisNchReportPage = () => {
                 <BarChart2 className="w-4 h-4 mr-1.5" />
                 Generate NCH Report
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
@@ -412,21 +380,7 @@ const HmisNchReportPage = () => {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <DirectoryPicker
-                label="Output Directory"
-                value={outputDir}
-                onChange={setOutputDir}
-              />
-              <TextInput
-                label="Output File Name"
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nch_report_openmrs.xlsx"
-              />
-            </div>
-
-            <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
                 variant="primary"
                 onClick={handleRunOpenmrsReport}
@@ -435,6 +389,9 @@ const HmisNchReportPage = () => {
                 <BarChart2 className="w-4 h-4 mr-1.5" />
                 Generate NCH Report from OpenMRS
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
@@ -504,21 +461,7 @@ const HmisNchReportPage = () => {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <DirectoryPicker
-                label="Output Directory"
-                value={outputDir}
-                onChange={setOutputDir}
-              />
-              <TextInput
-                label="Output File Name"
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nch_report_bahmni.xlsx"
-              />
-            </div>
-
-            <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
                 variant="primary"
                 onClick={handleRunBahmniReport}
@@ -527,10 +470,26 @@ const HmisNchReportPage = () => {
                 <BarChart2 className="w-4 h-4 mr-1.5" />
                 Generate NCH Report from Bahmni
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
       )}
+
+      {/* Pre-Export Report Browser Viewer & Local Save/Export */}
+      <HmisPreviewExportCard
+        jobState={jobState}
+        outputArtifacts={outputArtifacts}
+        computedIndicators={computedIndicators}
+        mode="report"
+        title="MoH 04.2 NCH Report Preview & Export"
+        fallbackFilename={buildDefaultFilename()}
+
+        pendingTabRef={previewTabRef}
+        autoOpenBrowserTab
+      />
 
       {/* Job Panel */}
       <JobPanel
@@ -544,16 +503,6 @@ const HmisNchReportPage = () => {
         onDismiss={resetJob}
         autoSaveOnComplete={false}
         showDownloadButtons={false}
-      />
-
-      {/* Pre-Export Report Preview & Local Save/Export */}
-      <HmisPreviewExportCard
-        jobState={jobState}
-        outputArtifacts={outputArtifacts}
-        computedIndicators={computedIndicators}
-        mode="report"
-        title="MoH 04.2 NCH Report Preview & Export"
-        fallbackFilename={getSanitizedFilename(outputFilename, 'nch_report.xlsx')}
       />
     </div>
   );

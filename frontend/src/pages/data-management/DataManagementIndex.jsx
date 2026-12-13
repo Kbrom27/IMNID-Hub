@@ -128,6 +128,25 @@ const TOOL_GROUPS = [
   },
 ];
 
+const GROUP_ACCENT_STYLES = {
+  transform: {
+    accent: 'violet',
+    iconClass: 'from-violet-500/15 to-purple-500/10 text-violet-600 dark:text-violet-400 border-violet-200/80 dark:border-violet-800/70',
+  },
+  export: {
+    accent: 'emerald',
+    iconClass: 'from-emerald-500/15 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/70',
+  },
+  import: {
+    accent: 'amber',
+    iconClass: 'from-amber-500/15 to-orange-500/10 text-amber-600 dark:text-amber-400 border-amber-200/80 dark:border-amber-800/70',
+  },
+  sync: {
+    accent: 'blue',
+    iconClass: 'from-blue-500/15 to-indigo-500/10 text-blue-600 dark:text-blue-400 border-blue-200/80 dark:border-blue-800/70',
+  },
+};
+
 const DataManagementIndex = () => {
   const { t } = useI18n();
   const [searchTerm, setSearchTerm] = useState('');
@@ -152,6 +171,9 @@ const DataManagementIndex = () => {
     <div className="space-y-6 w-full">
       {/* Standard PageHeader with Breadcrumb, Title, Subtitle, and Search Filter */}
       <PageHeader
+        hero
+        accent="blue"
+        icon={<Database className="w-5 h-5" />}
         title={t('nav.dataManagement', 'Data Management')}
         subtitle={t(
           'dm.subtitle',
@@ -163,13 +185,13 @@ const DataManagementIndex = () => {
         ]}
         actions={
           <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               placeholder={t('dm.searchPlaceholder', 'Search data management tools...')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 shadow-xs"
+              className="w-full pl-10 pr-8 py-2.5 text-sm rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15 shadow-xs transition-all"
             />
             {searchTerm && (
               <button
@@ -187,7 +209,7 @@ const DataManagementIndex = () => {
 
       {/* Tool Groups */}
       {filteredGroups.length === 0 ? (
-        <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="p-12 text-center bg-white dark:bg-[#0e1525] rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-card">
           <Layers className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
           <p className="text-base font-semibold text-slate-700 dark:text-slate-300">
             No tools match &quot;{searchTerm}&quot;
@@ -200,13 +222,14 @@ const DataManagementIndex = () => {
         <div className="space-y-8">
           {filteredGroups.map((group) => {
             const GroupIcon = group.icon;
+            const grpStyle = GROUP_ACCENT_STYLES[group.id] || GROUP_ACCENT_STYLES.sync;
             return (
               <div key={group.id} className="space-y-4">
-                <div className="flex items-center gap-2.5 pb-2 border-b border-slate-200 dark:border-slate-800">
-                  <div className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 flex items-center justify-center text-teal-600 dark:text-teal-400 border border-teal-200/60 dark:border-teal-800/60 flex-shrink-0">
+                <div className="flex items-center gap-2.5 pb-2 border-b border-slate-200/80 dark:border-slate-800/90">
+                  <div className={`w-7 h-7 rounded-lg bg-gradient-to-br flex items-center justify-center border flex-shrink-0 ${grpStyle.iconClass}`}>
                     <GroupIcon className="w-4 h-4" />
                   </div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
                     {group.title}
                   </h2>
                 </div>
@@ -219,6 +242,7 @@ const DataManagementIndex = () => {
                       title={item.title}
                       description={item.description}
                       icon={item.icon}
+                      accent={grpStyle.accent}
                     />
                   ))}
                 </div>

@@ -3,6 +3,7 @@ import {
   Users,
   UserPlus,
   Shield,
+  ShieldCheck,
   Trash2,
   Edit2,
   RefreshCw,
@@ -11,24 +12,69 @@ import {
   X,
   Plus,
   ArrowUpDown,
+  Eye,
+  Pencil,
+  Ban,
+  Sparkles,
+  LayoutDashboard,
+  History,
+  Database,
+  ArrowLeftRight,
+  FileSpreadsheet,
+  Boxes,
+  Zap,
+  Settings,
 } from 'lucide-react';
 import { Button, Badge, Modal, TextInput, Select, Checkbox, Skeleton } from '../ui';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../ui/ToastProvider';
 import { useI18n } from '../context/I18nContext';
+import {
+  MODULE_DEFINITIONS,
+  ROLE_PRESETS,
+  defaultModulePermissions,
+  resolveUserPermissions,
+} from '../utils/permissions';
 
 const ROLE_OPTIONS = [
-  { value: 'admin', label: 'Administrator (Full System & RBAC)' },
-  { value: 'operator', label: 'Operator (Run Syncs, Imports & Config)' },
+  { value: 'admin', label: 'Administrator (Full System & User RBAC)' },
+  { value: 'operator', label: 'Full Operator (Edit All Operational Modules)' },
+  { value: 'custom', label: 'Custom Module Access (Choose Per-Module View / Edit)' },
   { value: 'viewer', label: 'Viewer (Read-Only Monitoring)' },
 ];
+
+const MODULE_ICONS = {
+  dashboard: LayoutDashboard,
+  jobs: History,
+  data_management: Database,
+  interop: ArrowLeftRight,
+  hmis: FileSpreadsheet,
+  concepts: Boxes,
+  smartcare: Zap,
+  settings: Settings,
+};
+
+const MODULE_ICON_COLORS = {
+  teal: 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 border-teal-200/80 dark:border-teal-800/70',
+  blue: 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border-blue-200/80 dark:border-blue-800/70',
+  emerald: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/70',
+  violet: 'bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 border-violet-200/80 dark:border-violet-800/70',
+  amber: 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border-amber-200/80 dark:border-amber-800/70',
+  slate: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+};
 
 const USERNAME_RE = /^[A-Za-z0-9._-]+$/;
 
 const roleVariant = (role) => {
   if (role === 'admin') return 'danger';
   if (role === 'operator') return 'info';
+  if (role === 'custom') return 'success';
   return 'neutral';
+};
+
+const roleLabel = (role) => {
+  if (role === 'custom') return 'Custom';
+  return role || 'viewer';
 };
 
 const getPasswordStrength = (pw) => {
@@ -38,6 +84,186 @@ const getPasswordStrength = (pw) => {
     (/[A-Z]/.test(pw) && /[a-z]/.test(pw) ? 1 : 0) +
     (/\d/.test(pw) ? 1 : 0) +
     (/[^A-Za-z0-9]/.test(pw) ? 1 : 0)
+  );
+};
+
+/**
+ * Interactive Per-Module Permission Matrix (None | View | Edit / Sync)
+ * Includes one-click role presets (e.g. Data Sync Officer, HMIS Officer)
+ * and granular 3-level access toggles for every IMNID Hub module.
+ */
+const ModulePermissionMatrix = ({ role, permissions, onChangeRoleAndPermissions }) => {
+  const isAdminRole = role === 'admin';
+  const resolved = isAdminRole
+    ? defaultModulePermissions('admin')
+    : { ...defaultModulePermissions(role), ...(permissions || {}) };
+
+  const setModuleLevel = (moduleKey, level) => {
+    const nextPerms = { ...resolved, [moduleKey]: level };
+    onChangeRoleAndPermissions(role === 'admin' ? 'custom' : 'custom', nextPerms);
+  };
+
+  const applyAll = (level) => {
+    const nextPerms = Object.fromEntries(MODULE_DEFINITIONS.map((m) => [m.key, level]));
+    onChangeRoleAndPermissions('custom', nextPerms);
+  };
+
+  const applyPreset = (preset) => {
+    onChangeRoleAndPermissions(preset.role, { ...preset.permissions });
+  };
+
+  const editCount = Object.values(resolved).filter((v) => v === 'edit').length;
+  const viewCount = Object.values(resolved).filter((v) => v === 'view').length;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            Module Access &amp; Privileges
+          </span>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            Grant View-only or Edit/Sync rights per module, or start from a role template below.
+          </p>
+        </div>
+        {!isAdminRole && (
+          <div className="flex items-center gap-1 text-[11px]">
+            <button
+              type="button"
+              onClick={() => applyAll('view')}
+              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer transition-colors"
+            >
+              All View
+            </button>
+            <button
+              type="button"
+              onClick={() => applyAll('edit')}
+              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer transition-colors"
+            >
+              All Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => applyAll('none')}
+              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer transition-colors"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* One-Click Role Templates */}
+      {!isAdminRole && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            <Sparkles className="w-3 h-3 text-teal-500" />
+            <span>Quick Role Templates</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {ROLE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyPreset(preset)}
+                title={preset.description}
+                className="px-2.5 py-1 rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-slate-900 hover:border-teal-400 dark:hover:border-teal-600 hover:bg-teal-50/60 dark:hover:bg-teal-950/40 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-all cursor-pointer shadow-2xs"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isAdminRole ? (
+        <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Full Administrator Privileges</div>
+            <p className="text-[11px] text-emerald-800/85 dark:text-emerald-300/85 mt-0.5">
+              Administrators automatically receive Edit/Sync access across all {MODULE_DEFINITIONS.length} modules, plus User Management &amp; Security Audit Logs. Switch the role to Custom Module Access to restrict individual modules.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/60 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+          {MODULE_DEFINITIONS.map((mod) => {
+            const Icon = MODULE_ICONS[mod.key] || Shield;
+            const currentLevel = resolved[mod.key] || 'none';
+            const iconStyle = MODULE_ICON_COLORS[mod.accent] || MODULE_ICON_COLORS.teal;
+            return (
+              <div
+                key={mod.key}
+                className="px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-900/50 transition-colors"
+              >
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${iconStyle}`}>
+                    <Icon className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                      {mod.label}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                      {currentLevel === 'edit'
+                        ? mod.editSummary
+                        : currentLevel === 'view'
+                        ? mod.viewSummary
+                        : 'Hidden from navigation & blocked on API'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3-State Access Segmented Toggle */}
+                <div
+                  role="group"
+                  aria-label={`${mod.label} access`}
+                  className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shrink-0 self-start sm:self-center"
+                >
+                  {[
+                    { id: 'none', label: 'No Access', icon: Ban, activeClass: 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 shadow-xs' },
+                    { id: 'view', label: 'View', icon: Eye, activeClass: 'bg-sky-600 text-white shadow-xs' },
+                    { id: 'edit', label: 'Edit / Sync', icon: Pencil, activeClass: 'bg-emerald-600 text-white shadow-xs' },
+                  ].map((opt) => {
+                    const OptIcon = opt.icon;
+                    const active = currentLevel === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setModuleLevel(mod.key, opt.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                          active
+                            ? opt.activeClass
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <OptIcon className="w-3 h-3" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+          <div className="px-3 py-2 bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+            <span>
+              Granted: <strong className="text-emerald-700 dark:text-emerald-400">{editCount} Edit/Sync</strong> ·{' '}
+              <strong className="text-sky-700 dark:text-sky-400">{viewCount} View-only</strong>
+            </span>
+            {editCount === 0 && viewCount === 0 && (
+              <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                Select at least one module
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -106,7 +332,7 @@ const FacilityScopePicker = ({ value = ['*'], onChange, facilities = [] }) => {
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+        <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
           {t('users.facilityScope', 'Allowed Facility Scope')}
         </span>
         <label className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 cursor-pointer">
@@ -121,7 +347,7 @@ const FacilityScopePicker = ({ value = ['*'], onChange, facilities = [] }) => {
       </div>
 
       {/* Selected chips */}
-      <div className="flex flex-wrap gap-1.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 min-h-[38px]">
+      <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 min-h-[38px]">
         {isWildcard ? (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-[11px] font-semibold">
             <Building2 className="w-3 h-3" />
@@ -153,7 +379,7 @@ const FacilityScopePicker = ({ value = ['*'], onChange, facilities = [] }) => {
       </div>
 
       {!isWildcard && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="p-2 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -163,7 +389,7 @@ const FacilityScopePicker = ({ value = ['*'], onChange, facilities = [] }) => {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search hospitals by name or code..."
                 aria-label="Search facilities"
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
               />
             </div>
           </div>
@@ -214,12 +440,12 @@ const FacilityScopePicker = ({ value = ['*'], onChange, facilities = [] }) => {
               }}
               placeholder="Add custom code (e.g. ADMT)"
               aria-label="Custom facility code"
-              className="flex-1 px-2.5 py-1 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
+              className="flex-1 px-2.5 py-1 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
             />
             <button
               type="button"
               onClick={addCustom}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 dark:bg-slate-700 text-white text-[11px] font-semibold hover:bg-slate-700 dark:hover:bg-slate-600 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 dark:bg-slate-700 text-white text-[11px] font-semibold hover:bg-slate-700 dark:hover:bg-slate-600 cursor-pointer"
             >
               <Plus className="w-3 h-3" />
               Add
@@ -234,7 +460,7 @@ const FacilityScopePicker = ({ value = ['*'], onChange, facilities = [] }) => {
 /**
  * UserManagementPanel
  * Enterprise RBAC self-service screen for creating, editing, password-resetting,
- * facility-scoping, and deleting IMNID Hub accounts.
+ * facility-scoping, and assigning granular per-module View/Edit permissions.
  */
 const UserManagementPanel = () => {
   const { authHeader, user: currentUser } = useAuth();
@@ -256,6 +482,7 @@ const UserManagementPanel = () => {
     password: '',
     role: 'operator',
     allowed_facilities: ['*'],
+    module_permissions: defaultModulePermissions('operator'),
     must_change_password: true,
   });
 
@@ -264,6 +491,7 @@ const UserManagementPanel = () => {
   const [editForm, setEditForm] = useState({
     role: 'operator',
     allowed_facilities: ['*'],
+    module_permissions: defaultModulePermissions('operator'),
     new_password: '',
     must_change_password: false,
   });
@@ -315,17 +543,48 @@ const UserManagementPanel = () => {
       ? 'Password must be at least 8 characters.'
       : '';
 
+  const createHasAnyModule =
+    createForm.role === 'admin' ||
+    Object.values(createForm.module_permissions || {}).some((lvl) => lvl === 'view' || lvl === 'edit');
+
   const isCreateValid =
     trimmedUsername.length >= 3 &&
     !usernameError &&
     createForm.password.length >= 8 &&
-    !createPwError;
+    !createPwError &&
+    createHasAnyModule;
 
   const editPwStrength = getPasswordStrength(editForm.new_password);
   const editPwError =
     editForm.new_password && editForm.new_password.length < 8
       ? 'Reset password must be at least 8 characters.'
       : '';
+
+  const editHasAnyModule =
+    editForm.role === 'admin' ||
+    Object.values(editForm.module_permissions || {}).some((lvl) => lvl === 'view' || lvl === 'edit');
+
+  const handleCreateRoleSelect = (nextRole) => {
+    setCreateForm((prev) => ({
+      ...prev,
+      role: nextRole,
+      module_permissions:
+        nextRole === 'custom'
+          ? prev.module_permissions
+          : defaultModulePermissions(nextRole),
+    }));
+  };
+
+  const handleEditRoleSelect = (nextRole) => {
+    setEditForm((prev) => ({
+      ...prev,
+      role: nextRole,
+      module_permissions:
+        nextRole === 'custom'
+          ? prev.module_permissions
+          : defaultModulePermissions(nextRole),
+    }));
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -340,6 +599,10 @@ const UserManagementPanel = () => {
           password: createForm.password,
           role: createForm.role,
           allowed_facilities: createForm.allowed_facilities.length ? createForm.allowed_facilities : ['*'],
+          module_permissions:
+            createForm.role === 'admin'
+              ? defaultModulePermissions('admin')
+              : createForm.module_permissions,
           must_change_password: Boolean(createForm.must_change_password),
         }),
       });
@@ -352,6 +615,7 @@ const UserManagementPanel = () => {
         password: '',
         role: 'operator',
         allowed_facilities: ['*'],
+        module_permissions: defaultModulePermissions('operator'),
         must_change_password: true,
       });
       loadUsers();
@@ -367,6 +631,7 @@ const UserManagementPanel = () => {
     setEditForm({
       role: u.role || 'viewer',
       allowed_facilities: Array.isArray(u.allowed_facilities) && u.allowed_facilities.length ? u.allowed_facilities : ['*'],
+      module_permissions: resolveUserPermissions(u),
       new_password: '',
       must_change_password: Boolean(u.must_change_password),
     });
@@ -374,12 +639,16 @@ const UserManagementPanel = () => {
 
   const handleUpdate = async (e) => {
     e.preventDefault();
-    if (!editingUser || editPwError) return;
+    if (!editingUser || editPwError || !editHasAnyModule) return;
     setSaving(true);
     try {
       const payload = {
         role: editForm.role,
         allowed_facilities: editForm.allowed_facilities.length ? editForm.allowed_facilities : ['*'],
+        module_permissions:
+          editForm.role === 'admin'
+            ? defaultModulePermissions('admin')
+            : editForm.module_permissions,
         must_change_password: Boolean(editForm.must_change_password),
       };
       if (editForm.new_password.trim()) {
@@ -473,21 +742,72 @@ const UserManagementPanel = () => {
     </div>
   );
 
+  const renderUserModuleSummary = (u) => {
+    if (u.role === 'admin') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60 text-[11px] font-semibold">
+          <ShieldCheck className="w-3 h-3" />
+          All Modules (Full Admin)
+        </span>
+      );
+    }
+    const perms = resolveUserPermissions(u);
+    const activeEntries = MODULE_DEFINITIONS.filter((m) => perms[m.key] && perms[m.key] !== 'none');
+    if (activeEntries.length === 0) {
+      return <span className="text-[11px] text-slate-400 italic">No modules granted</span>;
+    }
+    const shown = activeEntries.slice(0, 4);
+    const remaining = activeEntries.length - shown.length;
+    return (
+      <div className="flex flex-wrap gap-1 max-w-xs">
+        {shown.map((m) => {
+          const lvl = perms[m.key];
+          const isEdit = lvl === 'edit';
+          return (
+            <span
+              key={m.key}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold border ${
+                isEdit
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/60'
+                  : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-800/60'
+              }`}
+              title={`${m.label}: ${isEdit ? 'Edit / Sync' : 'View Only'}`}
+            >
+              {isEdit ? <Pencil className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+              <span>{m.shortLabel}</span>
+            </span>
+          );
+        })}
+        {remaining > 0 && (
+          <span
+            className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10.5px] font-semibold"
+            title={activeEntries
+              .slice(4)
+              .map((m) => `${m.label} (${perms[m.key]})`)
+              .join(', ')}
+          >
+            +{remaining} more
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-card overflow-hidden">
+    <div className="bg-white dark:bg-[#0e1525] rounded-2xl border border-slate-200/80 dark:border-slate-800/90 shadow-card overflow-hidden">
       <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-center text-teal-700 dark:text-teal-300">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-500/15 to-cyan-500/10 border border-teal-200/80 dark:border-teal-800/70 flex items-center justify-center text-teal-700 dark:text-teal-300">
             <Users className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              {t('users.title', 'User Accounts, Roles & Facility-Scoped RBAC')}
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              {t('users.title', 'User Accounts, Module Access & Facility RBAC')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {t(
                 'users.subtitle',
-                'Manage administrators, operators, and read-only viewers with facility-code access boundaries (* = all facilities).'
+                'Assign per-module View or Edit/Sync privileges (Dashboard, Data Management, Interop, HMIS, Concepts) and facility-code boundaries.'
               )}
             </p>
           </div>
@@ -501,7 +821,7 @@ const UserManagementPanel = () => {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('users.searchPlaceholder', 'Search users...')}
               aria-label="Search users"
-              className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
+              className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
             />
           </div>
           <Button
@@ -526,7 +846,7 @@ const UserManagementPanel = () => {
 
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 dark:bg-slate-850 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 uppercase text-[11px]">
+          <thead className="bg-slate-50/90 dark:bg-slate-900/70 border-b border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-400 uppercase text-[11px]">
             <tr>
               <th className="px-5 py-3">
                 <button
@@ -548,22 +868,13 @@ const UserManagementPanel = () => {
                   <ArrowUpDown className="w-3 h-3" />
                 </button>
               </th>
+              <th className="px-4 py-3">Module Access</th>
               <th className="px-4 py-3">Allowed Facilities</th>
               <th className="px-4 py-3">Security Status</th>
-              <th className="px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('created_at')}
-                  className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  <span>Created</span>
-                  <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
               <th className="px-5 py-3 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
             {loading ? (
               Array.from({ length: 4 }).map((_, idx) => (
                 <tr key={idx}>
@@ -585,7 +896,7 @@ const UserManagementPanel = () => {
                 return (
                   <tr
                     key={u.id}
-                    className="hover:bg-slate-50/70 dark:hover:bg-slate-850/60 transition-colors"
+                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                   >
                     <td className="px-5 py-3.5 font-semibold text-slate-900 dark:text-slate-100">
                       <div className="flex items-center gap-2">
@@ -596,16 +907,20 @@ const UserManagementPanel = () => {
                           </span>
                         )}
                       </div>
+                      <div className="text-[10.5px] font-mono text-slate-400 font-normal mt-0.5 tabular-nums">
+                        {u.created_at ? `Created ${String(u.created_at).slice(0, 10)}` : ''}
+                      </div>
                     </td>
                     <td className="px-4 py-3.5">
-                      <Badge variant={roleVariant(u.role)}>{u.role}</Badge>
+                      <Badge variant={roleVariant(u.role)}>{roleLabel(u.role)}</Badge>
                     </td>
+                    <td className="px-4 py-3.5">{renderUserModuleSummary(u)}</td>
                     <td className="px-4 py-3.5">
                       <div className="flex flex-wrap gap-1">
                         {facs.map((f) => (
                           <span
                             key={f}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[11px]"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[11px]"
                           >
                             <Building2 className="w-3 h-3 text-slate-400" />
                             {f === '*' ? 'All Facilities (*)' : f}
@@ -619,9 +934,6 @@ const UserManagementPanel = () => {
                       ) : (
                         <Badge variant="success">Active</Badge>
                       )}
-                    </td>
-                    <td className="px-4 py-3.5 font-mono text-slate-500 tabular-nums">
-                      {u.created_at ? String(u.created_at).slice(0, 10) : '—'}
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <div className="inline-flex items-center gap-1.5">
@@ -656,48 +968,66 @@ const UserManagementPanel = () => {
         isOpen={showCreate}
         onClose={() => !saving && setShowCreate(false)}
         title={t('users.createTitle', 'Create New User Account')}
-        description="Assign an enterprise RBAC role and optional facility-code scope."
-        size="md"
+        description="Configure credentials, per-module View/Edit privileges, and facility scope."
+        size="lg"
       >
         <form onSubmit={handleCreate} className="space-y-4">
-          <TextInput
-            label="Username"
-            required
-            value={createForm.username}
-            onChange={(e) => setCreateForm({ ...createForm, username: e.target.value })}
-            placeholder="e.g. adama_data_clerk"
-            error={usernameError || undefined}
-          />
-          <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <TextInput
-              label="Initial Password"
-              tooltip="Minimum 8 characters required for new user accounts."
-              type="password"
+              label="Username"
               required
-              value={createForm.password}
-              onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
-              placeholder="Strong temporary password"
-              error={createPwError || undefined}
+              value={createForm.username}
+              onChange={(e) => setCreateForm({ ...createForm, username: e.target.value })}
+              placeholder="e.g. adama_sync_officer"
+              error={usernameError || undefined}
             />
-            {createForm.password.length > 0 && renderStrengthBar(createPwStrength)}
+            <div>
+              <TextInput
+                label="Initial Password"
+                tooltip="Minimum 8 characters required for new user accounts."
+                type="password"
+                required
+                value={createForm.password}
+                onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
+                placeholder="Strong temporary password"
+                error={createPwError || undefined}
+              />
+              {createForm.password.length > 0 && renderStrengthBar(createPwStrength)}
+            </div>
           </div>
+
           <Select
             label="Assigned Role"
             value={createForm.role}
-            onChange={(e) => setCreateForm({ ...createForm, role: e.target.value })}
+            onChange={(e) => handleCreateRoleSelect(e.target.value)}
             options={ROLE_OPTIONS}
           />
+
+          <ModulePermissionMatrix
+            role={createForm.role}
+            permissions={createForm.module_permissions}
+            onChangeRoleAndPermissions={(nextRole, nextPerms) =>
+              setCreateForm((prev) => ({
+                ...prev,
+                role: nextRole,
+                module_permissions: nextPerms,
+              }))
+            }
+          />
+
           <FacilityScopePicker
             value={createForm.allowed_facilities}
             onChange={(next) => setCreateForm({ ...createForm, allowed_facilities: next })}
             facilities={facilities}
           />
+
           <Checkbox
             label="Change on First Login"
             tooltip="Forces the user to choose a personal password the first time they sign in."
             checked={createForm.must_change_password}
             onChange={(e) => setCreateForm({ ...createForm, must_change_password: e.target.checked })}
           />
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button type="button" variant="secondary" onClick={() => setShowCreate(false)} disabled={saving}>
               {t('common.cancel', 'Cancel')}
@@ -720,21 +1050,35 @@ const UserManagementPanel = () => {
         isOpen={Boolean(editingUser)}
         onClose={() => !saving && setEditingUser(null)}
         title={`Edit Account: ${editingUser?.username || ''}`}
-        description="Update role, facility scope, or issue an administrative password reset."
-        size="md"
+        description="Update module View/Edit access, facility scope, or reset password."
+        size="lg"
       >
         <form onSubmit={handleUpdate} className="space-y-4">
           <Select
             label="Assigned Role"
             value={editForm.role}
-            onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
+            onChange={(e) => handleEditRoleSelect(e.target.value)}
             options={ROLE_OPTIONS}
           />
+
+          <ModulePermissionMatrix
+            role={editForm.role}
+            permissions={editForm.module_permissions}
+            onChangeRoleAndPermissions={(nextRole, nextPerms) =>
+              setEditForm((prev) => ({
+                ...prev,
+                role: nextRole,
+                module_permissions: nextPerms,
+              }))
+            }
+          />
+
           <FacilityScopePicker
             value={editForm.allowed_facilities}
             onChange={(next) => setEditForm({ ...editForm, allowed_facilities: next })}
             facilities={facilities}
           />
+
           <div>
             <TextInput
               label="New Password"
@@ -747,12 +1091,14 @@ const UserManagementPanel = () => {
             />
             {editForm.new_password.length > 0 && renderStrengthBar(editPwStrength)}
           </div>
+
           <Checkbox
             label="Force Password Change"
             tooltip="Prompts the user to set a new password on their next login."
             checked={editForm.must_change_password}
             onChange={(e) => setEditForm({ ...editForm, must_change_password: e.target.checked })}
           />
+
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button type="button" variant="secondary" onClick={() => setEditingUser(null)} disabled={saving}>
               {t('common.cancel', 'Cancel')}
@@ -761,7 +1107,7 @@ const UserManagementPanel = () => {
               type="submit"
               variant="primary"
               loading={saving}
-              disabled={Boolean(editPwError) || saving}
+              disabled={Boolean(editPwError) || !editHasAnyModule || saving}
               icon={<Shield className="w-4 h-4" />}
             >
               {t('common.saveChanges', 'Save Changes')}

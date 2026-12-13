@@ -21,6 +21,10 @@ try:
         FACILITY_CODES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        canonical_visit_type_key,
+        determine_program_from_visit_types,
+        format_visit_type_label,
+        normalize_visit_type_names,
     )
 except ImportError:
     from backend.modules.interop.config import (
@@ -30,12 +34,17 @@ except ImportError:
         FACILITY_CODES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        canonical_visit_type_key,
+        determine_program_from_visit_types,
+        format_visit_type_label,
+        normalize_visit_type_names,
     )
 try:
     from export.extractors import (
         build_patient_row,
         clean_csv_cell,
         determine_program_from_visit_type,
+        get_merged_patients_by_visit_types,
         get_patients_by_visit_type,
         normalize_date_filter,
         sanitize_filename,
@@ -46,6 +55,7 @@ except ImportError:
         build_patient_row,
         clean_csv_cell,
         determine_program_from_visit_type,
+        get_merged_patients_by_visit_types,
         get_patients_by_visit_type,
         normalize_date_filter,
         sanitize_filename,
@@ -118,50 +128,88 @@ def create_openmrs_api(
 def fetch_openmrs_export_rows(
     api: ApiClient,
     visit_types: Sequence[Dict[str, Any]],
-    visit_type_name: str,
+    visit_type_name: Any,
     start_date: Optional[str],
     end_date: Optional[str],
     org_unit_code: str,
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     cancel_event=None,
+    visit_type_names: Optional[Sequence[str]] = None,
 ) -> Tuple[List[str], List[Dict[str, str]]]:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    target_vt_low = str(visit_type_name or "").strip().lower()
-    selected_visit = next(
-        (
-            visit_type
-            for visit_type in visit_types
-            if str(visit_type.get("name") or visit_type.get("display") or "").strip().lower() == target_vt_low
-        ),
-        None,
+    requested_names = normalize_visit_type_names(
+        visit_type_name=visit_type_name,
+        visit_type_names=visit_type_names,
     )
-    if not selected_visit:
-        raise RuntimeError(f"Visit type '{visit_type_name}' was not found on the current server.")
+    if not requested_names:
+        raise RuntimeError("At least one visit type must be selected.")
 
+    visit_type_by_low = {
+        str(vt.get("name") or vt.get("display") or "").strip().lower(): vt
+        for vt in visit_types
+        if isinstance(vt, dict)
+    }
+    selected_visits: List[Dict[str, Any]] = []
+    missing_names: List[str] = []
+    for req_name in requested_names:
+        matched = visit_type_by_low.get(req_name.strip().lower())
+        if matched:
+            selected_visits.append(matched)
+        else:
+            missing_names.append(req_name)
+    if missing_names:
+        raise RuntimeError(
+            f"Visit type(s) {', '.join(repr(n) for n in missing_names)} were not found on the current server."
+        )
+
+    visit_label = format_visit_type_label(visit_type_names=requested_names)
     if log_callback:
-        log_callback(f"Loading visits for '{visit_type_name}'...")
-    visits = api.get_visits(
+        log_callback(f"Loading visits for '{visit_label}'...")
+
+    all_visits: List[Dict[str, Any]] = []
+    seen_visit_uuids = set()
+    for sv in selected_visits:
+        sv_uuid = str(sv.get("uuid") or "").strip()
+        sv_visits = api.get_visits(
+            visit_start_date=start_date,
+            visit_end_date=end_date,
+            visit_type_uuid=sv_uuid,
+        )
+        for v in sv_visits or []:
+            if not isinstance(v, dict):
+                continue
+            v_uuid = str(v.get("uuid") or "").strip()
+            if v_uuid:
+                if v_uuid in seen_visit_uuids:
+                    continue
+                seen_visit_uuids.add(v_uuid)
+            all_visits.append(v)
+
+    selected_uuids = [str(sv.get("uuid") or "").strip() for sv in selected_visits]
+    merged_patients, matched_visit_count = get_merged_patients_by_visit_types(
+        visits=all_visits,
+        visit_type_uuids=selected_uuids,
         visit_start_date=start_date,
         visit_end_date=end_date,
-        visit_type_uuid=selected_visit["uuid"],
     )
-    patients = get_patients_by_visit_type(
-        visits=visits,
-        visit_type_uuid=selected_visit["uuid"],
-        visit_start_date=start_date,
-        visit_end_date=end_date,
-        include_visit_end=True,
-    )
-    if not patients:
+    if not merged_patients:
         headers = [clean_csv_cell(column) for column in DETAIL_COLUMNS]
         return headers, []
 
+    multi_visit_patients = sum(1 for p in merged_patients if int(p.get("visit_count") or 0) > 1)
     if log_callback:
-        log_callback(f"Matched {len(patients)} bounded visit(s). Fetching full patient details...")
+        if len(requested_names) > 1 or multi_visit_patients > 0:
+            log_callback(
+                f"Matched {len(merged_patients)} unique patient(s) across {matched_visit_count} visit(s) "
+                f"for [{visit_label}] ({multi_visit_patients} multi-visit patient(s) merged without duplication). "
+                f"Fetching full patient details..."
+            )
+        else:
+            log_callback(f"Matched {len(merged_patients)} bounded visit(s). Fetching full patient details...")
 
-    program_value = determine_program_from_visit_type(visit_type_name)
+    program_value = determine_program_from_visit_types(visit_type_names=requested_names)
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
     buffered_rows: List[Tuple[List[str], Dict[str, str]]] = []
@@ -173,7 +221,12 @@ def fetch_openmrs_export_rows(
         ckpt = None
         make_stream_key = None  # type: ignore
 
-    ns = f"bahmni_sync_exp_{make_stream_key(org_unit_code, program_value, start_date, end_date)}" if (ckpt and make_stream_key) else ""
+    vt_canon = canonical_visit_type_key(visit_type_names=requested_names)
+    ns = (
+        f"bahmni_sync_exp_{make_stream_key(org_unit_code, program_value, vt_canon, start_date, end_date)}"
+        if (ckpt and make_stream_key)
+        else ""
+    )
     done_uuids = set()
     if ckpt:
         done_uuids = ckpt.get_done_keys(ns)
@@ -188,19 +241,19 @@ def fetch_openmrs_export_rows(
                 buffered_rows.append((fixed_r, obs_v))
         if done_uuids and log_callback:
             log_callback(
-                f"Resuming Bahmni extraction from checkpoint: {len(done_uuids)}/{len(patients)} patient(s) already extracted."
+                f"Resuming Bahmni extraction from checkpoint: {len(done_uuids)}/{len(merged_patients)} patient(s) already extracted."
             )
 
-    concurrency = min(8, max(1, len(patients)))
+    concurrency = min(8, max(1, len(merged_patients)))
     executor = ThreadPoolExecutor(max_workers=concurrency)
     cancelled = False
     try:
         futures = {}
-        for item in patients:
-            patient_uuid = item[0]
-            display = item[1]
-            visit_date = item[2] if len(item) > 2 else ""
-            visit_end = item[3] if len(item) > 3 else end_date
+        for item in merged_patients:
+            patient_uuid = item["patient_uuid"]
+            display = item["display"]
+            visit_date = item["visit_date"]
+            visit_end = item["stop_date"] or end_date
             ckpt_item_key = f"{patient_uuid}|{visit_date}"
             if ckpt and (ckpt_item_key in done_uuids or str(patient_uuid) in done_uuids):
                 continue
@@ -213,9 +266,11 @@ def fetch_openmrs_export_rows(
                 program_value,
                 visit_date,
                 visit_end,
+                visit_windows=item["visit_windows"],
+                visit_uuids=item["visit_uuids"],
             )
             futures[fut] = (patient_uuid, display, ckpt_item_key)
-        total_p = len(patients)
+        total_p = len(merged_patients)
         completed = len(done_uuids)
         if progress_callback:
             progress_callback(completed, total_p, f"Extracting {completed}/{total_p} patients from EMR...")
@@ -268,7 +323,7 @@ def fetch_openmrs_export_rows(
                 stage="bahmni_sync_export",
                 namespace=ns,
                 items_done=ckpt.done_count(ns),
-                total=len(patients),
+                total=len(merged_patients),
             )
 
     headers = [clean_csv_cell(column) for column in DETAIL_COLUMNS + all_obs_columns]
@@ -276,7 +331,11 @@ def fetch_openmrs_export_rows(
     for fixed_row, obs_values in buffered_rows:
         row_values = [clean_csv_cell(value) for value in fixed_row]
         for column in all_obs_columns:
-            row_values.append(clean_csv_cell(obs_values.get(column, "")))
+            raw_v = obs_values.get(column, "")
+            if column.startswith("_") and column.endswith("_json"):
+                row_values.append(str(raw_v or "").replace("\r", " ").replace("\n", " "))
+            else:
+                row_values.append(clean_csv_cell(raw_v))
         rows.append(dict(zip(headers, row_values)))
 
     return headers, rows
@@ -396,7 +455,7 @@ def run_bahmni_sync(
     emr_password: str,
     facility_name: str,
     facility_code: str,
-    visit_type_name: str,
+    visit_type_name: Any,
     start_date: str,
     end_date: str,
     dhis2_url: str,
@@ -412,6 +471,7 @@ def run_bahmni_sync(
     log_callback: Optional[Callable[[str], None]] = None,
     progress_callback: Optional[Callable[..., None]] = None,
     *,
+    visit_type_names: Optional[Sequence[str]] = None,
     job_id: Optional[str] = None,
     cancel_event=None,
     use_tracker_api: bool = True,
@@ -437,9 +497,17 @@ def run_bahmni_sync(
         raise ValueError("Facility name or code is required.")
     resolved_fac_code = facility_code.strip() or FACILITY_CODES.get(facility_name.strip(), facility_name.strip())
 
-    program_value = determine_program_from_visit_type(visit_type_name)
+    selected_visit_types = normalize_visit_type_names(
+        visit_type_name=visit_type_name,
+        visit_type_names=visit_type_names,
+    )
+    if not selected_visit_types:
+        raise ValueError("At least one visit type is required.")
+    visit_type_label = format_visit_type_label(visit_type_names=selected_visit_types)
+
+    program_value = determine_program_from_visit_types(visit_type_names=selected_visit_types)
     if not program_value:
-        raise ValueError(f"Cannot determine DHIS2 program from visit type '{visit_type_name}'.")
+        raise ValueError(f"Cannot determine DHIS2 program from visit type '{visit_type_label}'.")
 
     try:
         from core.context import build_pipeline_context
@@ -470,7 +538,7 @@ def run_bahmni_sync(
         log_callback(f"  Mapping: {resolved_map.name} | Dictionary: {resolved_dict.name} | Values: {resolved_val.name if resolved_val else 'default'}")
 
     if progress_callback:
-        progress_callback(5, 100, f"Step 1/3: Connecting to Bahmni EMR and loading '{visit_type_name}' visits...")
+        progress_callback(5, 100, f"Step 1/3: Connecting to Bahmni EMR and loading '{visit_type_label}' visits...")
     if log_callback:
         log_callback(f"Connecting to EMR at {emr_base_url}...")
     api = create_openmrs_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls_verify)
@@ -484,7 +552,8 @@ def run_bahmni_sync(
     headers, export_rows = fetch_openmrs_export_rows(
         api=api,
         visit_types=visit_types,
-        visit_type_name=visit_type_name,
+        visit_type_name=visit_type_label,
+        visit_type_names=selected_visit_types,
         start_date=norm_start,
         end_date=norm_end,
         org_unit_code=resolved_fac_code,
@@ -546,7 +615,8 @@ def run_bahmni_sync(
         "facility_name": facility_name,
         "facility_code": resolved_fac_code,
         "program": program_value,
-        "visit_type": visit_type_name,
+        "visit_type": visit_type_label,
+        "visit_type_names": selected_visit_types,
         "start_date": norm_start,
         "end_date": norm_end,
         "patients_extracted": len(export_rows),
@@ -607,7 +677,8 @@ def run_bahmni_sync(
         "facility_name": facility_name,
         "facility_code": resolved_fac_code,
         "program": program_value,
-        "visit_type": visit_type_name,
+        "visit_type": visit_type_label,
+        "visit_type_names": selected_visit_types,
         "start_date": norm_start,
         "end_date": norm_end,
         "patients_extracted": len(export_rows),

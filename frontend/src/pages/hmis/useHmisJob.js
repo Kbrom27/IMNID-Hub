@@ -11,7 +11,8 @@ export function gregorianToEthiopian(date = new Date()) {
     const epoch = new Date(0);
     epoch.setUTCFullYear(8, 7, 27);
     epoch.setUTCHours(0, 0, 0, 0);
-    const days = 365 * (ey - 1) + Math.floor((ey - 1) / 4) + 30 * (em - 1) + (ed - 1);
+    // Ethiopian leap years occur when ey % 4 === 3 -> floor(ey / 4) adds leap day after year ey
+    const days = 365 * (ey - 1) + Math.floor(ey / 4) + 30 * (em - 1) + (ed - 1);
     return epoch.getTime() + days * 86400000;
   };
 
@@ -26,13 +27,101 @@ export function gregorianToEthiopian(date = new Date()) {
 
   const daysDiff = Math.round((targetUtc - ethiopianToGregorianDays(ey, 1, 1)) / 86400000);
   let em;
+  let ed;
   if (daysDiff < 360) {
     em = Math.floor(daysDiff / 30) + 1;
+    ed = (daysDiff % 30) + 1;
   } else {
     em = 13;
+    ed = daysDiff - 360 + 1;
+  }
+
+  // Official MoH HMIS monthly reporting period runs from 21st of previous Ethiopian month
+  // to 20th of the reporting Ethiopian month (Nehase 21 + Pagume roll into Meskerem of ey + 1).
+  if (em === 13 || (em === 12 && ed >= 21)) {
+    return { year: ey + 1, month: 1 };
+  }
+  if (ed >= 21) {
+    return { year: ey, month: em + 1 };
   }
   return { year: ey, month: em };
 }
+
+const escapeTabHtml = (s) =>
+  String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const writeLoadingTabHtml = (win, docTitle) => {
+  if (!win || win.closed || !win.document) return;
+  try {
+    const safeTitle = escapeTabHtml(docTitle || 'HMIS Workbook');
+    win.document.open();
+    win.document.write(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Generating ${safeTitle} — IMNID Hub</title>
+  <style>
+    body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+           background:#0f172a; color:#f8fafc; font-family:"Segoe UI",system-ui,-apple-system,sans-serif; }
+    .box { text-align:center; max-width:440px; padding:32px; border-radius:16px;
+           background:#1e293b; border:1px solid #334155; box-shadow:0 20px 50px rgba(0,0,0,0.4); }
+    .spin { width:40px; height:40px; margin:0 auto 18px; border-radius:50%;
+            border:3px solid #334155; border-top-color:#14b8a6; animation:sp 0.9s linear infinite; }
+    @keyframes sp { to { transform:rotate(360deg); } }
+    h1 { margin:0 0 8px; font-size:17px; font-weight:700; }
+    p { margin:0; font-size:13px; color:#94a3b8; line-height:1.5; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="spin"></div>
+    <h1>Generating ${safeTitle}...</h1>
+    <p>Please wait — the styled Excel workbook and Save / Download controls will open automatically in this tab once ready.</p>
+  </div>
+</body>
+</html>`);
+    win.document.close();
+  } catch {
+    // Ignore on restricted environments / unit test stubs
+  }
+};
+
+const writeTabStatusHtml = (win, heading, message) => {
+  if (!win || win.closed || !win.document) return;
+  try {
+    win.document.open();
+    win.document.write(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeTabHtml(heading)} — IMNID Hub</title>
+  <style>
+    body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+           background:#0f172a; color:#f8fafc; font-family:"Segoe UI",system-ui,-apple-system,sans-serif; }
+    .box { text-align:center; max-width:440px; padding:32px; border-radius:16px;
+           background:#1e293b; border:1px solid #475569; }
+    h1 { margin:0 0 10px; font-size:17px; color:#fca5a5; }
+    p { margin:0 0 18px; font-size:13px; color:#cbd5e1; line-height:1.5; }
+    button { padding:8px 16px; border-radius:8px; border:1px solid #475569; background:#334155;
+             color:#f8fafc; font-weight:600; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>${escapeTabHtml(heading)}</h1>
+    <p>${escapeTabHtml(message)}</p>
+    <button type="button" onclick="window.close()">Close Tab</button>
+  </div>
+</body>
+</html>`);
+    win.document.close();
+  } catch {
+    // Ignore on restricted environments
+  }
+};
 
 /**
  * useHmisJob Hook
@@ -65,6 +154,7 @@ export const useHmisJob = () => {
   const [computedIndicators, setComputedIndicators] = useState(null);
 
   const eventSourceRef = useRef(null);
+  const previewTabRef = useRef(null);
 
   const fetchCalendar = useCallback(async (y, m) => {
     try {
@@ -180,9 +270,25 @@ export const useHmisJob = () => {
       try {
         const data = JSON.parse(e.data);
         setJobState((prev) => ({ ...prev, ...data }));
-        if (data.status === 'completed' || data.status === 'failed' || data.status === 'cancelled') {
+        if (
+          data.status === 'completed' ||
+          data.status === 'failed' ||
+          data.status === 'cancelled' ||
+          data.status === 'canceled'
+        ) {
           setIsStreaming(false);
           es.close();
+
+          if (data.status === 'failed' || data.status === 'cancelled' || data.status === 'canceled') {
+            if (previewTabRef.current && !previewTabRef.current.closed) {
+              writeTabStatusHtml(
+                previewTabRef.current,
+                data.status === 'failed' ? 'Generation Failed' : 'Generation Cancelled',
+                data.error || data.message || 'Return to the IMNID Hub tab to inspect the job log.'
+              );
+              previewTabRef.current = null;
+            }
+          }
 
           // Refresh job details to capture artifacts, result_file, and tallies
           fetch(`/api/jobs/${jobId}`, { headers: authHeader() })
@@ -245,7 +351,18 @@ export const useHmisJob = () => {
     };
   }, [authHeader]);
 
-  const handleSubmitJob = useCallback(async (endpoint, payload) => {
+  const handleSubmitJob = useCallback(async (endpoint, payload, options = {}) => {
+    // Open the target browser tab synchronously inside the click gesture so pop-up blockers never block it
+    let openedTab = null;
+    if (options?.openInNewTab && typeof window !== 'undefined' && typeof window.open === 'function') {
+      const existing = previewTabRef.current;
+      openedTab = existing && !existing.closed ? existing : window.open('', '_blank');
+      if (openedTab) {
+        previewTabRef.current = openedTab;
+        writeLoadingTabHtml(openedTab, options.tabTitle || 'HMIS Workbook');
+      }
+    }
+
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -257,9 +374,20 @@ export const useHmisJob = () => {
       if (data.job_id) {
         subscribeToJob(data.job_id);
         showToast(`Started reporting job #${data.job_id}`, 'success');
+      } else if (openedTab && !openedTab.closed) {
+        openedTab.close();
+        previewTabRef.current = null;
       }
       return data;
     } catch (err) {
+      if (openedTab && !openedTab.closed) {
+        try {
+          openedTab.close();
+        } catch {
+          writeTabStatusHtml(openedTab, 'Could Not Start Job', err.message || 'Job submission failed.');
+        }
+        previewTabRef.current = null;
+      }
       showToast(`Error submitting job: ${err.message}`, 'error');
     }
   }, [authHeader, showToast, subscribeToJob]);
@@ -335,6 +463,7 @@ export const useHmisJob = () => {
     handleSubmitJob,
     handleCancelJob,
     resetJob,
+    previewTabRef,
   };
 };
 

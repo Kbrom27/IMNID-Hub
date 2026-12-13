@@ -118,7 +118,7 @@ export const StatusBadge = ({
 
   return (
     <span
-      className={`inline-flex items-center font-semibold rounded-full border transition-colors select-none ${sizeClass} ${config.badge} ${className}`}
+      className={`inline-flex items-center font-semibold rounded-full border shadow-2xs transition-colors select-none ${sizeClass} ${config.badge} ${className}`}
     >
       {showIcon && Icon && (
         <Icon className={`w-3.5 h-3.5 flex-shrink-0 ${config.iconClass}`} />

@@ -136,9 +136,9 @@ const AuditLogPanel = () => {
   const cellPad = dense ? 'py-2' : 'py-3';
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-card overflow-hidden">
+    <div className="bg-white dark:bg-[#0e1525] rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-card overflow-hidden">
       {/* Header */}
-      <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50/80 via-white to-teal-50/25 dark:from-slate-900/70 dark:via-[#0e1525] dark:to-teal-950/20">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-center text-teal-700 dark:text-teal-300">
             <ShieldCheck className="w-5 h-5" />
@@ -188,17 +188,17 @@ const AuditLogPanel = () => {
       </div>
 
       {/* Filter Bar */}
-      <div className="px-5 py-3 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3.5 bg-slate-50/75 dark:bg-slate-900/50 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Audit category filter">
           {CATEGORIES.map((c) => (
             <button
               key={c.key}
               type="button"
               onClick={() => setCategory(c.key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                 category === c.key
-                  ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white border-teal-600 shadow-xs'
+                  : 'bg-white dark:bg-[#0e1525] text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               {t(c.labelKey, c.fallback)}
@@ -214,7 +214,7 @@ const AuditLogPanel = () => {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('audit.searchPlaceholder', 'Search actor, action, target...')}
             aria-label="Search audit events"
-            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
+            className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
           />
         </div>
       </div>

@@ -45,7 +45,7 @@ const Tabs = ({
       <div
         role="tablist"
         aria-orientation="horizontal"
-        className={`inline-flex p-1 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700 max-w-full overflow-x-auto ${className}`}
+        className={`inline-flex p-1 bg-slate-200/60 dark:bg-slate-800/80 rounded-xl border border-slate-200/80 dark:border-slate-700/80 max-w-full overflow-x-auto ${className}`}
       >
         {items.map((item, index) => {
           const isActive = item.id === activeId;
@@ -60,12 +60,12 @@ const Tabs = ({
               disabled={item.disabled}
               onClick={() => !item.disabled && onChange(item.id)}
               onKeyDown={(e) => handleKeyDown(e, index)}
-              className={`inline-flex items-center justify-center font-medium rounded-sm transition-all whitespace-nowrap select-none ${
+              className={`inline-flex items-center justify-center font-medium rounded-lg transition-all duration-150 whitespace-nowrap select-none ${
                 sizes[size]
               } ${
                 isActive
-                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 shadow-xs font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/50'
+                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm ring-1 ring-slate-200/80 dark:ring-slate-700 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-slate-800/60'
               } ${item.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
             >
               {item.icon && <span className="flex-shrink-0">{item.icon}</span>}

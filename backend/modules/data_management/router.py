@@ -128,32 +128,47 @@ async def get_dhis2_org_units(
     if not base_url or not user:
         return {"ok": False, "error": "DHIS2 connection not configured", "org_units": []}
 
-    ou_url = f"{base_url}/api/organisationUnits.json"
+    api_root = base_url if base_url.lower().endswith("/api") else f"{base_url}/api"
     auth = (user, pw) if user and pw else None
     try:
-        res = requests.get(
-            ou_url,
-            auth=auth,
-            params={"fields": "id,displayName,level,path", "paging": "false", "pageSize": 10000},
-            timeout=10,
-            headers={"Accept": "application/json"}
+        from backend.core.dhis2_org_units import fetch_user_accessible_org_units
+
+        last_status = {"code": 200}
+
+        def _get_json(endpoint: str, params: Any):
+            res = requests.get(
+                f"{api_root}/{endpoint.lstrip('/')}",
+                auth=auth,
+                params=params,
+                timeout=15,
+                headers={"Accept": "application/json"},
+            )
+            last_status["code"] = res.status_code
+            if res.status_code == 200:
+                return res.json()
+            if res.status_code in (401, 403):
+                raise PermissionError(f"DHIS2 HTTP {res.status_code}")
+            return None
+
+        raw_ous, _ = fetch_user_accessible_org_units(
+            _get_json,
+            fields="id,displayName,level,path",
+            extra_params={"pageSize": 10000},
         )
-        if res.status_code == 200:
-            data = res.json()
-            raw_ous = data.get("organisationUnits", [])
-            ous = [
-                {
-                    "id": ou["id"],
-                    "name": ou.get("displayName", ou["id"]),
-                    "level": ou.get("level", 1),
-                    "path": ou.get("path", ""),
-                    "display": ("  " * max(0, ou.get("level", 1) - 1)) + ou.get("displayName", ou["id"]),
-                }
-                for ou in sorted(raw_ous, key=lambda x: x.get("path", ""))
-            ]
-            return {"ok": True, "org_units": ous}
-        else:
-            return {"ok": False, "error": f"DHIS2 HTTP {res.status_code}", "org_units": []}
+        if last_status["code"] != 200 and not raw_ous:
+            return {"ok": False, "error": f"DHIS2 HTTP {last_status['code']}", "org_units": []}
+
+        ous = [
+            {
+                "id": ou["id"],
+                "name": ou.get("displayName") or ou.get("name") or ou["id"],
+                "level": ou.get("level", 1),
+                "path": ou.get("path", ""),
+                "display": ("  " * max(0, ou.get("level", 1) - 1)) + (ou.get("displayName") or ou.get("name") or ou["id"]),
+            }
+            for ou in sorted(raw_ous, key=lambda x: x.get("path", ""))
+        ]
+        return {"ok": True, "org_units": ous}
     except Exception as e:
         logger.warning(f"Failed to fetch DHIS2 org units from {base_url}: {e}")
         return {"ok": False, "error": str(e), "org_units": []}
@@ -841,11 +856,16 @@ async def ncf_nid_connect(
 
     auth = (user, pw) if user and pw else None
     try:
-        # 1. Test credentials & fetch user identity
+        from backend.core.dhis2_org_units import (
+            ME_ORG_UNIT_FIELDS,
+            fetch_user_accessible_org_units,
+        )
+
+        # 1. Test credentials & fetch user identity + accessible org unit roots
         me_res = requests.get(
             f"{base_url}/api/me.json",
             auth=auth,
-            params={"fields": "id,displayName,username"},
+            params={"fields": ME_ORG_UNIT_FIELDS},
             timeout=15,
             headers={"Accept": "application/json"}
         )
@@ -858,32 +878,44 @@ async def ncf_nid_connect(
         me_data = me_res.json()
         display_user = me_data.get("displayName") or me_data.get("username") or user
 
-        # 2. Fetch full org unit hierarchy (without userOnly restriction, so all facility levels load)
-        ou_res = requests.get(
-            f"{base_url}/api/organisationUnits.json",
-            auth=auth,
-            params={"fields": "id,displayName,level,path", "paging": "false", "pageSize": 10000},
-            timeout=25,
-            headers={"Accept": "application/json"}
+        # 2. Fetch org unit hierarchy scoped to the authenticated DHIS2 user's access
+        last_status = {"code": 200}
+
+        def _get_json(endpoint: str, params: Any):
+            ou_res = requests.get(
+                f"{base_url}/api/{endpoint.lstrip('/')}",
+                auth=auth,
+                params=params,
+                timeout=25,
+                headers={"Accept": "application/json"},
+            )
+            last_status["code"] = ou_res.status_code
+            if ou_res.status_code == 200:
+                return ou_res.json()
+            return None
+
+        raw_ous, _ = fetch_user_accessible_org_units(
+            _get_json,
+            fields="id,displayName,level,path",
+            me_data=me_data,
+            extra_params={"pageSize": 10000},
         )
-        if ou_res.status_code != 200:
+        if last_status["code"] != 200 and not raw_ous:
             return {
                 "ok": False,
-                "error": f"Failed fetching org units: HTTP {ou_res.status_code}",
+                "error": f"Failed fetching org units: HTTP {last_status['code']}",
                 "org_units": []
             }
 
-        ou_data = ou_res.json()
-        raw_ous = ou_data.get("organisationUnits", [])
         # Sort by path so hierarchy is ordered geographically
         ous_sorted = sorted(raw_ous, key=lambda x: x.get("path", ""))
         org_units = [
             {
                 "id": u["id"],
-                "name": u.get("displayName", u["id"]),
+                "name": u.get("displayName") or u.get("name") or u["id"],
                 "level": u.get("level", 1),
                 "path": u.get("path", ""),
-                "display": ("  " * max(0, u.get("level", 1) - 1)) + u.get("displayName", u["id"]),
+                "display": ("  " * max(0, u.get("level", 1) - 1)) + (u.get("displayName") or u.get("name") or u["id"]),
             }
             for u in ous_sorted
         ]
@@ -1015,7 +1047,7 @@ async def mother_neonate_meta(
         client = LinkerClient(base_url=url, username=user, password=pw)
         me = client.whoami()
         display_user = me.get("displayName") or me.get("username") or user
-        raw_ous = client.get_org_units()
+        raw_ous = client.get_org_units(me_data=me)
         rel_types = client.get_relationship_types()
 
         formatted_ous = []

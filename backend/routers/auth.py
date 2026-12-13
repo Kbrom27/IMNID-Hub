@@ -1,5 +1,5 @@
 import hmac
-from fastapi import APIRouter, HTTPException, Depends, Header, Query
+from fastapi import APIRouter, HTTPException, Depends, Header, Query, Request
 from pydantic import BaseModel
 from typing import Callable, List, Optional, Dict, Any
 from backend.core.config import settings
@@ -7,11 +7,18 @@ from backend.core.database import (
     create_user_account,
     delete_user_account,
     get_db_connection,
+    get_live_user_auth_state,
     list_users_summary,
     parse_allowed_facilities,
     record_audit_event,
     update_user_account,
     update_user_allowed_facilities,
+)
+from backend.core.permissions import (
+    MODULE_LABELS,
+    has_module_access,
+    infer_module_from_path,
+    normalize_module_permissions,
 )
 from backend.core.security import verify_password, create_access_token, decode_access_token
 
@@ -41,12 +48,14 @@ class CreateUserRequest(BaseModel):
     password: str
     role: str = "operator"
     allowed_facilities: List[str] = ["*"]
+    module_permissions: Optional[Dict[str, str]] = None
     must_change_password: bool = True
 
 
 class UpdateUserRequest(BaseModel):
     role: Optional[str] = None
     allowed_facilities: Optional[List[str]] = None
+    module_permissions: Optional[Dict[str, str]] = None
     new_password: Optional[str] = None
     must_change_password: Optional[bool] = None
 
@@ -69,7 +78,19 @@ def get_current_user(
         payload = decode_access_token(raw_token)
         if not payload:
             raise HTTPException(status_code=401, detail="Session expired or invalid token")
-        return payload
+        enriched = dict(payload)
+        live = get_live_user_auth_state(enriched.get("id"), enriched.get("username"))
+        if live:
+            enriched["role"] = live["role"]
+            enriched["allowed_facilities"] = live["allowed_facilities"]
+            enriched["module_permissions"] = live["module_permissions"]
+            enriched["must_change_password"] = live["must_change_password"]
+        else:
+            enriched["module_permissions"] = normalize_module_permissions(
+                enriched.get("role", "viewer"),
+                enriched.get("module_permissions"),
+            )
+        return enriched
 
     # OpenHIM channel shared-secret authentication (for automated HIE mediation channels)
     configured_secret = (settings.OPENHIM_SHARED_SECRET or "").strip()
@@ -85,6 +106,7 @@ def get_current_user(
                 "auth_source": "openhim_channel",
                 "client_id": x_openhim_clientid.strip(),
                 "allowed_facilities": parse_allowed_facilities(x_openhim_facilities),
+                "module_permissions": normalize_module_permissions(assigned_role),
             }
         raise HTTPException(status_code=401, detail="Invalid OpenHIM channel credentials")
 
@@ -107,7 +129,30 @@ def require_roles(*allowed_roles: str) -> Callable[..., Dict[str, Any]]:
     return _dependency
 
 
-require_operator = require_roles("admin", "operator")
+def require_operator(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Allow admins or any account granted 'edit' access for the target API module."""
+    role = str(current_user.get("role") or "viewer").strip().lower()
+    if role == "admin":
+        return current_user
+    mod = infer_module_from_path(request.url.path)
+    if mod and mod in MODULE_LABELS:
+        if has_module_access(current_user, mod, "edit"):
+            return current_user
+        raise HTTPException(
+            status_code=403,
+            detail=f"Insufficient permissions: edit access to '{MODULE_LABELS[mod]}' is required.",
+        )
+    if role == "operator":
+        return current_user
+    raise HTTPException(
+        status_code=403,
+        detail=f"Insufficient permissions: role '{role}' cannot perform this operation.",
+    )
+
+
 require_admin = require_roles("admin")
 
 
@@ -166,6 +211,10 @@ def login(req: LoginRequest):
     allowed_facs = parse_allowed_facilities(
         row["allowed_facilities"] if "allowed_facilities" in row.keys() else '["*"]'
     )
+    mod_perms = normalize_module_permissions(
+        row["role"],
+        row["module_permissions"] if "module_permissions" in row.keys() else None,
+    )
 
     user_data = {
         "id": row["id"],
@@ -173,6 +222,7 @@ def login(req: LoginRequest):
         "role": row["role"],
         "must_change_password": must_change,
         "allowed_facilities": allowed_facs,
+        "module_permissions": mod_perms,
     }
     token = create_access_token(user_data)
     record_audit_event(
@@ -227,6 +277,10 @@ def refresh_token(current_user: Dict[str, Any] = Depends(get_current_user)):
         "role": current_user.get("role", "viewer"),
         "must_change_password": bool(current_user.get("must_change_password", False)),
         "allowed_facilities": parse_allowed_facilities(current_user.get("allowed_facilities")),
+        "module_permissions": normalize_module_permissions(
+            current_user.get("role", "viewer"),
+            current_user.get("module_permissions"),
+        ),
     }
     new_token = create_access_token(user_data)
     return LoginResponse(
@@ -268,7 +322,11 @@ def create_user(
             password=req.password,
             role=req.role,
             allowed_facilities=req.allowed_facilities,
+            module_permissions=req.module_permissions,
             must_change_password=req.must_change_password,
+        )
+        perms_summary = ",".join(
+            f"{k}:{v}" for k, v in (user.get("module_permissions") or {}).items() if v != "none"
         )
         record_audit_event(
             actor=str(current_user.get("username") or "admin"),
@@ -277,7 +335,7 @@ def create_user(
             action="user_created",
             target=user["username"],
             status="success",
-            details=f"role={user['role']}, facilities={','.join(user.get('allowed_facilities') or ['*'])}",
+            details=f"role={user['role']}, facilities={','.join(user.get('allowed_facilities') or ['*'])}, modules={perms_summary}",
         )
         return {"ok": True, "user": user}
     except ValueError as exc:
@@ -295,6 +353,7 @@ def update_user(
             user_id,
             role=req.role,
             allowed_facilities=req.allowed_facilities,
+            module_permissions=req.module_permissions,
             new_password=req.new_password,
             must_change_password=req.must_change_password,
         )
@@ -305,6 +364,11 @@ def update_user(
             changes.append(f"role={user['role']}")
         if req.allowed_facilities is not None:
             changes.append(f"facilities={','.join(user.get('allowed_facilities') or ['*'])}")
+        if req.module_permissions is not None:
+            perms_summary = ",".join(
+                f"{k}:{v}" for k, v in (user.get("module_permissions") or {}).items() if v != "none"
+            )
+            changes.append(f"modules={perms_summary}")
         if req.new_password:
             changes.append("password_reset=yes")
         if req.must_change_password is not None:

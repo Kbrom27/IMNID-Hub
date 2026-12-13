@@ -887,28 +887,59 @@ class Dhis2Client:
         event_date: str,
         *,
         repeatable: bool = False,
+        match_keys: Optional[Sequence[Tuple[str, str]]] = None,
+        claimed_event_uids: Optional[set] = None,
     ) -> Optional[Dict]:
         """
         Match an existing event in DHIS2:
         - Non-repeatable stage: match by programStage UID.
-        - Repeatable stage: match strictly by (programStage, eventDate[:10]) so multi-visit
-          or multi-day clinical rounds are preserved as distinct events rather than overwritten.
+        - Repeatable stage without match_keys: match by (programStage, eventDate[:10]),
+          skipping UIDs already claimed by earlier events in the same sync run.
+        - Repeatable stage with match_keys (e.g. multiple Drug Orders or hourly Partograph
+          observations on the same calendar day): match strictly by (programStage, eventDate[:10],
+          dataElement match_keys) so distinct same-day events coexist without overwriting each other
+          and repeat syncs update idempotently.
         """
         target_stage = str(program_stage_id or "").strip()
         target_day = str(event_date or "")[:10]
+        claimed = claimed_event_uids or set()
         stage_matches = [
             ev for ev in (existing_events or [])
             if reference_id(ev.get("programStage")) == target_stage
+            and str(ev.get("event") or "").strip() not in claimed
         ]
         if not stage_matches:
             return None
         if not repeatable:
             return stage_matches[-1]
-        for ev in reversed(stage_matches):
-            ev_day = str(ev.get("occurredAt") or ev.get("eventDate") or "")[:10]
-            if ev_day and target_day and ev_day == target_day:
-                return ev
-        return None
+
+        same_day = [
+            ev for ev in stage_matches
+            if (
+                str(ev.get("occurredAt") or ev.get("eventDate") or "")[:10] == target_day
+                and bool(target_day)
+            )
+        ]
+        if not same_day:
+            return None
+
+        norm_keys = [
+            (str(de).strip(), str(val).strip().casefold())
+            for de, val in (match_keys or [])
+            if str(de).strip() and str(val).strip()
+        ]
+        if norm_keys:
+            for ev in reversed(same_day):
+                ev_dvs = {
+                    str(dv.get("dataElement") or "").strip(): str(dv.get("value") if dv.get("value") is not None else "").strip().casefold()
+                    for dv in (ev.get("dataValues") or [])
+                    if isinstance(dv, dict)
+                }
+                if all(ev_dvs.get(de) == val for de, val in norm_keys):
+                    return ev
+            return None
+
+        return same_day[-1]
 
     def search_tracked_entities_batch(
         self,
@@ -1063,15 +1094,21 @@ class Dhis2Client:
         row: Optional[Dict[str, str]] = None,
         issues: Optional[List[ImportValueIssue]] = None,
         status: str = "ACTIVE",
+        claimed_event_uids: Optional[set] = None,
     ) -> bool:
         existing_events = existing_enrollment.get("events") or []
         is_repeatable = bool(event_payload.get("repeatable", False))
+        match_keys = event_payload.get("match_keys")
         existing_event = self.match_existing_event(
             existing_events,
             str(event_payload["programStage"]),
             str(event_payload.get("eventDate") or ""),
             repeatable=is_repeatable,
+            match_keys=match_keys,  # type: ignore[arg-type]
+            claimed_event_uids=claimed_event_uids,
         )
+        if existing_event and existing_event.get("event") and claimed_event_uids is not None:
+            claimed_event_uids.add(str(existing_event["event"]).strip())
 
         def _event_applied() -> bool:
             current = self.get_tracked_entity(tei_id)
@@ -1082,6 +1119,7 @@ class Dhis2Client:
                         str(event_payload["programStage"]),
                         str(event_payload.get("eventDate") or ""),
                         repeatable=is_repeatable,
+                        match_keys=match_keys,  # type: ignore[arg-type]
                     )
                     if matched is not None:
                         return True

@@ -138,22 +138,31 @@ def fetch_metadata(base_api: str, sess: requests.Session, program_id: str, log) 
     return metadata
 
 def fetch_org_units(base_api: str, sess: requests.Session, log) -> List[Tuple[str, str]]:
-    log("Loading Org Units …")
-    endpoints = [
-        "organisationUnits.json?userDataView=true&fields=id,displayName&paging=false",
-        "organisationUnits.json?fields=id,displayName&paging=false"
+    from urllib.parse import urlencode
+    from backend.core.dhis2_org_units import fetch_user_accessible_org_units
+
+    log("Loading accessible Org Units …")
+
+    def _get_json(endpoint: str, params: Any):
+        qs = urlencode(params, doseq=True) if params else ""
+        url = _join(base_api, endpoint) + (f"?{qs}" if qs else "")
+        r = fetch_with_retry(sess, url, log=log)
+        return r.json() if r else None
+
+    ous, _ = fetch_user_accessible_org_units(
+        _get_json,
+        fields="id,displayName,name,path",
+    )
+    pairs = [
+        (ou.get("id", ""), ou.get("displayName") or ou.get("name") or ou.get("id"))
+        for ou in ous
     ]
-    for ep in endpoints:
-        r = fetch_with_retry(sess, _join(base_api, ep), log=log)
-        if r:
-            ous = r.json().get("organisationUnits", [])
-            pairs = [(ou.get("id",""), ou.get("displayName") or ou.get("name") or ou.get("id")) for ou in ous]
-            pairs = [(i,n) for (i,n) in pairs if i and n]
-            pairs.sort(key=lambda x: x[1].lower())
-            if pairs:
-                log(f"Found {len(pairs)} Org Units.")
-                return pairs
-    log("No Org Units found or access denied.")
+    pairs = [(i, n) for (i, n) in pairs if i and n]
+    pairs.sort(key=lambda x: x[1].lower())
+    if pairs:
+        log(f"Found {len(pairs)} accessible Org Units.")
+        return pairs
+    log("No accessible Org Units found or access denied.")
     return []
 
 #def fetch_teis(base_api: str, sess: requests.Session, program_id: str, ou: str, log) -> List[Dict[str, Any]]:

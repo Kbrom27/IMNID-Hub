@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Literal, Optional
 import requests
 from requests.auth import HTTPBasicAuth
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from backend.core.config import settings
@@ -197,30 +197,56 @@ async def get_hmis_dhis2_org_units(
     auth = HTTPBasicAuth(user, pw)
     verify_arg = resolve_tls_verify(verify_tls=creds.get("tls_verify"), ca_cert_pem=creds.get("ca_cert_pem"), system="dhis2")
     try:
-        params = {"fields": "id,displayName,level,path", "paging": "false"}
-        api_root = base_url if base_url.lower().endswith("/api") else f"{base_url}/api"
-        url = f"{api_root}/organisationUnits.json"
-        resp, _ = request_with_tls_fallback(
-            lambda v: requests.get(url, auth=auth, params=params, headers={"Accept": "application/json"}, timeout=12, verify=v),
-            url,
-            verify_arg=verify_arg,
-            ca_cert_pem=creds.get("ca_cert_pem"),
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            ous = data.get("organisationUnits", [])
-            if query:
-                q = query.strip().lower()
-                ous = [o for o in ous if q in (o.get("displayName") or "").lower()]
-            if level is not None:
-                ous = [o for o in ous if o.get("level") == level]
+        from backend.core.dhis2_org_units import fetch_user_accessible_org_units
 
-            res_list = [
-                {"id": o["id"], "name": o.get("displayName") or o["id"], "level": o.get("level", 1), "path": o.get("path", "")}
-                for o in ous[:limit]
-            ]
-            return {"status": "success", "org_units": res_list, "total": len(ous)}
-        return {"status": "error", "message": f"DHIS2 returned HTTP {resp.status_code}", "org_units": []}
+        api_root = base_url if base_url.lower().endswith("/api") else f"{base_url}/api"
+        last_status = {"code": 200}
+
+        def _get_json(endpoint: str, params: Any):
+            url = f"{api_root}/{endpoint.lstrip('/')}"
+            resp, _ = request_with_tls_fallback(
+                lambda v: requests.get(
+                    url,
+                    auth=auth,
+                    params=params,
+                    headers={"Accept": "application/json"},
+                    timeout=15,
+                    verify=v,
+                ),
+                url,
+                verify_arg=verify_arg,
+                ca_cert_pem=creds.get("ca_cert_pem"),
+            )
+            last_status["code"] = resp.status_code
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code in (401, 403):
+                raise PermissionError(f"DHIS2 returned HTTP {resp.status_code}")
+            return None
+
+        ous, _ = fetch_user_accessible_org_units(
+            _get_json,
+            fields="id,displayName,level,path",
+        )
+        if last_status["code"] != 200 and not ous:
+            return {"status": "error", "message": f"DHIS2 returned HTTP {last_status['code']}", "org_units": []}
+
+        if query:
+            q = query.strip().lower()
+            ous = [o for o in ous if q in (o.get("displayName") or o.get("name") or "").lower()]
+        if level is not None:
+            ous = [o for o in ous if o.get("level") == level]
+
+        res_list = [
+            {
+                "id": o["id"],
+                "name": o.get("displayName") or o.get("name") or o["id"],
+                "level": o.get("level", 1),
+                "path": o.get("path", ""),
+            }
+            for o in ous[:limit]
+        ]
+        return {"status": "success", "org_units": res_list, "total": len(ous)}
     except Exception as exc:
         return {"status": "error", "message": str(exc), "org_units": []}
 
@@ -1241,6 +1267,26 @@ async def preview_hmis_file(
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not generate preview: {exc}")
+
+
+@router.get("/view/{filename:path}")
+async def view_hmis_file_html(
+    filename: str,
+    sheet: Optional[str] = Query(None, description="Optional worksheet name to activate initially"),
+    max_rows: int = Query(2000, ge=100, le=5000, description="Max data rows rendered per sheet"),
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.core.storage import resolve_export_file
+    from backend.modules.hmis.preview import build_hmis_workbook_html
+
+    file_path = resolve_export_file(filename, include_uploads=False)
+    if not file_path or not file_path.exists():
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    try:
+        html = build_hmis_workbook_html(file_path, sheet=sheet, max_rows_per_sheet=max_rows)
+        return HTMLResponse(content=html, media_type="text/html; charset=utf-8")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not render workbook view: {exc}")
 
 
 @router.get("/download/{filename:path}")

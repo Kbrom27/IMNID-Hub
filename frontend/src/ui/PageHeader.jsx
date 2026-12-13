@@ -39,9 +39,26 @@ const ROUTE_LABEL_MAP = {
   'settings': { key: 'nav.settings', label: 'Settings & Connections' },
 };
 
+const ACCENT_ICON_THEMES = {
+  teal: 'from-teal-500/15 to-cyan-500/10 text-teal-700 dark:text-teal-300 border-teal-200/80 dark:border-teal-800/70',
+  blue: 'from-blue-500/15 to-indigo-500/10 text-blue-700 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/70',
+  emerald: 'from-emerald-500/15 to-teal-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/70',
+  violet: 'from-violet-500/15 to-purple-500/10 text-violet-700 dark:text-violet-300 border-violet-200/80 dark:border-violet-800/70',
+  amber: 'from-amber-500/15 to-orange-500/10 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/70',
+};
+
+const ACCENT_HERO_WASH = {
+  teal: 'from-teal-500/[0.08] via-cyan-500/[0.04] to-transparent dark:from-teal-500/[0.12] dark:via-cyan-500/[0.05]',
+  blue: 'from-blue-500/[0.08] via-indigo-500/[0.04] to-transparent dark:from-blue-500/[0.12] dark:via-indigo-500/[0.05]',
+  emerald: 'from-emerald-500/[0.08] via-teal-500/[0.04] to-transparent dark:from-emerald-500/[0.12] dark:via-teal-500/[0.05]',
+  violet: 'from-violet-500/[0.08] via-purple-500/[0.04] to-transparent dark:from-violet-500/[0.12] dark:via-purple-500/[0.05]',
+  amber: 'from-amber-500/[0.08] via-orange-500/[0.04] to-transparent dark:from-amber-500/[0.12] dark:via-orange-500/[0.05]',
+};
+
 /**
  * PageHeader Component
- * Clean header with localized breadcrumbs, prominent title, optional concise subtitle, and aligned actions.
+ * Luminous modern header with clean breadcrumbs, crisp display typography, optional
+ * domain-colored accent hero wash, and aligned actions.
  */
 export const PageHeader = ({
   title,
@@ -50,11 +67,24 @@ export const PageHeader = ({
   breadcrumbs,
   actions,
   icon,
+  accent = 'teal',
+  hero = false,
   className = '',
 }) => {
   const location = useLocation();
   const { t } = useI18n();
   const conciseSubtitle = subtitle || description;
+
+  // Auto-infer tasteful domain accent from route if not explicitly provided
+  const resolvedAccent = React.useMemo(() => {
+    if (accent && accent !== 'teal') return accent;
+    const p = location.pathname;
+    if (p.startsWith('/data-management')) return 'blue';
+    if (p.startsWith('/hmis')) return 'emerald';
+    if (p.startsWith('/concepts')) return 'violet';
+    if (p.startsWith('/smartcare')) return 'amber';
+    return accent || 'teal';
+  }, [accent, location.pathname]);
 
   // Generate unified breadcrumbs starting from Overview
   const autoCrumbs = React.useMemo(() => {
@@ -86,11 +116,20 @@ export const PageHeader = ({
     return list;
   }, [breadcrumbs, location.pathname, t]);
 
+  const iconTheme = ACCENT_ICON_THEMES[resolvedAccent] || ACCENT_ICON_THEMES.teal;
+  const heroWash = ACCENT_HERO_WASH[resolvedAccent] || ACCENT_HERO_WASH.teal;
+
   return (
-    <div className={`pb-3.5 border-b border-slate-200 dark:border-slate-800 ${className}`}>
+    <div
+      className={
+        hero
+          ? `relative overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#0e1525] bg-gradient-to-br ${heroWash} px-5 py-5 sm:px-7 sm:py-6 shadow-card ${className}`
+          : `pb-4 border-b border-slate-200/80 dark:border-slate-800/90 ${className}`
+      }
+    >
       {/* 1. Breadcrumbs rendered above the page title */}
       {autoCrumbs && autoCrumbs.length > 0 && (
-        <nav aria-label="Page Breadcrumbs" className="mb-1.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium">
+        <nav aria-label="Page Breadcrumbs" className="mb-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium">
           {autoCrumbs.map((bc, idx) => {
             const isLast = idx === autoCrumbs.length - 1;
             return (
@@ -99,13 +138,13 @@ export const PageHeader = ({
                   <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 flex-shrink-0" />
                 )}
                 {isLast ? (
-                  <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                     {bc.label}
                   </span>
                 ) : (
                   <Link
                     to={bc.to || bc.href || '/'}
-                    className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors truncate"
+                    className="hover:text-teal-700 dark:hover:text-teal-300 transition-colors truncate"
                   >
                     {bc.label}
                   </Link>
@@ -117,19 +156,19 @@ export const PageHeader = ({
       )}
 
       {/* 2. Title & Right Actions (with optional concise subtitle) */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-start gap-2.5 min-w-0">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
+        <div className="flex items-start gap-3 min-w-0">
           {icon && (
-            <div className="p-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 border border-teal-200 dark:border-teal-900 flex-shrink-0 mt-0.5">
+            <div className={`p-2.5 rounded-xl bg-gradient-to-br border shadow-2xs flex-shrink-0 mt-0.5 ${iconTheme}`}>
               {icon}
             </div>
           )}
           <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
               {title}
             </h1>
             {conciseSubtitle && (
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 leading-relaxed max-w-2xl">
                 {conciseSubtitle}
               </p>
             )}
@@ -137,7 +176,7 @@ export const PageHeader = ({
         </div>
 
         {actions && (
-          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap flex-shrink-0">
+          <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap flex-shrink-0">
             {actions}
           </div>
         )}

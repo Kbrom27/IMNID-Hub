@@ -380,6 +380,39 @@ class BahmniSystemMappingAndHmisTests(unittest.TestCase):
                 self.assertEqual(pj["total_rows"], 1)
                 self.assertTrue(len(pj["columns"]) >= 60)
 
+                # Verify exact Excel styling extraction (fills, spans, column widths, tally footer)
+                ss_reg = pj.get("styled_sheet") or {}
+                self.assertEqual(len(ss_reg.get("header_rows") or []), 7)
+                self.assertTrue(len(ss_reg.get("col_widths") or []) >= 60)
+                title_cell = ss_reg["header_rows"][0]["cells"][0]
+                self.assertGreaterEqual(title_cell.get("colSpan", 1), 60)
+                title_style = ss_reg["styles"][title_cell["styleIndex"]]
+                self.assertEqual(title_style.get("bg"), "#1F497D")
+                self.assertEqual(title_style.get("fg"), "#FFFFFF")
+                col_hdr_cell = ss_reg["header_rows"][3]["cells"][0]
+                col_hdr_style = ss_reg["styles"][col_hdr_cell["styleIndex"]]
+                self.assertEqual(col_hdr_style.get("bt"), "1px solid #000000")
+                tally_styled = ss_reg.get("tally_row") or {}
+                self.assertTrue(len(tally_styled.get("cells") or []) >= 60)
+                tally_style = ss_reg["styles"][tally_styled["cells"][0]["styleIndex"]]
+                self.assertEqual(tally_style.get("bg"), "#FFD700")
+                self.assertEqual(tally_style.get("fg"), "#000000")
+                self.assertEqual(tally_style.get("bt"), "1px solid #000000")
+
+                # Verify standalone all-sheets HTML viewer endpoint keeps higher CSS specificity than base rule
+                v_reg = client.get(f"/api/hmis/view/{reg_out.name}", headers=hdr)
+                self.assertEqual(v_reg.status_code, 200)
+                self.assertIn("text/html", v_reg.headers.get("content-type", ""))
+                self.assertIn(":where(table.excel-table td)", v_reg.text)
+                self.assertIn("table.excel-table td.sh0-s", v_reg.text)
+                self.assertIn("print-color-adjust: exact", v_reg.text)
+                self.assertIn("#1F497D", v_reg.text)
+                self.assertIn("#FFD700", v_reg.text)
+                self.assertIn("Delivery Register", v_reg.text)
+                self.assertIn("Tally Summary", v_reg.text)
+                self.assertIn("saveNameInput", v_reg.text)
+                self.assertIn("showSaveFilePicker", v_reg.text)
+
                 p_rep = client.get(f"/api/hmis/preview/{rep_out.name}", headers=hdr)
                 self.assertEqual(p_rep.status_code, 200)
                 prj = p_rep.json()
@@ -387,6 +420,9 @@ class BahmniSystemMappingAndHmisTests(unittest.TestCase):
                 self.assertGreater(len(prj["rows"]), 50)
                 self.assertIn("sno", prj["rows"][0])
                 self.assertIn("activity", prj["rows"][0])
+                ss_rep = prj.get("styled_sheet") or {}
+                self.assertTrue(len(ss_rep.get("styles") or []) >= 1)
+                self.assertTrue(len(ss_rep.get("rows") or []) > 10)
             finally:
                 for fp in (reg_out, rep_out, rep_out.with_suffix(".json")):
                     if fp.is_file():

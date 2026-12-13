@@ -13,7 +13,7 @@ const RunSummaryBar = ({ items = [], warnings = [], className = '' }) => {
 
   return (
     <div
-      className={`rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-850/60 px-3.5 py-2.5 space-y-1.5 ${className}`}
+      className={`rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-gradient-to-r from-slate-50/90 to-white dark:from-slate-900/80 dark:to-[#0e1525] px-4 py-3 shadow-2xs space-y-1.5 ${className}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
         <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">

@@ -746,23 +746,34 @@ def run_bahmni_export_worker(
     emr_password: str,
     facility_name: str,
     facility_code: str,
-    visit_type_name: str,
+    visit_type_name: Any,
     start_date: str,
     end_date: str,
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
     output_format: str = "csv",
+    visit_type_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
+    from backend.modules.interop.config import format_visit_type_label, normalize_visit_type_names
+
     norm_start = normalize_date_filter(start_date)
     norm_end = normalize_date_filter(end_date)
     validate_date_range(norm_start, norm_end)
+
+    selected_vtypes = normalize_visit_type_names(
+        visit_type_name=visit_type_name,
+        visit_type_names=visit_type_names,
+    )
+    if not selected_vtypes:
+        raise ValueError("Please select at least one visit type.")
+    visit_label = format_visit_type_label(visit_type_names=selected_vtypes)
 
     resolved_code = facility_code.strip() or FACILITY_CODES.get(facility_name.strip(), facility_name.strip())
     if not resolved_code:
         raise ValueError("Please provide a valid facility name or code.")
 
     out_dir = resolve_safe_output_dir(output_dir, settings.exports_dir, ctx=ctx)
-    raw_stem = Path(filename.strip()).stem if filename and filename.strip() else f"openmrs_export_{sanitize_filename(visit_type_name)}_{ctx.job_id}"
+    raw_stem = Path(filename.strip()).stem if filename and filename.strip() else f"openmrs_export_{sanitize_filename(visit_label)}_{ctx.job_id}"
     raw_stem = raw_stem[:-5] if raw_stem.lower().endswith(".fhir") else raw_stem
     out_path = out_dir / f"{raw_stem}.csv"
 
@@ -772,11 +783,12 @@ def run_bahmni_export_worker(
     api = create_openmrs_api(emr_base_url, emr_username, emr_password, tls_verify=emr_tls)
     visit_types = api.get_visit_types()
 
-    ctx.update_progress(12, 100, f"Loading '{visit_type_name}' visits...")
+    ctx.update_progress(12, 100, f"Loading '{visit_label}' visits...")
     headers, rows = fetch_openmrs_export_rows(
         api=api,
         visit_types=visit_types,
-        visit_type_name=visit_type_name,
+        visit_type_name=visit_label,
+        visit_type_names=selected_vtypes,
         start_date=norm_start,
         end_date=norm_end,
         org_unit_code=resolved_code,
@@ -794,7 +806,7 @@ def run_bahmni_export_worker(
         base_stem=raw_stem,
         facility_name=facility_name,
         facility_code=resolved_code,
-        program_name=visit_type_name,
+        program_name=visit_label,
         output_format=output_format,
     )
     if pkg.get("format") == "csv":
@@ -805,7 +817,7 @@ def run_bahmni_export_worker(
         progress=100,
         total=len(rows),
         success_count=len(rows),
-        message=f"Export complete ({len(rows)} rows, {visit_type_name}, {pkg['format']}).",
+        message=f"Export complete ({len(rows)} rows, {visit_label}, {pkg['format']}).",
     )
     return {**pkg, "rows": len(rows)}
 
@@ -1652,7 +1664,7 @@ def run_bahmni_pipeline_worker(
     emr_password: str,
     facility_name: str,
     facility_code: str,
-    visit_type_name: str,
+    visit_type_name: Any,
     start_date: str,
     end_date: str,
     dhis2_url: str,
@@ -1675,33 +1687,48 @@ def run_bahmni_pipeline_worker(
     emit_fhir_bundle: bool = False,
     push_fhir_shr: bool = False,
     neonatal_target: str = "ncf",
+    visit_type_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
+    from backend.modules.interop.config import (
+        determine_program_from_visit_types,
+        format_visit_type_label,
+        normalize_visit_type_names,
+    )
+
     run_started_mono = time.monotonic()
+    selected_vtypes = normalize_visit_type_names(
+        visit_type_name=visit_type_name,
+        visit_type_names=visit_type_names,
+    )
+    if not selected_vtypes:
+        raise ValueError("Please select at least one visit type.")
+    visit_type_label = format_visit_type_label(visit_type_names=selected_vtypes)
     norm_neonatal_target = validate_neonatal_target_for_run(
         neonatal_target,
         facility_code=facility_code,
         facility_name=facility_name,
-        visit_type_name=visit_type_name,
+        visit_type_name=visit_type_label,
+        visit_type_names=selected_vtypes,
     )
     use_sys = str(mapping_mode or "").strip().lower() == "system"
     effective_start_date, _wm_iso = _resolve_incremental_start_date(
         system="bahmni",
         facility_name=facility_name,
         facility_code=facility_code,
-        visit_type_name=visit_type_name,
+        visit_type_name=visit_type_label,
         start_date=start_date,
         end_date=end_date,
         incremental=incremental,
         ctx=ctx,
     )
-    ctx.log(f"Starting Bahmni direct sync for visit type '{visit_type_name}' ({effective_start_date} to {end_date})")
+    ctx.log(f"Starting Bahmni direct sync for visit type '{visit_type_label}' ({effective_start_date} to {end_date})")
     ctx.update_progress(2, 100, "Initializing Bahmni sync pipeline...")
 
     work_dir = resolve_safe_output_dir(output_dir, settings.exports_dir / f"job_{ctx.job_id}", ctx=ctx)
     checkpoint_file = get_checkpoint_path()
 
     if not use_sys and not value_mapping_path:
-        inferred_prog = determine_program_from_visit_type(visit_type_name)
+        inferred_prog = determine_program_from_visit_types(visit_type_names=selected_vtypes)
         expected_val_name = (
             "EMR-DHIS2 Tracker Maternal Value Mappings.csv" if inferred_prog == MATERNAL_PROGRAM
             else "EMR-DHIS2 Tracker Neonatal Value Mappings.csv"
@@ -1723,7 +1750,8 @@ def run_bahmni_pipeline_worker(
         "dhis2_target": _infer_dhis2_target(dhis2_url),
         "facility_name": facility_name,
         "facility_code": facility_code,
-        "visit_type": visit_type_name,
+        "visit_type": visit_type_label,
+        "visit_type_names": selected_vtypes,
         "start_date": effective_start_date,
         "end_date": end_date,
         "patients_extracted": 0,
@@ -1754,7 +1782,8 @@ def run_bahmni_pipeline_worker(
             emr_password=emr_password,
             facility_name=facility_name,
             facility_code=facility_code,
-            visit_type_name=visit_type_name,
+            visit_type_name=visit_type_label,
+            visit_type_names=selected_vtypes,
             start_date=effective_start_date,
             end_date=end_date,
             dhis2_url=dhis2_url,
@@ -1789,7 +1818,7 @@ def run_bahmni_pipeline_worker(
             job_id=ctx.job_id,
             system="Bahmni (OpenMRS 2.x)",
             facility_name=facility_name,
-            visit_type=visit_type_name,
+            visit_type=visit_type_label,
             status="cancelled" if ctx.is_canceled() else "failed",
             dry_run=dry_run,
             duration_seconds=round(time.monotonic() - run_started_mono, 3),
@@ -1824,7 +1853,7 @@ def run_bahmni_pipeline_worker(
         short_label="Bahmni",
         facility_name=facility_name,
         facility_code=facility_code,
-        visit_type_name=visit_type_name,
+        visit_type_name=visit_type_label,
         dry_run=dry_run,
         incremental=incremental,
         emit_fhir_bundle=emit_fhir_bundle,

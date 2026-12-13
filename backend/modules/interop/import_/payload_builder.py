@@ -4,7 +4,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from backend.modules.interop.core.context import PipelineContext
@@ -609,74 +609,155 @@ def build_attribute_payload(
     ]
 
 
+def _build_event_values_for_stage(
+    config: ProgramConfig,
+    stage_name: str,
+    stage_fields: Sequence[StageField],
+    source_row: Dict[str, str],
+    issues: Optional[List[ImportValueIssue]] = None,
+) -> Tuple[List[Dict[str, str]], Dict[str, Dict[str, str]]]:
+    data_values: List[Dict[str, str]] = []
+    data_value_fields: Dict[str, Dict[str, str]] = {}
+    for field in stage_fields:
+        raw_value = extract_row_value(source_row, field.header)
+        discarded_parts: List[str] = []
+        value = normalize_import_value(
+            raw_value,
+            field.data_type,
+            field.options_text,
+            field.header,
+            discarded_parts=discarded_parts,
+        )
+        for discarded in discarded_parts:
+            add_import_value_issue(
+                issues,
+                source_row,
+                config,
+                stage_name,
+                field.header,
+                field.data_element_name,
+                field.data_element_id,
+                discarded,
+                invalid_value_reason(field.data_type, field.options_text),
+            )
+        if raw_value and not value and not discarded_parts:
+            add_import_value_issue(
+                issues,
+                source_row,
+                config,
+                stage_name,
+                field.header,
+                field.data_element_name,
+                field.data_element_id,
+                raw_value,
+                invalid_value_reason(field.data_type, field.options_text),
+            )
+        if not value:
+            continue
+        if field.data_element_id in data_value_fields:
+            for dv in data_values:
+                if dv["dataElement"] == field.data_element_id:
+                    dv["value"] = value
+                    break
+        else:
+            data_values.append({"dataElement": field.data_element_id, "value": value})
+        data_value_fields[field.data_element_id] = {
+            "column": field.header,
+            "field_name": field.data_element_name,
+        }
+    return data_values, data_value_fields
+
+
 def build_stage_payloads(
     config: ProgramConfig,
     row: Dict[str, str],
     default_date: str,
     issues: Optional[List[ImportValueIssue]] = None,
 ) -> List[Dict[str, object]]:
+    repeated_by_stage: Dict[str, List[Dict[str, Any]]] = {}
+    raw_rep = str(row.get("_repeatable_stage_events_json") or "").strip()
+    if raw_rep.startswith("{"):
+        try:
+            loaded = json.loads(raw_rep)
+            if isinstance(loaded, dict):
+                repeated_by_stage = {
+                    str(k): v for k, v in loaded.items() if isinstance(v, list) and v
+                }
+        except Exception:
+            repeated_by_stage = {}
+
     payloads: List[Dict[str, object]] = []
     for stage_name, stage_fields in config.stages.items():
-        data_values = []
-        data_value_fields = {}
-        for field in stage_fields:
-            raw_value = extract_row_value(row, field.header)
-            discarded_parts: List[str] = []
-            value = normalize_import_value(
-                raw_value,
-                field.data_type,
-                field.options_text,
-                field.header,
-                discarded_parts=discarded_parts,
-            )
-            for discarded in discarded_parts:
-                add_import_value_issue(
-                    issues,
-                    row,
-                    config,
-                    stage_name,
-                    field.header,
-                    field.data_element_name,
-                    field.data_element_id,
-                    discarded,
-                    invalid_value_reason(field.data_type, field.options_text),
-                )
-            if raw_value and not value and not discarded_parts:
-                add_import_value_issue(
-                    issues,
-                    row,
-                    config,
-                    stage_name,
-                    field.header,
-                    field.data_element_name,
-                    field.data_element_id,
-                    raw_value,
-                    invalid_value_reason(field.data_type, field.options_text),
-                )
-            if not value:
-                continue
-            if field.data_element_id in data_value_fields:
-                for dv in data_values:
-                    if dv["dataElement"] == field.data_element_id:
-                        dv["value"] = value
-                        break
-            else:
-                data_values.append({"dataElement": field.data_element_id, "value": value})
-            data_value_fields[field.data_element_id] = {
-                "column": field.header,
-                "field_name": field.data_element_name,
-            }
+        if not stage_fields:
+            continue
+        stage_id = stage_fields[0].stage_id
+        is_repeatable = bool(config.stage_repeatable.get(stage_id, stage_fields[0].repeatable))
 
+        # Structured repeatable events (e.g. multiple Bahmni Drug Orders, Partograph hours, multi-day Labs)
+        if is_repeatable and stage_name in repeated_by_stage:
+            header_to_field = {f.header: f for f in stage_fields}
+            built_for_stage: List[Dict[str, object]] = []
+            for rep_entry in repeated_by_stage[stage_name]:
+                if not isinstance(rep_entry, dict):
+                    continue
+                ev_fields = rep_entry.get("fields")
+                if not isinstance(ev_fields, dict) or not ev_fields:
+                    continue
+                # Carry Record ID / org_unit / program / visit_date for issue logging & date inference
+                scoped_row: Dict[str, str] = {
+                    "Record ID": str(row.get("Record ID") or ""),
+                    "org_unit": str(row.get("org_unit") or ""),
+                    "program": str(row.get("program") or ""),
+                    "visit_date": str(row.get("visit_date") or ""),
+                }
+                for fk, fv in ev_fields.items():
+                    scoped_row[str(fk)] = str(fv or "")
+                data_values, data_value_fields = _build_event_values_for_stage(
+                    config, stage_name, stage_fields, scoped_row, issues
+                )
+                if not data_values:
+                    continue
+                dv_by_uid = {dv["dataElement"]: dv["value"] for dv in data_values}
+                match_keys: List[Tuple[str, str]] = []
+                for pair in rep_entry.get("match_headers") or []:
+                    if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                        continue
+                    mh_hdr = str(pair[0] or "")
+                    mf = header_to_field.get(mh_hdr)
+                    if mf and mf.data_element_id in dv_by_uid:
+                        match_keys.append((mf.data_element_id, str(dv_by_uid[mf.data_element_id])))
+
+                raw_ev_dt = normalize_date(str(rep_entry.get("eventDate") or ""))
+                explicit_date = raw_ev_dt if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_ev_dt) else ""
+                stage_date = explicit_date or infer_stage_date(stage_fields, scoped_row, default_date)
+                ev_payload: Dict[str, object] = {
+                    "stage_name": stage_name,
+                    "programStage": stage_id,
+                    "repeatable": True,
+                    "eventDate": stage_date or default_date,
+                    "dataValues": data_values,
+                    "data_value_fields": data_value_fields,
+                }
+                if match_keys:
+                    ev_payload["match_keys"] = match_keys
+                built_for_stage.append(ev_payload)
+
+            if built_for_stage:
+                payloads.extend(built_for_stage)
+                continue
+
+        data_values, data_value_fields = _build_event_values_for_stage(
+            config, stage_name, stage_fields, row, issues
+        )
         if not data_values:
             continue
 
         stage_date = infer_stage_date(stage_fields, row, default_date)
-        stage_id = stage_fields[0].stage_id
         payloads.append(
             {
                 "stage_name": stage_name,
                 "programStage": stage_id,
-                "repeatable": bool(config.stage_repeatable.get(stage_id, stage_fields[0].repeatable)),
+                "repeatable": is_repeatable,
                 "eventDate": stage_date or default_date,
                 "dataValues": data_values,
                 "data_value_fields": data_value_fields,

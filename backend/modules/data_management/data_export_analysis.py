@@ -219,16 +219,30 @@ class DataExportPage:
         return all_items
 
     # ---------- Metadata ----------
+    def _fetch_accessible_org_units(self) -> List[Dict[str, Any]]:
+        from urllib.parse import urlencode
+        from backend.core.dhis2_org_units import fetch_user_accessible_org_units
+
+        def _get_json(endpoint: str, params: Any):
+            qs = urlencode(params, doseq=True) if params else ""
+            url = f"{self.base_api}/{endpoint.lstrip('/')}" + (f"?{qs}" if qs else "")
+            r = self._fetch_with_retry(url)
+            return r.json() if r else None
+
+        ous, _ = fetch_user_accessible_org_units(
+            _get_json,
+            fields="id,name,level,path,parent[id,name]",
+        )
+        return ous
+
     def _load_org_units(self):
         try:
             self._setup_session()
-            # Fetch org units with parent information, level, and path
-            url = f"{self.base_api}/organisationUnits.json?fields=id,name,level,path,parent[id,name]&paging=false"
-            r = self._fetch_with_retry(url)
-            if not r:
-                self.log("Failed to fetch organisation units.")
+            # Fetch only org units accessible to the authenticated DHIS2 user
+            ous = self._fetch_accessible_org_units()
+            if not ous:
+                self.log("No accessible organisation units found for this DHIS2 user.")
                 return
-            ous = r.json().get("organisationUnits", [])
             
             # Store hierarchy information
             self.org_units_map = {}
@@ -463,28 +477,26 @@ class DataExportPage:
             else:
                 self.log("Warning: Could not fetch OptionSets")
             
-            # OU map (name by id) with hierarchy
-            r = self._fetch_with_retry(f"{self.base_api}/organisationUnits.json?fields=id,name,level,path,parent[id,name]&paging=false")
-            if r:
-                for ou in r.json().get('organisationUnits', []):
-                    ou_id = ou['id']
-                    ou_name = ou['name']
-                    parent = ou.get('parent', {})
-                    parent_id = parent.get('id') if parent else None
-                    parent_name = parent.get('name') if parent else None
-                    level = ou.get('level')
-                    path = ou.get('path', '')
-                    
-                    meta['org_unit_map'][ou_id] = ou_name
-                    meta['org_unit_hierarchy'][ou_id] = {
-                        'name': ou_name,
-                        'parent_id': parent_id,
-                        'parent_name': parent_name,
-                        'level': level,
-                        'path': path
-                    }
-                    self.org_units_name_by_id[ou_id] = ou_name
-                    self.org_units_map[ou_name] = ou_id
+            # OU map (name by id) with hierarchy — scoped to user-accessible org units
+            for ou in self._fetch_accessible_org_units():
+                ou_id = ou['id']
+                ou_name = ou['name']
+                parent = ou.get('parent', {})
+                parent_id = parent.get('id') if parent else None
+                parent_name = parent.get('name') if parent else None
+                level = ou.get('level')
+                path = ou.get('path', '')
+
+                meta['org_unit_map'][ou_id] = ou_name
+                meta['org_unit_hierarchy'][ou_id] = {
+                    'name': ou_name,
+                    'parent_id': parent_id,
+                    'parent_name': parent_name,
+                    'level': level,
+                    'path': path
+                }
+                self.org_units_name_by_id[ou_id] = ou_name
+                self.org_units_map[ou_name] = ou_id
             
             self.log(f"Metadata loaded: {len(meta['tea_map'])} TEAs, {len(meta['de_map'])} DEs, {len(meta['os_map'])} OptionSets")
                     
@@ -950,8 +962,7 @@ class DataExportPage:
 
         return self._run_export_worker(
             base_url, user, pw, program_name, program_id, ou_mode, ou_ids_to_use,
-            start, end, out_path, status_flt, event_status_flt,
-            display_mode=normalized_display_mode,
+            start, end, out_path, status_flt, event_status_flt
         )
 
     def _export(self):
@@ -969,12 +980,10 @@ class DataExportPage:
             event_status_filter=self.event_status_var.get(),
         )
 
-    def _run_export_worker(self, base_url, user, pw, program_name, program_id, ou_mode, ou_ids, start, end, out_path, status_filter, event_status_filter, display_mode="label"):
-        normalized_display_mode = "code" if str(display_mode or "").strip().lower() == "code" else "label"
+    def _run_export_worker(self, base_url, user, pw, program_name, program_id, ou_mode, ou_ids, start, end, out_path, status_filter, event_status_filter):
         try:
             self.log(f"Connecting to: {base_url}")
             self.log(f"Program selected: {program_name} (ID: {program_id})")
-            self.log(f"Data elements & options mode: {normalized_display_mode}")
             self.log(f"De-identification: Excluding patient name fields")
             
             # Log which fields will be excluded for this program

@@ -866,7 +866,11 @@ const Legacy21ToolsPage = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
+        hero
+        accent="amber"
+        icon={<Wrench className="w-5 h-5" />}
         title="Legacy 2.1 Tools"
+        subtitle="Export, convert, bulk import, merge Bahmni configs, and deploy tabular forms for OpenMRS 2.1 / Bahmni 0.93."
         breadcrumbs={[
           { label: 'Overview', to: '/' },
           { label: 'Concepts & Forms', to: '/concepts' },
@@ -874,26 +878,67 @@ const Legacy21ToolsPage = () => {
         ]}
       />
 
-      {/* Top Tool Selector */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+      {/* Top Tool Selector — spacious 3-column grid so full CM tool names never truncate */}
+      <div className="bg-white dark:bg-[#0e1525] rounded-2xl border border-slate-200/80 dark:border-slate-800/90 p-4 sm:p-5 shadow-card">
+        <div className="flex items-center justify-between gap-2 mb-3.5">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Select Legacy 2.1 Utility ({TOOLS_21.length} Tools)
+          </span>
+          <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 px-2.5 py-0.5 rounded-full">
+            Active: {currentTool.code}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {TOOLS_21.map((tool) => {
             const isSelected = selectedToolId === tool.id;
+            const ToolIcon = tool.icon || Wrench;
             return (
               <button
                 key={tool.id}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => setSelectedToolId(tool.id)}
-                className={`p-3.5 rounded-xl text-left transition-all border flex items-center gap-3 cursor-pointer ${
+                className={`group relative p-4 rounded-xl text-left transition-all duration-150 border flex flex-col gap-2 cursor-pointer ${
                   isSelected
-                    ? 'bg-teal-50/80 dark:bg-teal-950/50 border-teal-500 dark:border-teal-400 text-teal-950 dark:text-teal-100 shadow-2xs ring-1 ring-teal-500/20'
-                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900/60 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-850'
+                    ? 'bg-gradient-to-br from-teal-50/90 to-cyan-50/50 dark:from-teal-950/60 dark:to-cyan-950/30 border-teal-500 dark:border-teal-400 text-teal-950 dark:text-teal-50 shadow-card ring-2 ring-teal-500/20'
+                    : 'border-slate-200/85 dark:border-slate-800 hover:border-teal-300 dark:hover:border-teal-700/80 bg-slate-50/50 dark:bg-slate-900/50 text-slate-800 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-900 hover:shadow-sm hover:-translate-y-0.5'
                 }`}
               >
-                <span className="font-sans text-xs font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
-                  {tool.code}
-                </span>
-                <span className="font-semibold text-sm truncate">{tool.name}</span>
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
+                        isSelected
+                          ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white border-teal-600 shadow-xs'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-700 group-hover:text-teal-600 dark:group-hover:text-teal-400'
+                      }`}
+                    >
+                      <ToolIcon className="w-4 h-4" />
+                    </div>
+                    <span
+                      className={`font-mono text-xs font-bold tracking-wide px-2 py-0.5 rounded-md border ${
+                        isSelected
+                          ? 'bg-teal-600 text-white border-teal-600 dark:bg-teal-500 dark:border-teal-400'
+                          : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-slate-700'
+                      }`}
+                    >
+                      {tool.code}
+                    </span>
+                  </div>
+                  {isSelected && (
+                    <span className="w-2 h-2 rounded-full bg-teal-500 dark:bg-teal-400 shadow-[0_0_6px_rgba(20,184,166,0.7)] shrink-0" />
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <div className="font-bold text-sm leading-snug text-slate-900 dark:text-white">
+                    {tool.name}
+                  </div>
+                  {tool.desc && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                      {tool.desc}
+                    </p>
+                  )}
+                </div>
               </button>
             );
           })}

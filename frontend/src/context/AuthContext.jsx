@@ -1,4 +1,11 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import {
+  resolveUserPermissions,
+  getModuleAccess,
+  canViewModule,
+  canEditModule,
+  getModuleForPath,
+} from '../utils/permissions';
 
 const AuthContext = createContext(null);
 
@@ -18,6 +25,7 @@ export const AuthProvider = ({ children }) => {
   });
   const [loading, setLoading] = useState(true);
   const [sessionWarningSeconds, setSessionWarningSeconds] = useState(null);
+  const [activePathname, setActivePathname] = useState('/');
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const warningActiveRef = useRef(false);
@@ -220,6 +228,24 @@ export const AuthProvider = ({ children }) => {
 
   const authHeader = useCallback(() => (token ? { Authorization: `Bearer ${token}` } : {}), [token]);
 
+  const permissions = useMemo(() => resolveUserPermissions(user), [user]);
+  const currentModule = useMemo(() => getModuleForPath(activePathname), [activePathname]);
+  const isAdmin = user?.role === 'admin';
+
+  const canView = useCallback((moduleKey) => canViewModule(user, moduleKey), [user]);
+  const canEdit = useCallback((moduleKey) => canEditModule(user, moduleKey), [user]);
+  const moduleAccess = useCallback((moduleKey) => getModuleAccess(user, moduleKey), [user]);
+
+  // Route-aware operational permissions: any page checking `isViewer` automatically
+  // respects that module's View vs Edit privilege for custom and standard accounts.
+  const canEditCurrentModule = isAdmin
+    ? true
+    : currentModule
+    ? canEditModule(user, currentModule)
+    : user?.role === 'operator';
+  const isViewer = !isAdmin && !canEditCurrentModule;
+  const isOperator = isAdmin || canEditCurrentModule;
+
   return (
     <AuthContext.Provider value={{
       token,
@@ -231,9 +257,15 @@ export const AuthProvider = ({ children }) => {
       authHeader,
       sessionWarningSeconds,
       extendSession,
-      isAdmin: user?.role === 'admin',
-      isOperator: user?.role === 'operator' || user?.role === 'admin',
-      isViewer: user?.role === 'viewer'
+      permissions,
+      currentModule,
+      setActivePathname,
+      canView,
+      canEdit,
+      getModuleAccess: moduleAccess,
+      isAdmin,
+      isOperator,
+      isViewer,
     }}>
       {children}
     </AuthContext.Provider>

@@ -13,7 +13,7 @@ export const PageFooter = () => {
       : `v${pkg.version || '2.1.0'}`;
 
   return (
-    <footer className="mt-auto border-t border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 py-2 px-4 sm:px-6 transition-colors">
+    <footer className="mt-auto border-t border-slate-200/70 dark:border-slate-800/70 bg-white/55 dark:bg-[#0a101d]/60 backdrop-blur-xs py-2.5 px-4 sm:px-6 lg:px-8 transition-colors">
       <div className="max-w-[1440px] mx-auto w-full flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
         <span className="font-semibold text-slate-700 dark:text-slate-300">
           IMNID Hub{' '}
@@ -24,7 +24,7 @@ export const PageFooter = () => {
 
         <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-400 dark:text-slate-500">
           <span>
-            <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+            <kbd className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300 shadow-2xs">
               Ctrl+K
             </kbd>{' '}
             Search
@@ -34,7 +34,7 @@ export const PageFooter = () => {
             onClick={() => window.dispatchEvent(new CustomEvent('imnid:open-shortcuts'))}
             className="hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
           >
-            <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+            <kbd className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300 shadow-2xs">
               ?
             </kbd>{' '}
             Shortcuts

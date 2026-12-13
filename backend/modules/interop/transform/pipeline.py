@@ -73,6 +73,23 @@ except ImportError:
     from backend.modules.interop.transform.normalizers import normalize_tracker_value
 
 try:
+    from transform.bahmni_builtins import (
+        REPEATED_EVENTS_COL,
+        apply_maternal_builtin_diagnosis_transform,
+        apply_maternal_laboratory_transform,
+        apply_maternal_medication_orders_transform,
+        apply_maternal_partograph_transform,
+    )
+except ImportError:
+    from backend.modules.interop.transform.bahmni_builtins import (
+        REPEATED_EVENTS_COL,
+        apply_maternal_builtin_diagnosis_transform,
+        apply_maternal_laboratory_transform,
+        apply_maternal_medication_orders_transform,
+        apply_maternal_partograph_transform,
+    )
+
+try:
     from utils import (
         blank_to_empty,
         deduplicate,
@@ -390,10 +407,18 @@ def transform_rows(
                         value_mapping_path=val_map_path,
                     )
 
+                repeatable_events: Dict[str, List[Dict[str, Any]]] = {}
                 if program_value == MATERNAL_PROGRAM:
-                    apply_maternal_diagnosis_transform(transformed_row, row)
+                    apply_maternal_builtin_diagnosis_transform(transformed_row, row)
+                    apply_maternal_medication_orders_transform(transformed_row, row, repeatable_events)
+                    apply_maternal_laboratory_transform(transformed_row, row, repeatable_events)
+                    apply_maternal_partograph_transform(transformed_row, row, repeatable_events)
                 elif program_value == NEONATAL_PROGRAM:
-                    apply_neonatal_investigation_transform(transformed_row, row)
+                    apply_neonatal_investigation_transform(transformed_row, row, repeatable_events=repeatable_events)
+
+                if repeatable_events:
+                    import json as _json
+                    transformed_row[REPEATED_EVENTS_COL] = _json.dumps(repeatable_events, ensure_ascii=False)
 
                 rows_to_write.append(transformed_row)
                 counts[program_value] += 1
@@ -415,6 +440,8 @@ def transform_rows(
     extra_context = [column for column in CONTEXT_COLUMNS if any(column in row for row in rows_to_write)]
     if any("Mother Record ID" in row for row in rows_to_write):
         extra_context.append("Mother Record ID")
+    if any(REPEATED_EVENTS_COL in row for row in rows_to_write):
+        extra_context.append(REPEATED_EVENTS_COL)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{output_path.stem}_", suffix=".tmp", dir=str(output_path.parent))
     try:
         with os.fdopen(tmp_fd, "w", newline="", encoding="utf-8") as out_handle:

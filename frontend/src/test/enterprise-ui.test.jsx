@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Modal from '../ui/Modal';
 import JobPanel from '../ui/JobPanel';
@@ -24,6 +24,11 @@ import Openmrs3xToolsPage from '../pages/concepts/Openmrs3xToolsPage';
 import Dhis2SyncSchedulerPage from '../pages/data-management/Dhis2SyncSchedulerPage';
 import RedcapImportPage from '../pages/data-management/RedcapImportPage';
 import HmisPreviewExportCard from '../pages/hmis/HmisPreviewExportCard';
+import DeliveryRegisterPage from '../pages/hmis/DeliveryRegisterPage';
+import NicuRegisterPage from '../pages/hmis/NicuRegisterPage';
+import HmisRmhReportPage from '../pages/hmis/HmisRmhReportPage';
+import HmisNchReportPage from '../pages/hmis/HmisNchReportPage';
+import { gregorianToEthiopian } from '../pages/hmis/useHmisJob';
 import AnalysisExportPage from '../pages/data-management/AnalysisExportPage';
 import Login from '../pages/Login';
 import Topbar from '../components/Topbar';
@@ -992,11 +997,23 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
       fireEvent.click(screen.getByRole('button', { name: /4\. Full Sync Pipeline/i }));
       await screen.findByLabelText(/DHIS2 Destination Instance/i);
 
+      // Helper to replace visit type selection inside MultiVisitTypeSelect combobox
+      const selectVisitTypesInMulti = (targets) => {
+        const trigger = screen.getByRole('combobox', { name: /Visit Type/i });
+        fireEvent.click(trigger);
+        const clearBtn = screen.queryByRole('button', { name: /^Clear$/i });
+        if (clearBtn) fireEvent.click(clearBtn);
+        targets.forEach((vt) => {
+          fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${vt}`, 'i') }));
+        });
+        fireEvent.keyDown(document, { key: 'Escape' });
+      };
+
       // Default facility ADMT + Delivery -> selector hidden
       expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
 
       // Switch Visit Type to NICU -> selector appears for Learning Site ADMT
-      fireEvent.change(screen.getByLabelText('Visit Type'), { target: { value: 'NICU' } });
+      selectVisitTypesInMulti(['NICU']);
       expect(await screen.findByText(/Neonatal Sync Destination/i)).toBeInTheDocument();
 
       // Switch to non-learning site Boru Meda GH while Visit Type stays NICU -> selector disappears
@@ -1020,13 +1037,15 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
 
       await vi.waitFor(() => expect(submittedPayloads.length).toBe(1));
       expect(submittedPayloads[0].body.neonatal_target).toBe('nid');
+      expect(submittedPayloads[0].body.visit_type_names).toEqual(['NICU']);
 
       // Switch back to Delivery -> resets to 'ncf'
-      fireEvent.change(screen.getByLabelText('Visit Type'), { target: { value: 'Delivery' } });
+      selectVisitTypesInMulti(['Delivery']);
       expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /Validate \(Dry-Run\)/i }));
       await vi.waitFor(() => expect(submittedPayloads.length).toBe(2));
       expect(submittedPayloads[1].body.neonatal_target).toBe('ncf');
+      expect(submittedPayloads[1].body.visit_type_names).toEqual(['Delivery']);
 
       // 2. Openmrs3Page Full Sync Pipeline
       cleanup();
@@ -1053,7 +1072,7 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
       await vi.waitFor(() => expect(submittedPayloads.length).toBe(3));
       expect(submittedPayloads[2].body.neonatal_target).toBe('nid');
 
-      // 3. SchedulerPage
+      // 3. SchedulerPage (defaults to Bahmni multi-select Visit Type picker)
       cleanup();
       render(
         <MemoryRouter>
@@ -1065,15 +1084,16 @@ describe('Interoperability Navigation & Dedicated Sync Scheduler', () => {
         </MemoryRouter>
       );
 
-      await screen.findByLabelText(/Visit Type/i);
+      await screen.findByRole('combobox', { name: /Visit Type/i });
       expect(screen.queryByText(/Neonatal Sync Destination/i)).not.toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText(/Visit Type/i), { target: { value: 'NICU' } });
+      selectVisitTypesInMulti(['NICU']);
       expect(await screen.findByText(/Neonatal Sync Destination/i)).toBeInTheDocument();
       fireEvent.click(screen.getByText(/EMR to NID \(To NID\)/i));
       fireEvent.click(screen.getByRole('button', { name: /Add Schedule/i }));
 
       await vi.waitFor(() => expect(submittedPayloads.length).toBe(4));
       expect(submittedPayloads[3].body.neonatal_target).toBe('nid');
+      expect(submittedPayloads[3].body.visit_type_names).toEqual(['NICU']);
       expect(await screen.findByText(/EMR → NID/)).toBeInTheDocument();
     } finally {
       globalThis.fetch = origFetch;
@@ -1485,7 +1505,9 @@ describe('FieldLabel short labels and (i) description tooltips', () => {
       expect(screen.getByText('Deliveries: 1')).toBeInTheDocument();
       expect(downloadTriggered).toBe(0);
 
-      fireEvent.click(screen.getByRole('button', { name: /Export \/ Save Excel/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Download \/ Save Excel/i }));
+      const saveDialog = await screen.findByRole('dialog', { name: /Save Workbook to Local Computer/i });
+      fireEvent.click(within(saveDialog).getByRole('button', { name: /Download Excel|Choose Folder & Save/i }));
       await vi.waitFor(() => expect(downloadTriggered).toBe(1));
       await new Promise((r) => setTimeout(r, 120));
 
@@ -1507,6 +1529,139 @@ describe('FieldLabel short labels and (i) description tooltips', () => {
       expect(downloadTriggered).toBe(1);
     } finally {
       globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+      cleanup();
+    }
+  });
+
+  it('auto-opens styled Excel workbook in browser viewer with exact colors, merges, and Open in Browser Tab action', async () => {
+    const origFetch = globalThis.fetch;
+    const origOpen = window.open;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    let openedTabUrl = '';
+
+    URL.createObjectURL = vi.fn(() => 'blob:hmis-html-tab');
+    URL.revokeObjectURL = vi.fn();
+    window.open = vi.fn((url) => {
+      openedTabUrl = String(url);
+      return { closed: false };
+    });
+
+    globalThis.fetch = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/api/hmis/preview/styled_reg.xlsx')) {
+        return {
+          ok: true,
+          json: async () => ({
+            kind: 'register_sheet',
+            filename: 'styled_reg.xlsx',
+            title: 'MATERNITY DELIVERY REGISTER',
+            subtitle: 'Adama Hospital · 2018-07',
+            sheets: ['Delivery Register', 'Tally Summary'],
+            selected_sheet: 'Delivery Register',
+            columns: [
+              { index: 0, label: 'S.N', number: '(1)' },
+              { index: 1, label: 'MRN', number: '(2)' },
+            ],
+            rows: [['1', 'MRN-889']],
+            tally_row: ['TALLY:', '1'],
+            total_rows: 1,
+            page: 1,
+            page_size: 50,
+            total_pages: 1,
+            styled_sheet: {
+              sheet_name: 'Delivery Register',
+              max_col: 2,
+              freeze_rows: 2,
+              col_widths: [80, 140],
+              styles: [
+                { bg: '#1F4E79', fg: '#FFFFFF', bold: true, align: 'center', size: 12 },
+                { bg: '#2E75B6', fg: '#FFFFFF', bold: true, align: 'center', wrap: true },
+                { bg: '#FFFFFF', fg: '#111827', align: 'left' },
+                { bg: '#FFD700', fg: '#000000', bold: true, align: 'center' },
+              ],
+              header_rows: [
+                {
+                  row: 1,
+                  cells: [{ col: 1, colSpan: 2, value: 'MATERNITY DELIVERY REGISTER', styleIndex: 0 }],
+                },
+                {
+                  row: 2,
+                  cells: [
+                    { col: 1, value: 'S.N', styleIndex: 1 },
+                    { col: 2, value: 'MRN', styleIndex: 1 },
+                  ],
+                },
+              ],
+              rows: [
+                {
+                  row: 8,
+                  cells: [
+                    { col: 1, value: 1, styleIndex: 2 },
+                    { col: 2, value: 'MRN-889', styleIndex: 2 },
+                  ],
+                },
+              ],
+              tally_row: {
+                row: 9,
+                cells: [
+                  { col: 1, value: 'TALLY:', styleIndex: 3 },
+                  { col: 2, value: 1, styleIndex: 3 },
+                ],
+              },
+            },
+          }),
+        };
+      }
+      if (u.includes('/api/hmis/view/styled_reg.xlsx')) {
+        return {
+          ok: true,
+          text: async () => '<!DOCTYPE html><html><body><div>Delivery Register</div></body></html>',
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    try {
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <HmisPreviewExportCard
+              jobState={{ status: 'completed', artifacts: { filename: 'styled_reg.xlsx' } }}
+              mode="register"
+              title="Delivery Register Preview & Export"
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      // Automatically opens full-screen dialog with styled Excel grid
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toBeInTheDocument();
+
+      const grid = await screen.findByTestId('styled-excel-grid');
+      const titleCell = within(grid).getByText('MATERNITY DELIVERY REGISTER').closest('td');
+      expect(titleCell).toHaveAttribute('colspan', '2');
+      expect(titleCell).toHaveStyle({ backgroundColor: 'rgb(31, 78, 121)', color: 'rgb(255, 255, 255)' });
+
+      const tallyCell = within(grid).getByText('TALLY:').closest('td');
+      expect(tallyCell).toHaveStyle({ backgroundColor: 'rgb(255, 215, 0)' });
+      expect(grid).toHaveTextContent('MRN-889');
+
+      // Open in dedicated browser tab button creates styled HTML blob and opens it
+      const openTabButtons = screen.getAllByRole('button', { name: /Open in Browser Tab/i });
+      fireEvent.click(openTabButtons[openTabButtons.length - 1]);
+      await vi.waitFor(() => expect(openedTabUrl).toBe('blob:hmis-html-tab'));
+
+      // Close modal drops cleanly back to inline full viewer + Full Screen button
+      fireEvent.click(screen.getByRole('button', { name: /Close spreadsheet viewer/i }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Full Screen Viewer/i })).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+      window.open = origOpen;
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
       cleanup();
@@ -1932,6 +2087,431 @@ describe('Modern UI/UX Enhancements (Login, Shell, Hubs, Dashboard)', () => {
       expect(localStorage.getItem('imnid_setup_dismissed')).toBe('true');
     } finally {
       globalThis.fetch = origFetch;
+      cleanup();
+    }
+  });
+
+  it('displays full untruncated CM-11..CM-17 tool names in Legacy21ToolsPage, distinctive non-split Login, and per-module View/Edit User Management matrix', async () => {
+    const origFetch = globalThis.fetch;
+    const submittedUsers = [];
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/auth/users') && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        submittedUsers.push(body);
+        return { ok: true, json: async () => ({ ok: true, user: { id: 9, ...body } }) };
+      }
+      if (u.includes('/api/auth/users')) {
+        return {
+          ok: true,
+          json: async () => ({
+            users: [
+              {
+                id: 1,
+                username: 'admin',
+                role: 'admin',
+                allowed_facilities: ['*'],
+                must_change_password: false,
+                created_at: '2026-01-01',
+              },
+              {
+                id: 2,
+                username: 'sync_officer',
+                role: 'custom',
+                allowed_facilities: ['ADMT'],
+                module_permissions: {
+                  dashboard: 'view',
+                  jobs: 'view',
+                  data_management: 'edit',
+                  interop: 'none',
+                  concepts: 'none',
+                  hmis: 'none',
+                  smartcare: 'none',
+                  settings: 'none',
+                },
+                must_change_password: false,
+                created_at: '2026-02-01',
+              },
+            ],
+          }),
+        };
+      }
+      if (u.includes('/api/v1/interop/facilities')) {
+        return { ok: true, json: async () => ({ facilities: [{ code: 'ADMT', name: 'Adama Hospital', region: 'Oromia' }] }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    try {
+      // 1. Legacy 2.1 Tools displays full tool names without single-line truncation
+      render(
+        <I18nProvider>
+          <ToastProvider>
+            <MemoryRouter>
+              <Legacy21ToolsPage />
+            </MemoryRouter>
+          </ToastProvider>
+        </I18nProvider>
+      );
+
+      for (const fullName of [
+        'Legacy 2.1 Concept Exporter',
+        'Legacy 2.1 DHIS2 Concept Converter',
+        'Legacy 2.1 Bulk Concept Importer',
+        'Legacy 2.1 DD Differences Converter',
+        'Bahmni Config Merger & SSH Deployer',
+        'Tabular Form & Dashboard Importer',
+      ]) {
+        const matches = screen.getAllByText(fullName);
+        expect(matches.length).toBeGreaterThanOrEqual(1);
+        expect(matches[0].className).not.toContain('truncate');
+      }
+
+      // 2. Distinctive non-split Login displays floating glass card + bottom horizontal telemetry dock
+      cleanup();
+      render(
+        <ThemeProvider>
+          <I18nProvider>
+            <MemoryRouter>
+              <Login />
+            </MemoryRouter>
+          </I18nProvider>
+        </ThemeProvider>
+      );
+      expect(screen.getByText(/IMNID Hub Engine/i)).toBeInTheDocument();
+      expect(screen.getByText(/OpenMRS 3 · Bahmni · SmartCare/i)).toBeInTheDocument();
+      expect(screen.getByText(/DHIS2 Tracker · MoH HMIS · REDCap/i)).toBeInTheDocument();
+
+      // 3. UserManagementPanel allows per-module View/Edit permissions & one-click presets
+      cleanup();
+      render(
+        <I18nProvider>
+          <ToastProvider>
+            <UserManagementPanel />
+          </ToastProvider>
+        </I18nProvider>
+      );
+
+      expect(await screen.findByText('sync_officer')).toBeInTheDocument();
+      expect(screen.getByText('All Modules (Full Admin)')).toBeInTheDocument();
+      expect(screen.getByText('Data Mgmt')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /New User/i }));
+      fireEvent.change(screen.getByLabelText(/Username/i), { target: { value: 'adama_clerk' } });
+      fireEvent.change(screen.getByLabelText(/Initial Password/i), { target: { value: 'StrongPass#2026' } });
+
+      // Apply Data Sync Officer template -> Dashboard=view, Data Management=edit, Concepts=none
+      fireEvent.click(screen.getByRole('button', { name: 'Data Sync Officer' }));
+
+      // Also customize HMIS to Edit / Sync individually
+      const hmisGroup = screen.getByRole('group', { name: /HMIS Reporting & Registers access/i });
+      fireEvent.click(within(hmisGroup).getByRole('button', { name: /Edit \/ Sync/i }));
+
+      fireEvent.click(screen.getByRole('button', { name: /Create Account/i }));
+      await vi.waitFor(() => expect(submittedUsers).toHaveLength(1));
+      expect(submittedUsers[0].role).toBe('custom');
+      expect(submittedUsers[0].module_permissions.dashboard).toBe('view');
+      expect(submittedUsers[0].module_permissions.data_management).toBe('edit');
+      expect(submittedUsers[0].module_permissions.hmis).toBe('edit');
+      expect(submittedUsers[0].module_permissions.concepts).toBe('none');
+      expect(submittedUsers[0].module_permissions.settings).toBe('none');
+    } finally {
+      globalThis.fetch = origFetch;
+      cleanup();
+    }
+  });
+
+  it('omits upfront Output Directory/Filename on all 4 HMIS pages and allows choosing directory + filename at download time', async () => {
+    const origFetch = globalThis.fetch;
+    const origSavePicker = window.showSaveFilePicker;
+    const origDirPicker = window.showDirectoryPicker;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+
+    URL.createObjectURL = vi.fn(() => 'blob:mock-xlsx');
+    URL.revokeObjectURL = vi.fn();
+
+    globalThis.fetch = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/api/hmis/ethiopian-calendar')) {
+        return {
+          ok: true,
+          json: async () => ({
+            period_code: '201807',
+            gregorian_start: '2026-03-10',
+            gregorian_end: '2026-04-08',
+            available_years: ['2017', '2018', '2019'],
+          }),
+        };
+      }
+      if (u.includes('/api/hmis/preview/delivery_register_201807.xlsx')) {
+        return {
+          ok: true,
+          json: async () => ({
+            kind: 'register_sheet',
+            filename: 'delivery_register_201807.xlsx',
+            title: 'MATERNITY DELIVERY REGISTER',
+            sheets: ['Delivery Register'],
+            selected_sheet: 'Delivery Register',
+            columns: [{ index: 0, label: 'MRN', number: '(2)' }],
+            rows: [['MRN-777']],
+            total_rows: 1,
+            page: 1,
+            page_size: 50,
+            total_pages: 1,
+          }),
+        };
+      }
+      if (u.includes('/api/hmis/download/')) {
+        return { ok: true, blob: async () => new Blob(['xlsx-data']) };
+      }
+      return { ok: true, json: async () => ({ programs: [], org_units: [], connections: [] }) };
+    });
+
+    try {
+      // 1. None of the 4 HMIS pages should render upfront Output Directory or Output Filename fields
+      for (const PageComp of [
+        DeliveryRegisterPage,
+        NicuRegisterPage,
+        HmisRmhReportPage,
+        HmisNchReportPage,
+      ]) {
+        render(
+          <MemoryRouter>
+            <ToastProvider>
+              <PageComp />
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        expect(screen.queryByText(/Output Directory/i)).not.toBeInTheDocument();
+        expect(screen.queryByLabelText(/Output File ?name/i)).not.toBeInTheDocument();
+        cleanup();
+      }
+
+      // 2. Inside the browser spreadsheet viewer, Save dialog lets user edit filename AND pick directory via OS Save As picker
+      const pickedOptions = [];
+      const writtenBlobs = [];
+      window.showSaveFilePicker = vi.fn(async (opts) => {
+        pickedOptions.push(opts);
+        return {
+          name: opts.suggestedName,
+          createWritable: async () => ({
+            write: async (b) => writtenBlobs.push(b),
+            close: async () => {},
+          }),
+        };
+      });
+
+      const dirSavedFiles = [];
+      window.showDirectoryPicker = vi.fn(async () => ({
+        name: 'Adama_HMIS_Archive',
+        queryPermission: async () => 'granted',
+        getFileHandle: async (fname) => ({
+          name: fname,
+          createWritable: async () => ({
+            write: async (b) => dirSavedFiles.push({ fname, size: b.size }),
+            close: async () => {},
+          }),
+        }),
+      }));
+
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <HmisPreviewExportCard
+              jobState={{
+                job_id: 'hmis-save-test-1',
+                status: 'completed',
+                artifacts: { filename: 'delivery_register_201807.xlsx' },
+              }}
+              mode="register"
+              title="Delivery Register Preview & Export"
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('MRN-777')).toBeInTheDocument();
+
+      // Open Save dialog and customize filename -> OS Save As picker receives custom .xlsx filename
+      fireEvent.click(screen.getByRole('button', { name: /Download \/ Save Excel/i }));
+      const saveDialog = await screen.findByRole('dialog', { name: /Save Workbook to Local Computer/i });
+      const nameInput = within(saveDialog).getByLabelText(/File Name/i);
+      fireEvent.change(nameInput, { target: { value: 'Adama_Megabit_Delivery' } });
+      fireEvent.click(within(saveDialog).getByRole('button', { name: /Choose Folder & Save/i }));
+
+      await vi.waitFor(() => expect(writtenBlobs).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: /Save Workbook to Local Computer/i })).not.toBeInTheDocument()
+      );
+      expect(pickedOptions).toHaveLength(1);
+      expect(pickedOptions[0].suggestedName).toBe('Adama_Megabit_Delivery.xlsx');
+
+      // Re-open Save dialog, browse explicit local directory, rename, and save straight to that folder
+      fireEvent.click(screen.getByRole('button', { name: /Download \/ Save Excel/i }));
+      const saveDialog2 = await screen.findByRole('dialog', { name: /Save Workbook to Local Computer/i });
+      fireEvent.click(within(saveDialog2).getByRole('button', { name: /Browse Folder/i }));
+      expect(await within(saveDialog2).findByText('Adama_HMIS_Archive')).toBeInTheDocument();
+      fireEvent.change(within(saveDialog2).getByLabelText(/File Name/i), {
+        target: { value: 'Final_Delivery_Register' },
+      });
+      fireEvent.click(within(saveDialog2).getByRole('button', { name: /Save to Adama_HMIS_Archive/i }));
+
+      await vi.waitFor(() => expect(dirSavedFiles).toHaveLength(1));
+      expect(dirSavedFiles[0].fname).toBe('Final_Delivery_Register.xlsx');
+    } finally {
+      globalThis.fetch = origFetch;
+      window.showSaveFilePicker = origSavePicker;
+      window.showDirectoryPicker = origDirPicker;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+      cleanup();
+    }
+  });
+
+  it('auto-opens generated workbook in a new browser tab and uses Ethiopian HMIS 21st-to-20th reporting periods', async () => {
+    // 1. Verify Ethiopian HMIS 21st–20th active reporting period calculation
+    expect(gregorianToEthiopian(new Date(2025, 9, 30))).toEqual({ year: 2018, month: 2 }); // Tikimt 20 -> Tikimt
+    expect(gregorianToEthiopian(new Date(2025, 9, 31))).toEqual({ year: 2018, month: 3 }); // Tikimt 21 -> Hidar
+    expect(gregorianToEthiopian(new Date(2026, 7, 27))).toEqual({ year: 2019, month: 1 }); // Nehase 21 -> Meskerem 2019
+    expect(gregorianToEthiopian(new Date(2026, 8, 8))).toEqual({ year: 2019, month: 1 });  // Pagume 3 -> Meskerem 2019
+
+    const origFetch = globalThis.fetch;
+    const origOpen = window.open;
+    const origEventSource = globalThis.EventSource;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+
+    let esListeners = {};
+    class MockEventSource {
+      addEventListener(name, cb) {
+        esListeners[name] = cb;
+      }
+      close() {}
+    }
+    globalThis.EventSource = MockEventSource;
+
+    const replacedUrls = [];
+    const writtenDocs = [];
+    let focusCalls = 0;
+    const fakeTab = {
+      closed: false,
+      document: {
+        open: vi.fn(),
+        write: vi.fn((html) => writtenDocs.push(String(html))),
+        close: vi.fn(),
+      },
+      location: {
+        replace: vi.fn((url) => replacedUrls.push(String(url))),
+      },
+      focus: vi.fn(() => {
+        focusCalls += 1;
+      }),
+      close: vi.fn(),
+    };
+
+    window.open = vi.fn(() => fakeTab);
+    URL.createObjectURL = vi.fn(() => 'blob:hmis-auto-tab');
+    URL.revokeObjectURL = vi.fn();
+
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/hmis/ethiopian-calendar')) {
+        return {
+          ok: true,
+          json: async () => ({
+            year: 2018,
+            month: 3,
+            month_name: 'Hidar',
+            ethiopian_window: 'Tikimt 21 – Hidar 20',
+            period_code: '201803',
+            gregorian_start: '2025-10-31',
+            gregorian_end: '2025-11-29',
+            available_years: ['2017', '2018', '2019'],
+          }),
+        };
+      }
+      if (u.includes('/api/hmis/rmh/delivery-register-dhis2') && opts.method === 'POST') {
+        return { ok: true, json: async () => ({ job_id: 'job-auto-tab-1', status: 'submitted' }) };
+      }
+      if (u.includes('/api/jobs/job-auto-tab-1')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'job-auto-tab-1',
+            status: 'completed',
+            result_file: 'delivery_register_201803.xlsx',
+            artifacts: { filename: 'delivery_register_201803.xlsx', output_file: '/data/exports/delivery_register_201803.xlsx' },
+          }),
+        };
+      }
+      if (u.includes('/api/hmis/view/delivery_register_201803.xlsx')) {
+        return {
+          ok: true,
+          text: async () => '<!DOCTYPE html><html><body><table><tr><td>Delivery Register</td></tr></table></body></html>',
+        };
+      }
+      if (u.includes('/api/hmis/preview/delivery_register_201803.xlsx')) {
+        return {
+          ok: true,
+          json: async () => ({
+            kind: 'register_sheet',
+            filename: 'delivery_register_201803.xlsx',
+            sheets: ['Delivery Register'],
+            selected_sheet: 'Delivery Register',
+            columns: [{ index: 0, label: 'MRN', number: '(2)' }],
+            rows: [['MRN-555']],
+            total_rows: 1,
+            page: 1,
+            page_size: 50,
+            total_pages: 1,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ programs: [], org_units: [], connections: [] }) };
+    });
+
+    try {
+      render(
+        <MemoryRouter>
+          <ToastProvider>
+            <DeliveryRegisterPage />
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      // Verify corrected Ethiopian HMIS 21st–20th dropdown labels and Gregorian window display
+      expect(await screen.findByText(/2025-10-31 → 2025-11-29/)).toBeInTheDocument();
+      expect(screen.getByText(/Tikimt 21 – Hidar 20 ·/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'Hidar (Tikimt 21 – Hidar 20)' })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'Meskerem (Nehase 21 – Meskerem 20)' })).toBeInTheDocument();
+      expect(screen.queryByRole('option', { name: /Pagumen/i })).not.toBeInTheDocument();
+
+      // Clicking Generate opens the new browser tab synchronously with a loading screen
+      fireEvent.click(screen.getByRole('button', { name: /Generate Register/i }));
+      expect(window.open).toHaveBeenCalledWith('', '_blank');
+      expect(writtenDocs.some((d) => d.includes('Generating Delivery Register'))).toBe(true);
+
+      // Once SSE emits completed, the pre-opened tab automatically loads the styled workbook HTML
+      await vi.waitFor(() => expect(typeof esListeners.status).toBe('function'));
+      esListeners.status({
+        data: JSON.stringify({
+          id: 'job-auto-tab-1',
+          status: 'completed',
+          result_file: 'delivery_register_201803.xlsx',
+          artifacts: { filename: 'delivery_register_201803.xlsx' },
+        }),
+      });
+
+      await vi.waitFor(() => expect(replacedUrls).toEqual(['blob:hmis-auto-tab']));
+      expect(focusCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      window.open = origOpen;
+      globalThis.EventSource = origEventSource;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
       cleanup();
     }
   });

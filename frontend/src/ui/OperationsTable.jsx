@@ -152,12 +152,14 @@ export const OperationsTable = ({
         )}
       </div>
 
-      {/* Operations List Container (~48px per row, no inline errors, 8 rows) */}
-      <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs overflow-hidden">
+      {/* Operations List Container */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#0e1525] shadow-card overflow-hidden">
         {filteredJobs.length === 0 ? (
-          <div className="p-8 text-center space-y-1">
-            <Clock className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
-            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+          <div className="p-10 text-center space-y-2">
+            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-center mx-auto">
+              <Clock className="w-5 h-5 text-slate-400 dark:text-slate-500" />
+            </div>
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
               No operations found
             </p>
           </div>

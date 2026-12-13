@@ -509,6 +509,9 @@ const SmartcarePage = () => {
     <div className="space-y-6 w-full pb-16">
       {/* Top Header with Shared Single-Source-of-Truth Connection Badge (Requirement B3) */}
       <PageHeader
+        hero
+        accent="amber"
+        icon={<Zap className="w-5 h-5" />}
         title={t('smartcare.title', 'SmartCare to OpenMRS 3.x Migration')}
         subtitle="Upload legacy SmartCare CSV exports, map demographic columns, preview records, and migrate cleanly to OpenMRS 3."
         breadcrumbs={[
@@ -517,7 +520,7 @@ const SmartcarePage = () => {
           { label: t('nav.smartcare', 'SmartCare to OpenMRS 3.x') },
         ]}
         actions={
-          <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs shadow-xs">
+          <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-[#0e1525] text-xs shadow-xs">
             <Server className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
             <div className="flex flex-col text-left">
               <div className="flex items-center gap-1.5">
@@ -541,7 +544,7 @@ const SmartcarePage = () => {
       />
 
       {/* Stepper Bar */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-2 shadow-xs h-12 flex items-center">
+      <div className="bg-white dark:bg-[#0e1525] rounded-2xl border border-slate-200/90 dark:border-slate-800 p-2 shadow-card h-14 flex items-center">
         <div className="grid grid-cols-4 gap-2 w-full h-full">
           {steps.map((s) => {
             const isCompleted = (s.step === 1 && uploadedInfo) ||
@@ -557,22 +560,22 @@ const SmartcarePage = () => {
                 type="button"
                 disabled={!isUnlocked}
                 onClick={() => handleStepClick(s.step)}
-                className={`flex items-center justify-center gap-2 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-all h-full ${
+                className={`flex items-center justify-center gap-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all h-full ${
                   isCurrent
-                    ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200 border border-teal-300 dark:border-teal-700 shadow-2xs'
+                    ? 'bg-gradient-to-r from-teal-50 to-cyan-50/50 dark:from-teal-950/60 dark:to-cyan-950/30 text-teal-800 dark:text-teal-200 border border-teal-300 dark:border-teal-700 shadow-xs'
                     : isCompleted
-                    ? 'bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-850 cursor-pointer'
+                    ? 'bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200/90 dark:border-emerald-800/70 cursor-pointer'
                     : isUnlocked
-                    ? 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+                    ? 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer'
                     : 'opacity-40 text-slate-400 cursor-not-allowed'
                 }`}
               >
                 <span
                   className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
                     isCurrent
-                      ? 'bg-teal-600 text-white'
+                      ? 'bg-teal-600 text-white shadow-2xs'
                       : isCompleted
-                      ? 'bg-emerald-500 text-white'
+                      ? 'bg-emerald-500 text-white shadow-2xs'
                       : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                   }`}
                 >

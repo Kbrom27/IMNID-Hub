@@ -23,10 +23,12 @@ import {
   Keyboard,
   Activity,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../context/I18nContext';
 import { useConnections } from '../context/ConnectionContext';
 import { useActiveJobs } from '../context/ActiveJobsContext';
+import { canViewModule, getModuleForPath } from '../utils/permissions';
 
 const RECENT_STORAGE_KEY = 'imnid_recent_commands';
 
@@ -90,9 +92,22 @@ export const CommandPalette = ({ isOpen, onClose }) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef(null);
   const navigate = useNavigate();
+  const auth = useAuth() || {};
   const { theme, toggleTheme } = useTheme();
   const { locale, toggleLocale } = useI18n();
   const { testAll } = useConnections();
+  const allowedSearchItems = useMemo(() => {
+    const u = auth.user;
+    if (!u) return SEARCH_ITEMS;
+    return SEARCH_ITEMS.filter((item) => {
+      if ((item.id === 'nav-users' || item.id === 'nav-audit') && u.role !== 'admin') {
+        return false;
+      }
+      const mod = getModuleForPath(item.to);
+      if (!mod) return true;
+      return typeof auth.canView === 'function' ? auth.canView(mod) : canViewModule(u, mod);
+    });
+  }, [auth]);
   const { jobs } = useActiveJobs();
 
   useEffect(() => {
@@ -148,15 +163,15 @@ export const CommandPalette = ({ isOpen, onClose }) => {
       category: 'Recent Jobs',
     }));
 
-    return [...actionItems, ...SEARCH_ITEMS, ...jobItems];
-  }, [theme, toggleTheme, locale, toggleLocale, testAll, jobs]);
+    return [...actionItems, ...allowedSearchItems, ...jobItems];
+  }, [theme, toggleTheme, locale, toggleLocale, testAll, jobs, allowedSearchItems]);
 
   const filtered = useMemo(() => {
     const q = query.toLowerCase().trim();
     if (!q) {
       const recentIds = readRecentIds();
       const recentEntries = recentIds
-        .map((id) => SEARCH_ITEMS.find((item) => item.id === id))
+        .map((id) => allowedSearchItems.find((item) => item.id === id))
         .filter(Boolean)
         .map((item) => ({ ...item, category: 'Recently Used', _isRecent: true }));
       const actions = allEntries.filter((e) => e.category === 'Quick Actions');
@@ -211,12 +226,16 @@ export const CommandPalette = ({ isOpen, onClose }) => {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh] animate-in fade-in zoom-in-95 duration-150"
+        className="w-full max-w-xl bg-white/95 dark:bg-[#0e1525]/95 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800/90 rounded-2xl shadow-[0_24px_70px_-12px_rgba(15,23,42,0.32)] dark:shadow-[0_28px_80px_-12px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col max-h-[75vh] animate-in fade-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
+        <div
+          aria-hidden="true"
+          className="h-[3px] w-full bg-gradient-to-r from-teal-400 via-cyan-400 to-emerald-400 shrink-0"
+        />
         {/* Search Input Bar */}
-        <div className="flex items-center px-4 py-3 border-b border-slate-200 dark:border-slate-800 gap-3">
-          <Search className="w-5 h-5 text-slate-400 flex-shrink-0" />
+        <div className="flex items-center px-4 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 gap-3">
+          <Search className="w-5 h-5 text-teal-600 dark:text-teal-400 flex-shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -227,19 +246,19 @@ export const CommandPalette = ({ isOpen, onClose }) => {
             }}
             onKeyDown={handleKeyDown}
             placeholder="Search tools, jobs, or run quick actions (theme, test connections)..."
-            className="w-full bg-transparent text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
+            className="w-full bg-transparent text-sm font-medium text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded cursor-pointer"
+              className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg cursor-pointer"
               aria-label="Clear query"
             >
               <X className="w-4 h-4" />
             </button>
           )}
-          <kbd className="hidden sm:inline-block px-2 py-0.5 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded">
+          <kbd className="hidden sm:inline-block px-2 py-0.5 text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md">
             ESC
           </kbd>
         </div>
@@ -271,17 +290,17 @@ export const CommandPalette = ({ isOpen, onClose }) => {
                     type="button"
                     onClick={() => handleSelect(item)}
                     onMouseEnter={() => setSelectedIndex(idx)}
-                    className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center justify-between gap-3 transition-all duration-100 cursor-pointer ${
                       isSelected
-                        ? 'bg-teal-50 dark:bg-teal-950/40 text-teal-900 dark:text-teal-100 border border-teal-200/80 dark:border-teal-800/60'
+                        ? 'bg-gradient-to-r from-teal-50/90 to-cyan-50/40 dark:from-teal-950/60 dark:to-cyan-950/20 text-teal-950 dark:text-teal-50 border border-teal-200/80 dark:border-teal-800/60 shadow-2xs'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 border border-transparent'
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 transition-colors ${
                           isSelected
-                            ? 'bg-teal-600 text-white shadow-sm'
+                            ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white shadow-xs'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                         }`}
                       >
@@ -295,8 +314,8 @@ export const CommandPalette = ({ isOpen, onClose }) => {
                       </div>
                     </div>
                     <ArrowRight
-                      className={`w-4 h-4 flex-shrink-0 ${
-                        isSelected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-300 dark:text-slate-600'
+                      className={`w-4 h-4 flex-shrink-0 transition-transform ${
+                        isSelected ? 'text-teal-600 dark:text-teal-400 translate-x-0.5' : 'text-slate-300 dark:text-slate-600'
                       }`}
                     />
                   </button>

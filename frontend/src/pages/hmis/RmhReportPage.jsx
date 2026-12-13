@@ -18,22 +18,9 @@ import {
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useHmisJob } from './useHmisJob';
+import { HMIS_ETH_MONTHS } from './hmisMonths';
 
-const ETH_MONTHS = [
-  { val: 1, name: 'Meskerem (Sep - Oct)' },
-  { val: 2, name: 'Tikimt (Oct - Nov)' },
-  { val: 3, name: 'Hidar (Nov - Dec)' },
-  { val: 4, name: 'Tahsas (Dec - Jan)' },
-  { val: 5, name: 'Tir (Jan - Feb)' },
-  { val: 6, name: 'Yakatit (Feb - Mar)' },
-  { val: 7, name: 'Magabit (Mar - Apr)' },
-  { val: 8, name: 'Miyazya (Apr - May)' },
-  { val: 9, name: 'Ginbot (May - Jun)' },
-  { val: 10, name: 'Sene (Jun - Jul)' },
-  { val: 11, name: 'Hamle (Jul - Aug)' },
-  { val: 12, name: 'Nehase (Aug - Sep)' },
-  { val: 13, name: 'Pagumen (Sep)' },
-];
+const ETH_MONTHS = HMIS_ETH_MONTHS;
 
 /**
  * RMH (HMIS 01.2) Delivery Register Page

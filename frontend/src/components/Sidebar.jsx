@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useNavigationGuard } from '../context/NavigationGuardContext';
 import {
   LayoutDashboard,
@@ -10,14 +10,16 @@ import {
   FileSpreadsheet,
   Settings,
   History,
-  Activity,
   ChevronRight,
   ChevronDown,
   X,
 } from 'lucide-react';
 import { Tooltip } from '../ui';
+import BrandLogo from './BrandLogo';
+import { useAuth } from '../context/AuthContext';
 import { useConnections } from '../context/ConnectionContext';
 import { useI18n } from '../context/I18nContext';
+import { canViewModule, getModuleAccess } from '../utils/permissions';
 import pkg from '../../package.json';
 
 const NAV_LABEL_KEYS = {
@@ -60,14 +62,14 @@ const NAV_GROUPS = [
   {
     title: 'Overview',
     items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/jobs', label: 'Job Monitor', icon: History },
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard, moduleKey: 'dashboard' },
+      { to: '/jobs', label: 'Job Monitor', icon: History, moduleKey: 'jobs' },
     ],
   },
   {
     title: 'Migration',
     items: [
-      { to: '/smartcare', label: 'SmartCare to OpenMRS 3', icon: Zap },
+      { to: '/smartcare', label: 'SmartCare to OpenMRS 3', icon: Zap, moduleKey: 'smartcare' },
     ],
   },
   {
@@ -77,6 +79,7 @@ const NAV_GROUPS = [
         to: '/data-management',
         label: 'Data Management',
         icon: Database,
+        moduleKey: 'data_management',
         badgeCount: 11,
         subItems: [
           { label: 'Data Transformation', to: '/data-management/cleaning', section: 'Prepare' },
@@ -101,6 +104,7 @@ const NAV_GROUPS = [
         to: '/interop',
         label: 'EMR-DHIS2 Pipelines',
         icon: ArrowLeftRight,
+        moduleKey: 'interop',
         badgeCount: 4,
         subItems: [
           { label: 'OpenMRS 3 Pipeline', to: '/interop/o3' },
@@ -118,6 +122,7 @@ const NAV_GROUPS = [
         to: '/concepts',
         label: 'Concepts & Forms',
         icon: Boxes,
+        moduleKey: 'concepts',
         badgeCount: 2,
         subItems: [
           { label: 'OpenMRS 3.x Tools', to: '/concepts/3x' },
@@ -133,6 +138,7 @@ const NAV_GROUPS = [
         to: '/hmis',
         label: 'HMIS Reporting',
         icon: FileSpreadsheet,
+        moduleKey: 'hmis',
         badgeCount: 5,
         subItems: [
           { label: 'HMIS RMH Report (01.2)', to: '/hmis/rmh-report' },
@@ -157,6 +163,45 @@ const NAV_GROUPS = [
  * - Pinned Settings & Connections above footer, always reachable
  * - Retains active left accent bar, count badges, untruncated labels, and tooltips
  */
+const GROUP_ACCENTS = {
+  Overview: {
+    activePill: 'bg-teal-50/90 text-teal-800 border border-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/25 shadow-2xs',
+    activeBar: 'bg-teal-500 dark:bg-teal-400',
+    activeIcon: 'text-teal-600 dark:text-teal-400',
+    subActive: 'text-teal-700 bg-teal-50/90 dark:text-teal-300 dark:bg-teal-500/15 font-semibold',
+  },
+  Migration: {
+    activePill: 'bg-amber-50/90 text-amber-900 border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25 shadow-2xs',
+    activeBar: 'bg-amber-500 dark:bg-amber-400',
+    activeIcon: 'text-amber-600 dark:text-amber-400',
+    subActive: 'text-amber-800 bg-amber-50/90 dark:text-amber-300 dark:bg-amber-500/15 font-semibold',
+  },
+  'Data Management': {
+    activePill: 'bg-blue-50/90 text-blue-800 border border-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/25 shadow-2xs',
+    activeBar: 'bg-blue-500 dark:bg-blue-400',
+    activeIcon: 'text-blue-600 dark:text-blue-400',
+    subActive: 'text-blue-700 bg-blue-50/90 dark:text-blue-300 dark:bg-blue-500/15 font-semibold',
+  },
+  Interoperability: {
+    activePill: 'bg-teal-50/90 text-teal-800 border border-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/25 shadow-2xs',
+    activeBar: 'bg-teal-500 dark:bg-teal-400',
+    activeIcon: 'text-teal-600 dark:text-teal-400',
+    subActive: 'text-teal-700 bg-teal-50/90 dark:text-teal-300 dark:bg-teal-500/15 font-semibold',
+  },
+  'Concepts & Forms': {
+    activePill: 'bg-violet-50/90 text-violet-800 border border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25 shadow-2xs',
+    activeBar: 'bg-violet-500 dark:bg-violet-400',
+    activeIcon: 'text-violet-600 dark:text-violet-400',
+    subActive: 'text-violet-700 bg-violet-50/90 dark:text-violet-300 dark:bg-violet-500/15 font-semibold',
+  },
+  Reporting: {
+    activePill: 'bg-emerald-50/90 text-emerald-800 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25 shadow-2xs',
+    activeBar: 'bg-emerald-500 dark:bg-emerald-400',
+    activeIcon: 'text-emerald-600 dark:text-emerald-400',
+    subActive: 'text-emerald-700 bg-emerald-50/90 dark:text-emerald-300 dark:bg-emerald-500/15 font-semibold',
+  },
+};
+
 export const SIDEBAR_COLLAPSED_WIDTH = 80;
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_DEFAULT_WIDTH = 280;
@@ -174,6 +219,25 @@ export const Sidebar = ({
   const location = useLocation();
   const navigate = useNavigate();
   const { confirmNavigation } = useNavigationGuard();
+  const auth = useAuth() || {};
+  const user = auth.user;
+  const isAdmin = Boolean(auth.isAdmin || user?.role === 'admin');
+  const checkCanView = (moduleKey) => {
+    if (!moduleKey) return true;
+    if (!user) return true;
+    if (typeof auth.canView === 'function') return auth.canView(moduleKey);
+    return canViewModule(user, moduleKey);
+  };
+  const checkAccessLevel = (moduleKey) => {
+    if (!moduleKey || !user) return 'edit';
+    if (typeof auth.getModuleAccess === 'function') return auth.getModuleAccess(moduleKey);
+    return getModuleAccess(user, moduleKey);
+  };
+  const visibleGroups = NAV_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter((item) => checkCanView(item.moduleKey)),
+  })).filter((g) => g.items.length > 0);
+  const showSettingsLink = checkCanView('settings');
   useConnections();
   const { t } = useI18n();
   const tr = (label) => (NAV_LABEL_KEYS[label] ? t(NAV_LABEL_KEYS[label], label) : label);
@@ -350,7 +414,7 @@ export const Sidebar = ({
     <aside
       ref={isDesktop ? asideRef : undefined}
       style={isDesktop ? { width: `${effectiveWidth}px` } : undefined}
-      className={`relative bg-slate-950 text-slate-300 flex flex-col h-full border-r border-slate-800/90 select-none ${
+      className={`relative bg-white/95 dark:bg-[#0a101d] text-slate-700 dark:text-slate-300 flex flex-col h-full border-r border-slate-200/80 dark:border-slate-800/85 shadow-[1px_0_16px_rgba(15,23,42,0.03)] dark:shadow-none select-none ${
         isDesktop
           ? isResizing
             ? 'transition-none'
@@ -358,15 +422,60 @@ export const Sidebar = ({
           : 'w-[280px]'
       }`}
     >
+      {/* Full-Height Brand Header */}
+      <div
+        className={`h-16 px-3.5 border-b border-slate-200/75 dark:border-slate-800/80 flex items-center flex-shrink-0 ${
+          isCollapsed && isDesktop ? 'justify-center px-2' : 'justify-between gap-2'
+        }`}
+      >
+        <Link
+          to="/"
+          onClick={(e) => handleLinkClick(e, '/')}
+          className={`flex items-center gap-2.5 min-w-0 rounded-xl p-1 -m-1 group transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+            isCollapsed && isDesktop ? 'justify-center' : ''
+          }`}
+          title="IMNID Hub Dashboard"
+        >
+          <BrandLogo size="sm" className="group-hover:scale-105 transition-transform" />
+          {(!isCollapsed || !isDesktop) && (
+            <div className="min-w-0 flex flex-col text-left">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[15px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate">
+                  IMNID Hub
+                </span>
+                <span className="inline-flex items-center text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/15 border border-teal-200/80 dark:border-teal-500/30 text-teal-700 dark:text-teal-300 uppercase tracking-wider leading-none">
+                  LOCAL
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium leading-tight mt-0.5 truncate">
+                {t('app.tagline', 'Interoperability Platform')}
+              </span>
+            </div>
+          )}
+        </Link>
+
+        {!isDesktop && (
+          <button
+            type="button"
+            onClick={() => setIsMobileOpen && setIsMobileOpen(false)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="Close navigation menu"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
       {/* Scrollable Navigation Area with edge fades */}
       <div className="relative flex-1 min-h-0 flex flex-col">
-        {/* Subtle Top Scroll Edge Fade */}
-        <div className="pointer-events-none absolute top-0 left-0 right-0 h-2 bg-gradient-to-b from-slate-950 to-transparent z-10" />
+        <div className="pointer-events-none absolute top-0 left-0 right-0 h-2 bg-gradient-to-b from-white dark:from-[#0a101d] to-transparent z-10" />
 
-        <nav className="flex-1 overflow-y-auto sidebar-scroll px-3 py-2.5 space-y-3">
-          {NAV_GROUPS.map((group) => (
+        <nav className="flex-1 overflow-y-auto sidebar-scroll px-3 py-3 space-y-4">
+          {visibleGroups.map((group) => {
+            const accent = GROUP_ACCENTS[group.title] || GROUP_ACCENTS.Overview;
+            return (
             <div key={group.title} className="space-y-1">
-              {!isCollapsed && (
+              {(!isCollapsed || !isDesktop) && (
                 <div
                   onClick={() => {
                     if (group.items.length === 1) {
@@ -376,8 +485,8 @@ export const Sidebar = ({
                       }
                     }
                   }}
-                  className={`px-3 py-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 select-none ${
-                    group.items.length === 1 && group.items[0].subItems ? 'cursor-pointer hover:text-teal-300 transition-colors' : ''
+                  className={`px-3 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 select-none ${
+                    group.items.length === 1 && group.items[0].subItems ? 'cursor-pointer hover:text-teal-600 dark:hover:text-teal-300 transition-colors' : ''
                   }`}
                   title={group.items.length === 1 && group.items[0].subItems ? `Toggle ${tr(group.title)} submenu` : undefined}
                 >
@@ -399,34 +508,39 @@ export const Sidebar = ({
                       onClick={(e) => handleLinkClick(e, item.to)}
                       className={({ isActive }) => {
                         const active = hasSubs ? isGroupActive : isActive;
-                        return `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                        return `group relative flex items-center gap-3 px-3 h-9 min-h-[38px] rounded-xl text-[13.5px] font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
                           active
-                            ? 'bg-teal-500/15 text-teal-300 font-semibold shadow-xs'
-                            : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-                        } ${isCollapsed ? 'justify-center px-0' : ''}`;
+                            ? `${accent.activePill} font-semibold`
+                            : 'text-slate-600 dark:text-slate-300 border border-transparent hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+                        } ${isCollapsed && isDesktop ? 'justify-center px-0' : ''}`;
                       }}
                     >
                       {({ isActive }) => {
                         const active = hasSubs ? isGroupActive : isActive;
                         return (
                           <>
-                            {/* Distinct Left Accent Bar for Active Item */}
                             {active && (
-                              <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] bg-teal-400 rounded-r shadow-xs" />
+                              <span className={`absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full ${accent.activeBar}`} />
                             )}
 
                             <Icon
-                              className={`w-4.5 h-4.5 flex-shrink-0 transition-colors ${
-                                active ? 'text-teal-400' : 'text-slate-400 group-hover:text-slate-200'
+                              className={`w-[18px] h-[18px] flex-shrink-0 transition-colors ${
+                                active ? accent.activeIcon : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-200'
                               }`}
                             />
-                            {!isCollapsed && (
-                              <span className="flex-1 min-w-0 truncate text-left text-sm leading-tight">
+                            {(!isCollapsed || !isDesktop) && (
+                              <span className="flex-1 min-w-0 truncate text-left leading-tight">
                                 {tr(item.label)}
                               </span>
                             )}
 
-                            {!isCollapsed && hasSubs && (
+                            {(!isCollapsed || !isDesktop) && !isAdmin && checkAccessLevel(item.moduleKey) === 'view' && (
+                              <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold uppercase tracking-wider bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/60 shrink-0">
+                                View
+                              </span>
+                            )}
+
+                            {(!isCollapsed || !isDesktop) && hasSubs && (
                               <div className="flex items-center flex-shrink-0">
                                 <span
                                   role="button"
@@ -438,13 +552,13 @@ export const Sidebar = ({
                                     }
                                   }}
                                   aria-expanded={isOpen}
-                                  className="w-5 h-5 flex items-center justify-center hover:bg-slate-700/60 rounded text-slate-400 hover:text-slate-200 cursor-pointer"
+                                  className="w-5 h-5 flex items-center justify-center hover:bg-slate-200/70 dark:hover:bg-slate-700/60 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer transition-colors"
                                   aria-label={`Toggle ${item.label} submenu`}
                                 >
                                   {isOpen ? (
-                                    <ChevronDown className="w-4 h-4" />
+                                    <ChevronDown className="w-3.5 h-3.5" />
                                   ) : (
-                                    <ChevronRight className="w-4 h-4" />
+                                    <ChevronRight className="w-3.5 h-3.5" />
                                   )}
                                 </span>
                               </div>
@@ -457,7 +571,7 @@ export const Sidebar = ({
 
                   return (
                     <div key={item.to} className="space-y-0.5">
-                      {isCollapsed ? (
+                      {isCollapsed && isDesktop ? (
                         <Tooltip content={item.label} position="right" className="w-full">
                           {linkElement}
                         </Tooltip>
@@ -466,8 +580,8 @@ export const Sidebar = ({
                       )}
 
                       {/* Sub-items with subtle section headers when grouped */}
-                      {!isCollapsed && hasSubs && isOpen && (
-                        <div className="ml-5 pl-2.5 border-l border-slate-700/60 space-y-0.5 py-1 animate-in fade-in duration-100">
+                      {(!isCollapsed || !isDesktop) && hasSubs && isOpen && (
+                        <div className="ml-5 pl-2.5 border-l border-slate-200/90 dark:border-slate-800 space-y-0.5 py-1 animate-in fade-in duration-100">
                           {item.subItems.map((sub, idx) => {
                             const prevSection = idx > 0 ? item.subItems[idx - 1].section : null;
                             const showSection = sub.section && sub.section !== prevSection;
@@ -479,7 +593,7 @@ export const Sidebar = ({
                               <React.Fragment key={sub.to}>
                                 {showSection && (
                                   <div
-                                    className={`px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 select-none ${
+                                    className={`px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 select-none ${
                                       idx > 0 ? 'pt-2 pb-0.5' : 'pt-0.5 pb-0.5'
                                     }`}
                                   >
@@ -489,10 +603,10 @@ export const Sidebar = ({
                                 <NavLink
                                   to={sub.to}
                                   onClick={(e) => handleLinkClick(e, sub.to)}
-                                  className={`flex items-center px-2.5 h-8 min-h-[32px] rounded-md text-[13px] font-medium transition-colors truncate focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-teal-400 ${
+                                  className={`flex items-center px-2.5 h-8 min-h-[32px] rounded-lg text-[13px] font-medium transition-colors truncate focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-teal-500 ${
                                     isSubActive
-                                      ? 'text-teal-300 bg-teal-500/15 font-semibold'
-                                      : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                                      ? accent.subActive
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
                                   }`}
                                 >
                                   {tr(sub.label)}
@@ -507,36 +621,37 @@ export const Sidebar = ({
                 })}
               </div>
             </div>
-          ))}
+            );
+          })}
         </nav>
 
-        {/* Subtle Bottom Scroll Edge Fade */}
-        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-2 bg-gradient-to-t from-slate-950 to-transparent z-10" />
+        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-2 bg-gradient-to-t from-white dark:from-[#0a101d] to-transparent z-10" />
       </div>
 
       {/* Pinned Administration Block: Always reachable above footer */}
-      <div className="p-2 px-3 border-t border-slate-800/90 bg-slate-900/40 flex-shrink-0">
+      {showSettingsLink && (
+      <div className="p-2.5 px-3 border-t border-slate-200/75 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/35 flex-shrink-0">
         <NavLink
           to="/settings"
           onClick={(e) => handleLinkClick(e, '/settings')}
-          className={({ isActive }) => `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+          className={({ isActive }) => `group relative flex items-center gap-3 px-3 h-9 min-h-[38px] rounded-xl text-[13.5px] font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
             isActive
-              ? 'bg-teal-500/15 text-teal-300 font-semibold shadow-xs'
-              : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-          } ${isCollapsed ? 'justify-center px-0' : ''}`}
+              ? 'bg-teal-50/90 text-teal-800 border border-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/25 font-semibold shadow-2xs'
+              : 'text-slate-600 dark:text-slate-300 border border-transparent hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800/60'
+          } ${isCollapsed && isDesktop ? 'justify-center px-0' : ''}`}
         >
           {({ isActive }) => (
             <>
               {isActive && (
-                <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] bg-teal-400 rounded-r shadow-xs" />
+                <span className="absolute left-0 top-2 bottom-2 w-[3px] bg-teal-500 dark:bg-teal-400 rounded-r-full" />
               )}
               <Settings
-                className={`w-4.5 h-4.5 flex-shrink-0 transition-colors ${
-                  isActive ? 'text-teal-400' : 'text-slate-400 group-hover:text-slate-200'
+                className={`w-[18px] h-[18px] flex-shrink-0 transition-colors ${
+                  isActive ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-200'
                 }`}
               />
-              {!isCollapsed && (
-                <span className="flex-1 min-w-0 truncate text-left text-sm leading-tight">
+              {(!isCollapsed || !isDesktop) && (
+                <span className="flex-1 min-w-0 truncate text-left leading-tight">
                   {t('nav.settings', 'Settings & Connections')}
                 </span>
               )}
@@ -544,25 +659,26 @@ export const Sidebar = ({
           )}
         </NavLink>
       </div>
+      )}
 
       {/* Pinned Footer: Version ONLY */}
-      <div className="py-2 px-3.5 border-t border-slate-800 bg-slate-950 text-xs text-slate-400 flex flex-col items-center flex-shrink-0">
+      <div className="py-2 px-3.5 border-t border-slate-200/75 dark:border-slate-800/80 bg-white dark:bg-[#0a101d] text-xs text-slate-400 flex flex-col items-center flex-shrink-0">
         {(() => {
           const appVersion =
             typeof __APP_VERSION__ !== 'undefined'
               ? __APP_VERSION__
               : `v${pkg.version || '1.0.0'}`;
-          return !isCollapsed ? (
+          return (!isCollapsed || !isDesktop) ? (
             <div className="w-full flex items-center justify-between">
-              <span className="font-semibold text-slate-300 text-xs">
+              <span className="font-semibold text-slate-500 dark:text-slate-400 text-[11px]">
                 IMNID Hub
               </span>
-              <span className="font-sans tabular-nums text-slate-400 font-medium text-xs">
+              <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500 font-medium text-[11px]">
                 {appVersion}
               </span>
             </div>
           ) : (
-            <span className="font-sans tabular-nums text-[10px] text-slate-500">
+            <span className="font-mono tabular-nums text-[10px] text-slate-400 dark:text-slate-500">
               {appVersion}
             </span>
           );

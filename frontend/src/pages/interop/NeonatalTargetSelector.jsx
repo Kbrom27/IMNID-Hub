@@ -60,8 +60,59 @@ export const LEARNING_SITE_NAME_ALIASES = new Set([
 
 const normalizeName = (val) => String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-export const isNeonatalVisitType = (visitTypeName) =>
-  /(nicu|neonatal|ncu)/i.test(String(visitTypeName || '').trim());
+export const normalizeVisitTypeList = (visitTypeName, visitTypeNames) => {
+  const out = [];
+  const seen = new Set();
+  const push = (raw) => {
+    if (!raw) return;
+    if (Array.isArray(raw)) {
+      raw.forEach(push);
+      return;
+    }
+    String(raw)
+      .split(/[,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((item) => {
+        const key = item.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(item);
+        }
+      });
+  };
+  if (Array.isArray(visitTypeNames) && visitTypeNames.length > 0) {
+    push(visitTypeNames);
+  } else {
+    push(visitTypeName);
+  }
+  return out;
+};
+
+export const classifyVisitTypesProgram = (visitTypeName, visitTypeNames) => {
+  const list = normalizeVisitTypeList(visitTypeName, visitTypeNames);
+  let hasNeo = false;
+  let hasMat = false;
+  list.forEach((item) => {
+    const low = item.toLowerCase();
+    if (/(nicu|neonatal|ncu|newborn)/i.test(low)) {
+      hasNeo = true;
+    } else if (
+      /(delivery|labour|labor|obs|obstetric|gyn|gynecology|gynaecology|maternity|mch|anc|pnc|postnatal|postpartum)/i.test(
+        low
+      )
+    ) {
+      hasMat = true;
+    }
+  });
+  if (hasNeo && hasMat) return 'mixed';
+  if (hasNeo) return 'neonatal';
+  if (hasMat) return 'maternal';
+  return '';
+};
+
+export const isNeonatalVisitType = (visitTypeName, visitTypeNames) =>
+  classifyVisitTypesProgram(visitTypeName, visitTypeNames) === 'neonatal';
 
 export const isLearningSiteFacility = ({ facilities = [], facilityCode = '', facilityName = '' }) => {
   const normCode = String(facilityCode || '').trim().toUpperCase();
@@ -84,8 +135,15 @@ export const isLearningSiteFacility = ({ facilities = [], facilityCode = '', fac
   return Boolean(candidateName && LEARNING_SITE_NAME_ALIASES.has(candidateName));
 };
 
-export const canUseNeonatalNidTarget = ({ facilities = [], facilityCode = '', facilityName = '', visitTypeName = '' }) =>
-  isLearningSiteFacility({ facilities, facilityCode, facilityName }) && isNeonatalVisitType(visitTypeName);
+export const canUseNeonatalNidTarget = ({
+  facilities = [],
+  facilityCode = '',
+  facilityName = '',
+  visitTypeName = '',
+  visitTypeNames = null,
+}) =>
+  isLearningSiteFacility({ facilities, facilityCode, facilityName }) &&
+  isNeonatalVisitType(visitTypeName, visitTypeNames);
 
 /**
  * Conditional Neonatal Destination Selector (To NCF vs To NID)
@@ -99,6 +157,7 @@ export const NeonatalTargetSelector = ({
   facilityCode = '',
   facilityName = '',
   visitTypeName = '',
+  visitTypeNames = null,
   namePrefix = 'neonatal_dest',
 }) => {
   const eligible = canUseNeonatalNidTarget({
@@ -106,6 +165,7 @@ export const NeonatalTargetSelector = ({
     facilityCode,
     facilityName,
     visitTypeName,
+    visitTypeNames,
   });
 
   if (!eligible) {

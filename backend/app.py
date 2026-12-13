@@ -51,7 +51,9 @@ app.add_middleware(
 )
 
 from backend.modules.interop.openhim import OpenHIMAuditMiddleware
+from backend.core.permissions import ModulePermissionMiddleware
 app.add_middleware(OpenHIMAuditMiddleware)
+app.add_middleware(ModulePermissionMiddleware)
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):

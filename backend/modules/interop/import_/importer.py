@@ -230,6 +230,7 @@ def _build_tracker_tei_entry(
 
     tracker_events: List[Dict[str, Any]] = []
     event_meta_by_uid: Dict[str, Dict[str, Any]] = {}
+    claimed_event_uids: Set[str] = set()
     for stage_payload in stage_payloads:
         stage_id = str(stage_payload["programStage"])
         ev_date = str(stage_payload["eventDate"])
@@ -239,10 +240,14 @@ def _build_tracker_tei_entry(
             stage_id,
             ev_date,
             repeatable=is_rep,
+            match_keys=stage_payload.get("match_keys"),  # type: ignore[arg-type]
+            claimed_event_uids=claimed_event_uids,
         )
         ev_uid = (
             str(matched_event.get("event") or "").strip() if matched_event else ""
         ) or generate_dhis2_uid()
+        if matched_event and matched_event.get("event"):
+            claimed_event_uids.add(str(matched_event["event"]).strip())
         existing_ev_status = str((matched_event or {}).get("status") or "").strip().upper()
         ev_status = "COMPLETED" if (target_status == "COMPLETED" or existing_ev_status == "COMPLETED") else "ACTIVE"
 
@@ -712,6 +717,7 @@ def _import_single_legacy(
         counts["created_enrollments"] += 1
 
     failed_events = 0
+    claimed_event_uids: Set[str] = set()
     for event_payload in stage_payloads:
         event_upserted = client.upsert_event(
             tei_id=tei_id,
@@ -724,6 +730,7 @@ def _import_single_legacy(
             row=row,
             issues=value_issues,
             status=target_status,
+            claimed_event_uids=claimed_event_uids,
         )
         if event_upserted:
             counts["upserted_events"] += 1

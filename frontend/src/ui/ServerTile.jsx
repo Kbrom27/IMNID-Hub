@@ -52,12 +52,12 @@ export const ServerTile = ({ server, onTest, isTesting = false }) => {
 
   return (
     <div
-      className={`rounded-xl border transition-all duration-150 ${
+      className={`rounded-2xl border transition-all duration-200 ${
         isConnected
-          ? 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 shadow-2xs'
+          ? 'bg-white dark:bg-[#0e1525] border-slate-200/80 dark:border-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700 shadow-card hover:shadow-card-hover'
           : !isConfigured
-          ? 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800/80 opacity-80'
-          : 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-200/80 dark:border-rose-900/60 shadow-2xs'
+          ? 'bg-slate-50/80 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800/80 opacity-85'
+          : 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-200/80 dark:border-rose-900/60 shadow-card'
       }`}
     >
       {/* Clickable Single-Row Header */}

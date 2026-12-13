@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -470,12 +471,132 @@ def is_learning_site_facility(facility_code: str = "", facility_name: str = "") 
     return False
 
 
-def is_neonatal_visit_type(visit_type_name: str = "") -> bool:
-    """Return True iff visit_type_name maps to the Neonatal Care Form (NICU/neonatal/NCU)."""
-    low = str(visit_type_name or "").strip().casefold()
+MATERNAL_VISIT_TYPE_MARKERS = (
+    "delivery",
+    "labour",
+    "labor",
+    "obs",
+    "obstetric",
+    "gyn",
+    "gynecology",
+    "gynaecology",
+    "maternity",
+    "mch",
+    "anc",
+    "pnc",
+    "postnatal",
+    "postpartum",
+)
+NEONATAL_VISIT_TYPE_MARKERS = ("nicu", "neonatal", "ncu", "newborn")
+
+
+def normalize_visit_type_names(
+    visit_type_name: Optional[Any] = None,
+    visit_type_names: Optional[Any] = None,
+) -> list:
+    """Normalize single string, comma-delimited string, or list of visit type names into an ordered unique list."""
+    raw_items: list = []
+
+    def _collect(val: Any) -> None:
+        if val is None:
+            return
+        if isinstance(val, (list, tuple, set)):
+            for elem in val:
+                _collect(elem)
+            return
+        text = str(val).strip()
+        if not text:
+            return
+        # Support legacy/DB stored comma- or semicolon-delimited visit types
+        parts = [p.strip() for p in re.split(r"[,;]+", text) if p.strip()]
+        raw_items.extend(parts)
+
+    if visit_type_names is not None:
+        _collect(visit_type_names)
+    if not raw_items and visit_type_name is not None:
+        _collect(visit_type_name)
+
+    deduped: list = []
+    seen: set = set()
+    for item in raw_items:
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
+
+
+def format_visit_type_label(
+    visit_type_name: Optional[Any] = None,
+    visit_type_names: Optional[Any] = None,
+) -> str:
+    """Format one or more visit type names into a canonical display string."""
+    names = normalize_visit_type_names(visit_type_name=visit_type_name, visit_type_names=visit_type_names)
+    return ", ".join(names)
+
+
+def canonical_visit_type_key(
+    visit_type_name: Optional[Any] = None,
+    visit_type_names: Optional[Any] = None,
+) -> str:
+    """Order-independent canonical key for watermarks/checkpoints; identical to legacy key for single types."""
+    names = normalize_visit_type_names(visit_type_name=visit_type_name, visit_type_names=visit_type_names)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return names[0].strip().lower()
+    return ",".join(sorted(n.strip().lower() for n in names))
+
+
+def _classify_single_visit_type(name: str) -> str:
+    low = str(name or "").strip().casefold()
     if not low:
+        return ""
+    if any(marker in low for marker in NEONATAL_VISIT_TYPE_MARKERS):
+        return NEONATAL_PROGRAM
+    if any(marker in low for marker in MATERNAL_VISIT_TYPE_MARKERS):
+        return MATERNAL_PROGRAM
+    return ""
+
+
+def determine_program_from_visit_types(
+    visit_type_name: Optional[Any] = None,
+    visit_type_names: Optional[Any] = None,
+) -> str:
+    """Resolve DHIS2 program across one or multiple selected visit types.
+
+    Neutral visit types (e.g. IPD, OPD, Ward) inherit the program of companion
+    maternal/neonatal visit types. Mixing Maternal and Neonatal visit types in one
+    run raises ValueError to prevent cross-program contamination.
+    """
+    names = normalize_visit_type_names(visit_type_name=visit_type_name, visit_type_names=visit_type_names)
+    programs = set()
+    for name in names:
+        prog = _classify_single_visit_type(name)
+        if prog:
+            programs.add(prog)
+    if len(programs) > 1:
+        raise ValueError(
+            f"Cannot mix Maternal and Neonatal visit types in a single sync run: {', '.join(names)}."
+        )
+    return next(iter(programs), "")
+
+
+def is_neonatal_visit_type(
+    visit_type_name: Optional[Any] = "",
+    visit_type_names: Optional[Any] = None,
+) -> bool:
+    """Return True iff the visit type selection maps to the Neonatal Care Form (NICU/neonatal/NCU)."""
+    try:
+        return (
+            determine_program_from_visit_types(
+                visit_type_name=visit_type_name,
+                visit_type_names=visit_type_names,
+            )
+            == NEONATAL_PROGRAM
+        )
+    except ValueError:
         return False
-    return any(marker in low for marker in ("nicu", "neonatal", "ncu"))
 
 
 def normalize_neonatal_target(raw: Optional[str]) -> str:
@@ -492,16 +613,22 @@ def validate_neonatal_target_for_run(
     neonatal_target: Optional[str],
     facility_code: str = "",
     facility_name: str = "",
-    visit_type_name: str = "",
+    visit_type_name: Optional[Any] = "",
+    visit_type_names: Optional[Any] = None,
 ) -> str:
     """Normalize neonatal_target and enforce Phase 1 Learning Site + NICU constraints."""
+    # Also surface conflicting maternal + neonatal multi-visit selections immediately
+    determine_program_from_visit_types(
+        visit_type_name=visit_type_name,
+        visit_type_names=visit_type_names,
+    )
     norm = normalize_neonatal_target(neonatal_target)
     if norm == "nid":
         if not is_learning_site_facility(facility_code=facility_code, facility_name=facility_name):
             raise ValueError(
                 "EMR to NID sync is only available for Phase 1 Learning Site facilities."
             )
-        if not is_neonatal_visit_type(visit_type_name):
+        if not is_neonatal_visit_type(visit_type_name=visit_type_name, visit_type_names=visit_type_names):
             raise ValueError(
                 "EMR to NID sync is only available when Visit Type is NICU / neonatal."
             )

@@ -35,9 +35,13 @@ import { useVisitTypes } from './useVisitTypes';
 import DirectoryPicker from './DirectoryPicker';
 import FileUploadField from './FileUploadField';
 import Dhis2TargetSelector from './Dhis2TargetSelector';
-import NeonatalTargetSelector, { canUseNeonatalNidTarget } from './NeonatalTargetSelector';
+import NeonatalTargetSelector, {
+  canUseNeonatalNidTarget,
+  classifyVisitTypesProgram,
+} from './NeonatalTargetSelector';
 import TrackerEngineOptionsPanel from './TrackerEngineOptionsPanel';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
+import MultiVisitTypeSelect from './MultiVisitTypeSelect';
 
 const SUB_TABS = [
   { id: 'export', label: '1. Export EMR Data', icon: Download },
@@ -124,6 +128,7 @@ const BahmniPage = () => {
     facility_name: 'Adama Teaching Hospital',
     facility_code: 'ADMT',
     visit_type_name: 'Delivery',
+    visit_type_names: ['Delivery'],
     start_date: '2026-01-01',
     end_date: new Date().toISOString().split('T')[0],
     output_dir: '/data/exports',
@@ -153,6 +158,7 @@ const BahmniPage = () => {
     facility_name: 'Adama Teaching Hospital',
     facility_code: 'ADMT',
     visit_type_name: 'Delivery',
+    visit_type_names: ['Delivery'],
     start_date: '2026-01-01',
     end_date: new Date().toISOString().split('T')[0],
     mapping_path: '',
@@ -186,6 +192,10 @@ const BahmniPage = () => {
 
   const exportDateInvalid = Boolean(exportForm.start_date && exportForm.end_date && exportForm.start_date > exportForm.end_date);
   const syncDateInvalid = Boolean(syncForm.start_date && syncForm.end_date && syncForm.start_date > syncForm.end_date);
+  const exportVisitProgram = classifyVisitTypesProgram(exportForm.visit_type_name, exportForm.visit_type_names);
+  const syncVisitProgram = classifyVisitTypesProgram(syncForm.visit_type_name, syncForm.visit_type_names);
+  const exportVisitInvalid = (exportForm.visit_type_names || []).length === 0 || exportVisitProgram === 'mixed';
+  const syncVisitInvalid = (syncForm.visit_type_names || []).length === 0 || syncVisitProgram === 'mixed';
   const shrConfigured = Boolean(vaultConns.fhir_shr?.base_url || vaultConns.fhir_shr?.effective_url || vaultConns.fhir_shr?.configured_url);
 
   // Quick Date Range Presets
@@ -224,7 +234,19 @@ const BahmniPage = () => {
       showToast('End date must be the same as or later than the start date.', 'error');
       return;
     }
-    executeApiJob('/api/v1/interop/bahmni/export', exportForm);
+    if ((exportForm.visit_type_names || []).length === 0) {
+      showToast('Please select at least one Visit Type.', 'error');
+      return;
+    }
+    if (exportVisitProgram === 'mixed') {
+      showToast('Cannot mix Maternal and Neonatal visit types in a single export.', 'error');
+      return;
+    }
+    executeApiJob('/api/v1/interop/bahmni/export', {
+      ...exportForm,
+      visit_type_name: (exportForm.visit_type_names || []).join(', '),
+      visit_type_names: exportForm.visit_type_names,
+    });
   };
 
   const handleTransform = () => {
@@ -272,17 +294,28 @@ const BahmniPage = () => {
       showToast('End date must be the same as or later than the start date.', 'error');
       return;
     }
+    if ((syncForm.visit_type_names || []).length === 0) {
+      showToast('Please select at least one Visit Type.', 'error');
+      return;
+    }
+    if (syncVisitProgram === 'mixed') {
+      showToast('Cannot mix Maternal and Neonatal visit types in a single sync run.', 'error');
+      return;
+    }
     const eligibleNid = canUseNeonatalNidTarget({
       facilities,
       facilityCode: syncForm.facility_code,
       facilityName: syncForm.facility_name,
       visitTypeName: syncForm.visit_type_name,
+      visitTypeNames: syncForm.visit_type_names,
     });
     const effectiveNeonatalTarget = eligibleNid && syncForm.neonatal_target === 'nid' ? 'nid' : 'ncf';
     const baseSyncPayload =
       syncMappingMode === 'system'
         ? {
             ...syncForm,
+            visit_type_name: (syncForm.visit_type_names || []).join(', '),
+            visit_type_names: syncForm.visit_type_names,
             neonatal_target: effectiveNeonatalTarget,
             mapping_path: undefined,
             dict_path: undefined,
@@ -291,6 +324,8 @@ const BahmniPage = () => {
           }
         : {
             ...syncForm,
+            visit_type_name: (syncForm.visit_type_names || []).join(', '),
+            visit_type_names: syncForm.visit_type_names,
             neonatal_target: effectiveNeonatalTarget,
             mapping_mode: 'upload',
           };
@@ -420,9 +455,9 @@ const BahmniPage = () => {
         }
       />
 
-      {/* Sub-tab navigation */}
-      <div className="flex flex-wrap gap-2 p-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-        {SUB_TABS.map((sub) => {
+      {/* Visual Pipeline Stepper */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 p-1.5 bg-slate-200/55 dark:bg-slate-900/70 rounded-2xl border border-slate-200/80 dark:border-slate-800">
+        {SUB_TABS.map((sub, idx) => {
           const Icon = sub.icon;
           const isSelected = subTab === sub.id;
           return (
@@ -431,14 +466,25 @@ const BahmniPage = () => {
               key={sub.id}
               aria-pressed={isSelected}
               onClick={() => setSubTab(sub.id)}
-              className={`flex-1 min-w-[125px] sm:min-w-[140px] flex items-center justify-center gap-2 py-2.5 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`group flex items-center gap-3 py-2.5 px-3.5 rounded-xl text-left text-xs sm:text-sm font-bold transition-all duration-150 cursor-pointer ${
                 isSelected
-                  ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700 ring-1 ring-teal-500/20'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 hover:bg-slate-200/60 dark:hover:bg-slate-700'
+                  ? 'bg-white dark:bg-[#0e1525] text-teal-800 dark:text-teal-300 shadow-card border border-teal-200/80 dark:border-teal-700/60 ring-2 ring-teal-500/15'
+                  : 'text-slate-600 dark:text-slate-400 border border-transparent hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-800/60'
               }`}
             >
-              <Icon className={`w-4 h-4 ${isSelected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'}`} />
-              <span>{sub.label}</span>
+              <span
+                className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 transition-all ${
+                  isSelected
+                    ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white shadow-xs'
+                    : 'bg-white/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-700'
+                }`}
+              >
+                {idx + 1}
+              </span>
+              <span className="flex items-center gap-2 min-w-0 truncate">
+                <Icon className={`w-4 h-4 shrink-0 ${isSelected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-300'}`} />
+                <span className="truncate">{sub.label}</span>
+              </span>
             </button>
           );
         })}
@@ -547,11 +593,17 @@ const BahmniPage = () => {
                     Reload from EMR
                   </button>
                 </div>
-                <Select
+                <MultiVisitTypeSelect
                   id="bahmni-visit-type-select"
-                  aria-label="Visit Type"
-                  value={exportForm.visit_type_name}
-                  onChange={(e) => setExportForm({ ...exportForm, visit_type_name: e.target.value })}
+                  ariaLabel="Visit Type"
+                  value={exportForm.visit_type_names}
+                  onChange={(nextList) =>
+                    setExportForm({
+                      ...exportForm,
+                      visit_type_names: nextList,
+                      visit_type_name: nextList.join(', '),
+                    })
+                  }
                   options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
                 />
               </div>
@@ -641,7 +693,7 @@ const BahmniPage = () => {
                 variant="primary"
                 icon={<Download className="w-4 h-4 mr-1.5" />}
                 loading={isStreaming}
-                disabled={isViewer || exportDateInvalid}
+                disabled={isViewer || exportDateInvalid || exportVisitInvalid}
                 onClick={handleExport}
               >
                 Export Bahmni Encounters
@@ -829,6 +881,7 @@ const BahmniPage = () => {
                     facilityCode: fac.code || '',
                     facilityName: fac.name,
                     visitTypeName: syncForm.visit_type_name,
+                    visitTypeNames: syncForm.visit_type_names,
                   });
                   setSyncForm({
                     ...syncForm,
@@ -862,21 +915,23 @@ const BahmniPage = () => {
                     Reload from EMR
                   </button>
                 </div>
-                <Select
+                <MultiVisitTypeSelect
                   id="bahmni-sync-visit-type-select"
-                  aria-label="Visit Type"
-                  value={syncForm.visit_type_name}
-                  onChange={(e) => {
-                    const nextVt = e.target.value;
+                  ariaLabel="Visit Type"
+                  value={syncForm.visit_type_names}
+                  onChange={(nextList) => {
+                    const nextLabel = nextList.join(', ');
                     const keepNid = canUseNeonatalNidTarget({
                       facilities,
                       facilityCode: syncForm.facility_code,
                       facilityName: syncForm.facility_name,
-                      visitTypeName: nextVt,
+                      visitTypeName: nextLabel,
+                      visitTypeNames: nextList,
                     });
                     setSyncForm({
                       ...syncForm,
-                      visit_type_name: nextVt,
+                      visit_type_names: nextList,
+                      visit_type_name: nextLabel,
                       neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
                     });
                   }}
@@ -974,6 +1029,7 @@ const BahmniPage = () => {
               facilityCode={syncForm.facility_code}
               facilityName={syncForm.facility_name}
               visitTypeName={syncForm.visit_type_name}
+              visitTypeNames={syncForm.visit_type_names}
               namePrefix="bahmni_sync"
             />
 
@@ -1045,12 +1101,13 @@ const BahmniPage = () => {
                   tone: syncTarget ? 'accent' : 'warning',
                 },
                 { label: 'Facility', value: syncForm.facility_code || syncForm.facility_name },
-                { label: 'Visit', value: syncForm.visit_type_name },
+                { label: 'Visit', value: syncForm.visit_type_name || 'Select visit type' },
                 ...(canUseNeonatalNidTarget({
                   facilities,
                   facilityCode: syncForm.facility_code,
                   facilityName: syncForm.facility_name,
                   visitTypeName: syncForm.visit_type_name,
+                  visitTypeNames: syncForm.visit_type_names,
                 })
                   ? [{ label: 'Neonatal Target', value: syncForm.neonatal_target === 'nid' ? 'EMR -> NID (2-Stage)' : 'To NCF', tone: syncForm.neonatal_target === 'nid' ? 'accent' : 'default' }]
                   : []),
@@ -1069,7 +1126,7 @@ const BahmniPage = () => {
                 variant="secondary"
                 icon={<FileCheck className="w-4 h-4 mr-1.5" />}
                 loading={isStreaming}
-                disabled={isViewer || !syncForm.visit_type_name || !syncTarget || syncDateInvalid}
+                disabled={isViewer || syncVisitInvalid || !syncTarget || syncDateInvalid}
                 onClick={() => handleSyncSubmit(true)}
               >
                 Validate (Dry-Run)
@@ -1078,7 +1135,7 @@ const BahmniPage = () => {
                 variant="primary"
                 icon={<RotateCw className="w-4 h-4 mr-1.5" />}
                 loading={isStreaming}
-                disabled={isViewer || !syncForm.visit_type_name || !syncTarget || syncDateInvalid}
+                disabled={isViewer || syncVisitInvalid || !syncTarget || syncDateInvalid}
                 onClick={() => handleSyncSubmit(false)}
               >
                 Start Full Bahmni Sync

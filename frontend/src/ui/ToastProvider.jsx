@@ -154,17 +154,33 @@ export const ToastProvider = ({ children }) => {
   };
 
   const icons = {
-    success: <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />,
-    danger: <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 flex-shrink-0" />,
-    warning: <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" />,
-    info: <Info className="w-5 h-5 text-sky-600 dark:text-sky-400 flex-shrink-0" />,
+    success: (
+      <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-center shrink-0">
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+      </div>
+    ),
+    danger: (
+      <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200/80 dark:border-rose-800/70 flex items-center justify-center shrink-0">
+        <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+      </div>
+    ),
+    warning: (
+      <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/70 flex items-center justify-center shrink-0">
+        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+      </div>
+    ),
+    info: (
+      <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/70 flex items-center justify-center shrink-0">
+        <Info className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+      </div>
+    ),
   };
 
   const borders = {
-    success: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-emerald-500 dark:border-l-emerald-400 bg-white/95 dark:bg-slate-900/95',
-    danger: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-rose-500 dark:border-l-rose-400 bg-white/95 dark:bg-slate-900/95',
-    warning: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-amber-500 dark:border-l-amber-400 bg-white/95 dark:bg-slate-900/95',
-    info: 'border-slate-200 dark:border-slate-700/80 border-l-4 border-l-sky-500 dark:border-l-sky-400 bg-white/95 dark:bg-slate-900/95',
+    success: 'border-slate-200/90 dark:border-slate-800 border-l-4 border-l-emerald-500 dark:border-l-emerald-400 bg-white/95 dark:bg-[#0e1525]/95',
+    danger: 'border-slate-200/90 dark:border-slate-800 border-l-4 border-l-rose-500 dark:border-l-rose-400 bg-white/95 dark:bg-[#0e1525]/95',
+    warning: 'border-slate-200/90 dark:border-slate-800 border-l-4 border-l-amber-500 dark:border-l-amber-400 bg-white/95 dark:bg-[#0e1525]/95',
+    info: 'border-slate-200/90 dark:border-slate-800 border-l-4 border-l-sky-500 dark:border-l-sky-400 bg-white/95 dark:bg-[#0e1525]/95',
   };
 
   return (
@@ -181,7 +197,7 @@ export const ToastProvider = ({ children }) => {
             role="status"
             onMouseEnter={() => pauseTimer(t.id)}
             onMouseLeave={() => resumeTimer(t.id)}
-            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl border backdrop-blur-sm shadow-xl transition-all animate-in fade-in slide-in-from-top-1 duration-150 ${
+            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-2xl border backdrop-blur-md shadow-dropdown transition-all animate-in fade-in slide-in-from-top-1 duration-150 ${
               borders[t.variant] || borders.info
             }`}
           >

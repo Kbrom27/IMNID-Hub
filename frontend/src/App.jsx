@@ -1,6 +1,12 @@
 import React, { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
+import { ShieldAlert, ArrowRight } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import {
+  canViewModule,
+  getFirstAccessiblePath,
+  getModuleLabel,
+} from './utils/permissions';
 import { ThemeProvider } from './context/ThemeContext';
 import { I18nProvider } from './context/I18nContext';
 import { ConnectionProvider } from './context/ConnectionContext';
@@ -52,6 +58,46 @@ const ProtectedRoute = ({ children }) => {
   );
 };
 
+const ModuleGuard = ({ moduleKey, autoRedirect = false, children }) => {
+  const { user, canView } = useAuth();
+  const allowed = typeof canView === 'function' ? canView(moduleKey) : canViewModule(user, moduleKey);
+  if (allowed) return children;
+
+  const fallbackPath = getFirstAccessiblePath(user);
+  if (autoRedirect && fallbackPath && fallbackPath !== '/') {
+    return <Navigate to={fallbackPath} replace />;
+  }
+
+  return (
+    <div className="min-h-[55vh] flex items-center justify-center p-6">
+      <div className="max-w-md w-full rounded-2xl bg-white dark:bg-[#0e1525] border border-slate-200/80 dark:border-slate-800 p-7 text-center shadow-card space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <div className="space-y-1.5">
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">
+            Access Restricted
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+            Your account does not have permission to access{' '}
+            <strong className="text-slate-700 dark:text-slate-200">{getModuleLabel(moduleKey)}</strong>.
+            Contact an administrator if you need View or Edit access to this module.
+          </p>
+        </div>
+        {fallbackPath && (
+          <Link
+            to={fallbackPath}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-b from-teal-500 to-teal-600 hover:from-teal-500 hover:to-teal-700 text-white text-sm font-semibold shadow-sm transition-all"
+          >
+            <span>Go to My Permitted Workspace</span>
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+        )}
+      </div>
+    </div>
+  );
+};
+
 function App() {
   return (
     <ThemeProvider>
@@ -74,27 +120,27 @@ function App() {
                     </ProtectedRoute>
                   }
                 >
-                  <Route index element={<Dashboard />} />
-                  <Route path="smartcare" element={<SmartcarePage />} />
+                  <Route index element={<ModuleGuard moduleKey="dashboard" autoRedirect><Dashboard /></ModuleGuard>} />
+                  <Route path="smartcare" element={<ModuleGuard moduleKey="smartcare"><SmartcarePage /></ModuleGuard>} />
 
                   {/* Data Management Hub & Subroutes */}
-                  <Route path="data-management" element={<DataManagementPage />} />
-                  <Route path="data-management/:feature" element={<DataManagementPage />} />
+                  <Route path="data-management" element={<ModuleGuard moduleKey="data_management"><DataManagementPage /></ModuleGuard>} />
+                  <Route path="data-management/:feature" element={<ModuleGuard moduleKey="data_management"><DataManagementPage /></ModuleGuard>} />
 
                   {/* Interoperability Pipelines & Subroutes */}
-                  <Route path="interop" element={<InteropPage />} />
-                  <Route path="interop/:feature" element={<InteropPage />} />
+                  <Route path="interop" element={<ModuleGuard moduleKey="interop"><InteropPage /></ModuleGuard>} />
+                  <Route path="interop/:feature" element={<ModuleGuard moduleKey="interop"><InteropPage /></ModuleGuard>} />
 
                   {/* Concepts & Forms & Subroutes */}
-                  <Route path="concepts" element={<ConceptsPage />} />
-                  <Route path="concepts/:feature" element={<ConceptsPage />} />
+                  <Route path="concepts" element={<ModuleGuard moduleKey="concepts"><ConceptsPage /></ModuleGuard>} />
+                  <Route path="concepts/:feature" element={<ModuleGuard moduleKey="concepts"><ConceptsPage /></ModuleGuard>} />
 
                   {/* HMIS Reporting & Subroutes */}
-                  <Route path="hmis" element={<HmisPage />} />
-                  <Route path="hmis/:feature" element={<HmisPage />} />
+                  <Route path="hmis" element={<ModuleGuard moduleKey="hmis"><HmisPage /></ModuleGuard>} />
+                  <Route path="hmis/:feature" element={<ModuleGuard moduleKey="hmis"><HmisPage /></ModuleGuard>} />
 
-                  <Route path="jobs" element={<JobHistory />} />
-                  <Route path="settings" element={<Settings />} />
+                  <Route path="jobs" element={<ModuleGuard moduleKey="jobs"><JobHistory /></ModuleGuard>} />
+                  <Route path="settings" element={<ModuleGuard moduleKey="settings"><Settings /></ModuleGuard>} />
                 </Route>
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

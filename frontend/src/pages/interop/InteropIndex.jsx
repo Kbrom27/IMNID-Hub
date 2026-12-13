@@ -59,6 +59,9 @@ const InteropIndex = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
+        hero
+        accent="teal"
+        icon={<ArrowLeftRight className="w-5 h-5" />}
         title={t('interop.title', 'EMR-DHIS2 Tracker Interoperability')}
         subtitle={t(
           'interop.subtitle',
@@ -72,13 +75,14 @@ const InteropIndex = () => {
 
       {/* Hub Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-        {INTEROP_MODULES.map((item) => (
+        {INTEROP_MODULES.map((item, idx) => (
           <HubModuleCard
             key={item.id}
             to={item.path}
             title={item.title}
             description={item.description}
             icon={item.icon}
+            accent={['teal', 'blue', 'violet', 'emerald'][idx % 4]}
           />
         ))}
       </div>

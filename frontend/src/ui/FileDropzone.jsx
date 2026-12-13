@@ -201,16 +201,16 @@ const FileDropzone = ({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         onClick={() => !hasFile && !disabled && !uploading && inputRef.current?.click()}
-        className={`relative rounded-xl border border-dashed py-7 px-6 min-h-[130px] flex items-center justify-center transition-all ${
+        className={`group relative rounded-2xl border-2 border-dashed py-7 px-6 min-h-[136px] flex items-center justify-center transition-all duration-200 ${
           disabled ? 'opacity-50 cursor-not-allowed' : hasFile ? 'cursor-default' : 'cursor-pointer'
         } ${
           isDragOver
-            ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/40 ring-2 ring-teal-500/20'
+            ? 'border-teal-500 bg-teal-50/80 dark:bg-teal-950/40 ring-4 ring-teal-500/15 scale-[1.005]'
             : hasFile
-            ? 'border-teal-400/80 dark:border-teal-700 bg-teal-50/30 dark:bg-teal-950/20'
+            ? 'border-teal-400/80 dark:border-teal-700 bg-gradient-to-br from-teal-50/50 to-cyan-50/30 dark:from-teal-950/25 dark:to-cyan-950/15'
             : error
-            ? 'border-rose-400 dark:border-rose-700 bg-rose-50/20 dark:bg-rose-950/20'
-            : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-850 hover:border-teal-500/60'
+            ? 'border-rose-400 dark:border-rose-700 bg-rose-50/30 dark:bg-rose-950/20'
+            : 'border-slate-300/85 dark:border-slate-700/90 bg-slate-50/70 dark:bg-slate-900/50 hover:bg-teal-50/30 dark:hover:bg-teal-950/20 hover:border-teal-400/80 dark:hover:border-teal-700'
         }`}
       >
         <input

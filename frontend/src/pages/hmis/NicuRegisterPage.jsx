@@ -4,9 +4,6 @@ import {
   Calendar,
   Database,
   Server,
-  Upload,
-  Download,
-  CheckCircle2,
   Table,
 } from 'lucide-react';
 import {
@@ -22,8 +19,6 @@ import {
   Checkbox,
   JobPanel,
   FileDropzone,
-  DirectoryPicker,
-  Alert,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useHmisJob } from './useHmisJob';
@@ -33,22 +28,9 @@ import {
   BahmniVisitTypeSelect,
 } from './HmisServerSelectors';
 import HmisPreviewExportCard from './HmisPreviewExportCard';
+import { HMIS_ETH_MONTHS } from './hmisMonths';
 
-const ETH_MONTHS = [
-  { val: 1, name: 'Meskerem (Sep–Oct)' },
-  { val: 2, name: 'Tikimt (Oct–Nov)' },
-  { val: 3, name: 'Hidar (Nov–Dec)' },
-  { val: 4, name: 'Tahsas (Dec–Jan)' },
-  { val: 5, name: 'Tir (Jan–Feb)' },
-  { val: 6, name: 'Yakatit (Feb–Mar)' },
-  { val: 7, name: 'Magabit (Mar–Apr)' },
-  { val: 8, name: 'Miyazya (Apr–May)' },
-  { val: 9, name: 'Ginbot (May–Jun)' },
-  { val: 10, name: 'Sene (Jun–Jul)' },
-  { val: 11, name: 'Hamle (Jul–Aug)' },
-  { val: 12, name: 'Nehase (Aug–Sep)' },
-  { val: 13, name: 'Pagumen (Sep)' },
-];
+const ETH_MONTHS = HMIS_ETH_MONTHS;
 
 const TAB_ITEMS = [
   { key: 'dhis2', label: 'DHIS2 Tracker', icon: Database },
@@ -74,7 +56,12 @@ const NicuRegisterPage = () => {
     handleSubmitJob,
     handleCancelJob,
     resetJob,
+    previewTabRef,
   } = useHmisJob();
+
+  // Opens a new browser tab synchronously on click; the generated workbook loads there automatically when ready
+  const submitAndOpen = (endpoint, payload) =>
+    handleSubmitJob(endpoint, payload, { openInNewTab: true, tabTitle: 'NICU Admission Register' });
 
   const [sourceTab, setSourceTab] = useState('dhis2');
   const [periodType, setPeriodType] = useState('reporting'); // 'reporting' | 'custom'
@@ -83,8 +70,6 @@ const NicuRegisterPage = () => {
   const [facility, setFacility] = useState('');
   const [region, setRegion] = useState('');
   const [sheetPerFacility, setSheetPerFacility] = useState(false);
-  const [outputFilename, setOutputFilename] = useState('nicu_register.xlsx');
-  const [outputDir, setOutputDir] = useState('/data/exports');
   const [dhis2System, setDhis2System] = useState('dhis2_online');
   const [programUid, setProgramUid] = useState('Neonatal Care Form');
   const [openmrsMode, setOpenmrsMode] = useState('live');
@@ -124,46 +109,46 @@ const NicuRegisterPage = () => {
   const effectiveStart = periodType === 'custom' ? (customStartDate || undefined) : (startDate || undefined);
   const effectiveEnd = periodType === 'custom' ? (customEndDate || undefined) : (endDate || undefined);
 
-  const getSanitizedFilename = (rawName, fallback) => {
-    const clean = (rawName || '').trim();
-    if (!clean) return fallback;
-    return clean.toLowerCase().endsWith('.xlsx') ? clean : `${clean}.xlsx`;
-  };
+  const periodTag = (
+    periodType === 'custom'
+      ? (customStartDate && customEndDate ? `${customStartDate}_${customEndDate}` : 'custom')
+      : (calendarInfo?.period_code || `${ethYear}${String(ethMonth).padStart(2, '0')}`)
+  ).replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  const buildDefaultFilename = (sourceSuffix = '') =>
+    `nicu_register${sourceSuffix ? `_${sourceSuffix}` : ''}_${periodTag}.xlsx`;
 
   const handleRunDhis2 = () => {
-    handleSubmitJob('/api/hmis/nh/nicu-register-dhis2', {
+    submitAndOpen('/api/hmis/nh/nicu-register-dhis2', {
       system: dhis2System,
       program_uid: programUid || 'Neonatal Care Form',
       org_unit: facility || undefined,
       start: effectiveStart,
       end: effectiveEnd,
       sheet_per_facility: sheetPerFacility,
-      output_filename: getSanitizedFilename(outputFilename, 'nicu_register.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename(),
     });
   };
 
   const handleRunOpenmrs = () => {
-    handleSubmitJob('/api/hmis/nh/nicu-register-openmrs', {
+    submitAndOpen('/api/hmis/nh/nicu-register-openmrs', {
       input_file: openmrsMode === 'csv' ? openmrsCsvPath || (openmrsCsvFile?.name || '') : undefined,
       visit_type: 'NICU',
       start: effectiveStart,
       end: effectiveEnd,
       sheet_per_facility: sheetPerFacility,
-      output_filename: getSanitizedFilename(outputFilename, 'nicu_register_openmrs.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename('openmrs'),
     });
   };
 
   const handleRunBahmni = () => {
-    handleSubmitJob('/api/hmis/nh/nicu-register-bahmni', {
+    submitAndOpen('/api/hmis/nh/nicu-register-bahmni', {
       input_file: bahmniMode === 'csv' ? bahmniCsvPath || (bahmniCsvFile?.name || '') : undefined,
       visit_type: bahmniVisitType || 'NICU',
       start: effectiveStart,
       end: effectiveEnd,
       sheet_per_facility: sheetPerFacility,
-      output_filename: getSanitizedFilename(outputFilename, 'nicu_register_bahmni.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename('bahmni'),
     });
   };
 
@@ -176,15 +161,14 @@ const NicuRegisterPage = () => {
   };
 
   const handleRunCsv = () => {
-    handleSubmitJob('/api/hmis/nh/nicu-register-csv', {
+    submitAndOpen('/api/hmis/nh/nicu-register-csv', {
       input_file: trackerCsvPath || (trackerCsvFile?.name || ''),
       facility: facility || undefined,
       region: region || undefined,
       start: effectiveStart,
       end: effectiveEnd,
       sheet_per_facility: sheetPerFacility,
-      output_filename: getSanitizedFilename(outputFilename, 'nicu_register.xlsx'),
-      output_dir: outputDir && !outputDir.startsWith('[Local Folder]') ? outputDir.trim() : undefined,
+      output_filename: buildDefaultFilename('csv'),
     });
   };
 
@@ -263,7 +247,7 @@ const NicuRegisterPage = () => {
                 {startDate || '—'} → {endDate || '—'}
               </span>
               <span className="text-teal-600 dark:text-teal-400 font-medium ml-1.5">
-                ({calendarInfo?.period_code || `${ethYear}${String(ethMonth).padStart(2, '0')}`})
+                ({calendarInfo?.ethiopian_window ? `${calendarInfo.ethiopian_window} · ` : ''}{calendarInfo?.period_code || `${ethYear}${String(ethMonth).padStart(2, '0')}`})
               </span>
             </div>
           </div>
@@ -295,14 +279,6 @@ const NicuRegisterPage = () => {
       )}
     </div>
   );
-
-  const isJobCompleted = jobState?.status === 'completed';
-  const resultFileName =
-    (Array.isArray(outputArtifacts) && outputArtifacts[0]) ||
-    outputArtifacts?.filename ||
-    jobState?.result_file ||
-    jobState?.artifacts?.output_xlsx ||
-    jobState?.artifacts?.output_file;
 
   const tallies = computedIndicators || jobState?.artifacts?.tallies || {};
   const tallyEntries = Object.entries(tallies);
@@ -352,15 +328,6 @@ const NicuRegisterPage = () => {
               onChange={setFacility}
               label="Facility"
             />
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <DirectoryPicker label="Output Directory" value={outputDir} onChange={setOutputDir} />
-              <TextInput
-                label="Output Filename"
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nicu_register.xlsx"
-              />
-            </div>
             <Checkbox
               id="dhis2-sheet-split"
               checked={sheetPerFacility}
@@ -368,11 +335,14 @@ const NicuRegisterPage = () => {
               label="Split by Facility"
               tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
-            <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="primary" onClick={handleRunDhis2} disabled={isViewer || isStreaming}>
                 <FileSpreadsheet className="w-4 h-4 mr-1.5" />
                 Generate Register
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
@@ -433,15 +403,6 @@ const NicuRegisterPage = () => {
                 {renderPeriodSelector()}
               </div>
             )}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <DirectoryPicker label="Output Directory" value={outputDir} onChange={setOutputDir} />
-              <TextInput
-                label="Output Filename"
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nicu_register_openmrs.xlsx"
-              />
-            </div>
             <Checkbox
               id="openmrs-sheet-split"
               checked={sheetPerFacility}
@@ -449,11 +410,14 @@ const NicuRegisterPage = () => {
               label="Split by Facility"
               tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
-            <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="primary" onClick={handleRunOpenmrs} disabled={isViewer || isStreaming}>
                 <FileSpreadsheet className="w-4 h-4 mr-1.5" />
                 Generate Register
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
@@ -519,15 +483,6 @@ const NicuRegisterPage = () => {
                 {renderPeriodSelector()}
               </div>
             )}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <DirectoryPicker label="Output Directory" value={outputDir} onChange={setOutputDir} />
-              <TextInput
-                label="Output Filename"
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nicu_register_bahmni.xlsx"
-              />
-            </div>
             <Checkbox
               id="bahmni-nicu-sheet-split"
               checked={sheetPerFacility}
@@ -535,7 +490,7 @@ const NicuRegisterPage = () => {
               label="Split by Facility"
               tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
-            <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
                 variant="primary"
                 onClick={handleRunBahmni}
@@ -544,6 +499,9 @@ const NicuRegisterPage = () => {
                 <FileSpreadsheet className="w-4 h-4 mr-1.5" />
                 Generate NICU Register from Bahmni
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
@@ -566,7 +524,7 @@ const NicuRegisterPage = () => {
               </div>
             )}
             {renderPeriodSelector()}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <TextInput
                 label="Facility"
                 tooltip="Optional facility name filter written into the generated register header."
@@ -581,19 +539,6 @@ const NicuRegisterPage = () => {
                 onChange={(e) => setRegion(e.target.value)}
                 placeholder="e.g. Tigray"
               />
-              <DirectoryPicker
-                label="Output Directory"
-                tooltip="Folder where the generated Excel register file will be saved."
-                value={outputDir}
-                onChange={setOutputDir}
-              />
-              <TextInput
-                label="Output Filename"
-                tooltip="Name of the generated Excel workbook."
-                value={outputFilename}
-                onChange={(e) => setOutputFilename(e.target.value)}
-                placeholder="nicu_register.xlsx"
-              />
             </div>
             <Checkbox
               id="csv-sheet-split"
@@ -602,15 +547,31 @@ const NicuRegisterPage = () => {
               label="Split by Facility"
               tooltip="Create a separate Excel sheet tab for each health facility instead of combining them into one table."
             />
-            <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="primary" onClick={handleRunCsv} disabled={isViewer || isStreaming || (!trackerCsvFile && !trackerCsvPath)}>
                 <FileSpreadsheet className="w-4 h-4 mr-1.5" />
                 Generate Register
               </Button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opens automatically in a new browser tab — choose folder and file name when you download.
+              </span>
             </div>
           </CardContent>
         </Card>
       )}
+
+      {/* Pre-Export Register Browser Viewer & Local Save/Export */}
+      <HmisPreviewExportCard
+        jobState={jobState}
+        outputArtifacts={outputArtifacts}
+        computedIndicators={computedIndicators}
+        mode="register"
+        title="NICU Admission Register Preview & Export"
+        fallbackFilename={buildDefaultFilename()}
+
+        pendingTabRef={previewTabRef}
+        autoOpenBrowserTab
+      />
 
       {/* Job Panel */}
       <JobPanel
@@ -624,16 +585,6 @@ const NicuRegisterPage = () => {
         onDismiss={resetJob}
         autoSaveOnComplete={false}
         showDownloadButtons={false}
-      />
-
-      {/* Pre-Export Register Preview & Local Save/Export */}
-      <HmisPreviewExportCard
-        jobState={jobState}
-        outputArtifacts={outputArtifacts}
-        computedIndicators={computedIndicators}
-        mode="register"
-        title="NICU Admission Register Preview & Export"
-        fallbackFilename={getSanitizedFilename(outputFilename, 'nicu_register.xlsx')}
       />
 
       {/* Tallies */}

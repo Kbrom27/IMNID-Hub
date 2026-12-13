@@ -10,25 +10,30 @@ const HMIS_GROUPS = [
   {
     id: 'reports',
     title: 'Monthly Aggregate Reports',
+    accent: 'emerald',
+    iconClass: 'from-emerald-500/15 to-teal-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/70',
     icon: BarChart2,
     tools: [
       {
         id: 'rmh-report',
         title: 'HMIS RMH Report (01.2)',
-        description: 'Reproductive & Maternal Health monthly report with on-screen preview and Excel/DHIS2 export.',
+        tag: 'MoH 01.2',
+        description: 'Reproductive & Maternal Health monthly report with Excel-styled browser preview before saving.',
         icon: BarChart2,
         path: '/hmis/rmh-report',
       },
       {
         id: 'nch-report',
         title: 'HMIS NCH Report (04.2)',
-        description: 'Neonatal & Child Health NICU monthly indicators with live sheet preview before saving.',
+        tag: 'MoH 04.2',
+        description: 'Neonatal & Child Health NICU monthly indicators with live styled sheet preview before export.',
         icon: Baby,
         path: '/hmis/nch-report',
       },
       {
         id: 'moh-aggregate',
         title: 'MOH Aggregate Report Exporter',
+        tag: 'Multi-Site',
         description: 'Pull and package multi-facility MOH DHIS2 aggregate datasets for national reporting.',
         icon: Layers,
         path: '/hmis/moh-aggregate',
@@ -38,19 +43,23 @@ const HMIS_GROUPS = [
   {
     id: 'registers',
     title: 'Inpatient Registers & Tallies',
+    accent: 'teal',
+    iconClass: 'from-teal-500/15 to-cyan-500/10 text-teal-600 dark:text-teal-400 border-teal-200/80 dark:border-teal-800/70',
     icon: BookOpen,
     tools: [
       {
         id: 'nicu-register',
-        title: 'NICU Register (26-Column)',
-        description: 'Newborn inpatient admission, intervention, and discharge tallies with pre-save table preview.',
+        title: 'NICU Register (57-Column)',
+        tag: '57 Cols',
+        description: 'Newborn inpatient admission, intervention, and discharge tallies opened directly in styled browser view.',
         icon: BookOpen,
         path: '/hmis/nicu-register',
       },
       {
         id: 'delivery-register',
-        title: 'Delivery Register (34-Column)',
-        description: 'Maternal labor, delivery outcome, and obstetric tallies inspectable before local export.',
+        title: 'Delivery Register (66-Column)',
+        tag: '66 Cols',
+        description: 'Maternal labor, delivery outcome, and obstetric tallies opened with full MoH Excel formatting.',
         icon: FileSpreadsheet,
         path: '/hmis/delivery-register',
       },
@@ -82,10 +91,13 @@ const HmisIndex = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
+        hero
+        accent="emerald"
+        icon={<FileSpreadsheet className="w-5 h-5" />}
         title={t('hmis.title', 'HMIS Reporting & Analytics')}
         subtitle={t(
           'hmis.subtitle',
-          'Generate, preview on-screen, and export monthly RMH/NCH HMIS reports and inpatient registers.'
+          'Generate, preview in full Excel color in your browser, and export monthly RMH/NCH HMIS reports and inpatient registers.'
         )}
         breadcrumbs={[
           { label: t('nav.overview', 'Overview'), to: '/' },
@@ -99,11 +111,11 @@ const HmisIndex = () => {
           const GroupIcon = group.icon;
           return (
             <div key={group.id} className="space-y-4">
-              <div className="flex items-center gap-2.5 pb-2 border-b border-slate-200 dark:border-slate-800">
-                <div className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 flex items-center justify-center text-teal-600 dark:text-teal-400 border border-teal-200/60 dark:border-teal-800/60 flex-shrink-0">
+              <div className="flex items-center gap-2.5 pb-2 border-b border-slate-200/80 dark:border-slate-800/90">
+                <div className={`w-7 h-7 rounded-lg bg-gradient-to-br flex items-center justify-center border flex-shrink-0 ${group.iconClass}`}>
                   <GroupIcon className="w-4 h-4" />
                 </div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
                   {group.title}
                 </h2>
               </div>
@@ -114,8 +126,10 @@ const HmisIndex = () => {
                     key={item.id}
                     to={item.path}
                     title={item.title}
+                    tag={item.tag}
                     description={item.description}
                     icon={item.icon}
+                    accent={group.accent}
                   />
                 ))}
               </div>

@@ -364,7 +364,11 @@ const Dhis2SyncSchedulerPage = () => {
   return (
     <div className="space-y-6 w-full">
       <PageHeader
+        hero
+        accent="blue"
+        icon={<Clock className="w-5 h-5" />}
         title="DHIS2 Sync Scheduler"
+        subtitle="Automate recurring Offline ↔ Online DHIS2, NCF → NID, and DHIS2 → REDCap synchronizations."
         breadcrumbs={[
           { label: 'Data Management', to: '/data-management' },
           { label: 'DHIS2 Sync Scheduler' },
@@ -373,21 +377,21 @@ const Dhis2SyncSchedulerPage = () => {
           <div className="flex flex-wrap items-center gap-2">
             <Link
               to="/data-management/dhis2-sync"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-all"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+              <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
               DHIS2 Direct Sync
             </Link>
             <Link
               to="/data-management/ncf-nid-sync"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-all"
             >
               <Layers className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
               NCF → NID
             </Link>
             <Link
               to="/data-management/redcap-import"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-all"
             >
               <Database className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
               DHIS2 → REDCap

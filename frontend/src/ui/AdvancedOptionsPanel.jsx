@@ -33,10 +33,10 @@ const AdvancedOptionsPanel = ({
 
   return (
     <div
-      className={`border rounded-xl overflow-hidden transition-colors ${
+      className={`border rounded-2xl overflow-hidden transition-all shadow-2xs ${
         isModified
           ? 'border-amber-300/90 dark:border-amber-700/80 bg-amber-50/20 dark:bg-amber-950/10'
-          : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40'
+          : 'border-slate-200/85 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40'
       } ${className}`}
     >
       <div className="px-3.5 py-2.5 flex flex-col gap-2 bg-slate-50/90 dark:bg-slate-800/40">

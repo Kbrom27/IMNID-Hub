@@ -127,7 +127,7 @@ const Modal = ({
       {/* Backdrop */}
       <div
         onClick={onClose}
-        className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200"
+        className="fixed inset-0 bg-slate-950/65 backdrop-blur-sm transition-opacity animate-in fade-in duration-200"
         aria-hidden="true"
       />
 
@@ -135,12 +135,18 @@ const Modal = ({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className={`relative w-full ${sizes[size] || sizes.md} bg-white dark:bg-slate-900 rounded-lg shadow-xl border border-slate-200 dark:border-slate-800 overflow-hidden z-10 transition-all animate-in zoom-in-95 duration-150 flex flex-col max-h-[90vh] focus:outline-none ${className}`}
+        className={`relative w-full ${sizes[size] || sizes.md} bg-white dark:bg-[#0e1525] rounded-2xl shadow-[0_24px_70px_-15px_rgba(15,23,42,0.28)] dark:shadow-[0_28px_80px_-15px_rgba(0,0,0,0.8)] border border-slate-200/80 dark:border-slate-800/90 overflow-hidden z-10 transition-all animate-in zoom-in-95 duration-150 flex flex-col max-h-[90vh] focus:outline-none ${className}`}
       >
+        {/* Subtle Prism Top Hairline */}
+        <div
+          aria-hidden="true"
+          className="h-[3px] w-full bg-gradient-to-r from-teal-400 via-cyan-400 to-emerald-400 shrink-0"
+        />
+
         {/* Header */}
-        <div className="flex items-start justify-between p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 sm:px-6 sm:py-5 border-b border-slate-100 dark:border-slate-800/80">
           <div>
-            <h2 id={titleId} className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+            <h2 id={titleId} className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
               {title}
             </h2>
             {description && (
@@ -153,18 +159,18 @@ const Modal = ({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4.5 h-4.5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1">{children}</div>
+        <div className="p-5 sm:p-6 overflow-y-auto flex-1">{children}</div>
 
         {/* Footer */}
         {footer && (
-          <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2.5">
+          <div className="px-5 py-4 sm:px-6 bg-slate-50/80 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-end gap-2.5">
             {footer}
           </div>
         )}

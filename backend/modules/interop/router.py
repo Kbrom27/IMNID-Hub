@@ -103,6 +103,8 @@ from backend.modules.interop.service import (
 from backend.modules.interop.config import (
     FACILITIES,
     FACILITY_CODES,
+    format_visit_type_label,
+    normalize_visit_type_names,
     validate_neonatal_target_for_run,
 )
 
@@ -118,7 +120,8 @@ class ExportRequest(BaseModel):
     emr_password: Optional[str] = None
     facility_name: str
     facility_code: Optional[str] = None
-    visit_type_name: str
+    visit_type_name: Optional[str] = None
+    visit_type_names: Optional[List[str]] = None
     start_date: str
     end_date: str
     output_dir: Optional[str] = None
@@ -167,7 +170,8 @@ class SyncPipelineRequest(BaseModel):
     emr_password: Optional[str] = None
     facility_name: str
     facility_code: Optional[str] = None
-    visit_type_name: str
+    visit_type_name: Optional[str] = None
+    visit_type_names: Optional[List[str]] = None
     start_date: str
     end_date: str
     target: Optional[str] = None
@@ -209,7 +213,8 @@ class ScheduleCreateRequest(BaseModel):
     extraction_mode: str = "auto"
     facility_name: str
     facility_code: Optional[str] = ""
-    visit_type_name: str
+    visit_type_name: Optional[str] = None
+    visit_type_names: Optional[List[str]] = None
     dhis2_target: str = "online"
     cron_expr: str = "0 2 * * *"
     lookback_days: int = Field(default=1, ge=0, le=365)
@@ -232,6 +237,7 @@ class ScheduleUpdateRequest(BaseModel):
     facility_name: Optional[str] = None
     facility_code: Optional[str] = None
     visit_type_name: Optional[str] = None
+    visit_type_names: Optional[List[str]] = None
     dhis2_target: Optional[str] = None
     cron_expr: Optional[str] = None
     lookback_days: Optional[int] = Field(default=None, ge=0, le=365)
@@ -693,9 +699,17 @@ def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(requi
     if not resolved_emr_url or not resolved_emr_user:
         raise HTTPException(status_code=400, detail="OpenMRS / Bahmni URL and username are required.")
 
+    selected_vtypes = normalize_visit_type_names(
+        visit_type_name=req.visit_type_name,
+        visit_type_names=req.visit_type_names,
+    )
+    if not selected_vtypes:
+        raise HTTPException(status_code=400, detail="At least one visit type is required.")
+    visit_type_label = format_visit_type_label(visit_type_names=selected_vtypes)
+
     fac_code = req.facility_code or resolve_facility_code(req.facility_name)
     assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
-    job_title = f"Bahmni Export: {req.facility_name} ({req.visit_type_name})"
+    job_title = f"Bahmni Export: {req.facility_name} ({visit_type_label})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_bahmni_export",
@@ -706,7 +720,8 @@ def trigger_bahmni_export(req: ExportRequest, current_user: Dict = Depends(requi
             "emr_password": resolved_emr_pass,
             "facility_name": req.facility_name,
             "facility_code": fac_code,
-            "visit_type_name": req.visit_type_name,
+            "visit_type_name": visit_type_label,
+            "visit_type_names": selected_vtypes,
             "start_date": req.start_date,
             "end_date": req.end_date,
             "output_dir": req.output_dir,
@@ -839,6 +854,14 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
     if not resolved_dhis2_url or not resolved_dhis2_user:
         raise HTTPException(status_code=400, detail="DHIS2 URL and username are required.")
 
+    selected_vtypes = normalize_visit_type_names(
+        visit_type_name=req.visit_type_name,
+        visit_type_names=req.visit_type_names,
+    )
+    if not selected_vtypes:
+        raise HTTPException(status_code=400, detail="At least one visit type is required.")
+    visit_type_label = format_visit_type_label(visit_type_names=selected_vtypes)
+
     fac_code = req.facility_code or resolve_facility_code(req.facility_name)
     assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
     try:
@@ -846,13 +869,14 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
             req.neonatal_target,
             facility_code=fac_code,
             facility_name=req.facility_name,
-            visit_type_name=req.visit_type_name,
+            visit_type_name=visit_type_label,
+            visit_type_names=selected_vtypes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     target_tag = " (EMR -> NID)" if norm_neonatal_target == "nid" else ""
-    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Sync{target_tag}: {req.facility_name} ({req.visit_type_name})"
+    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}Bahmni Sync{target_tag}: {req.facility_name} ({visit_type_label})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_bahmni",
@@ -863,7 +887,8 @@ def trigger_bahmni_sync(req: SyncPipelineRequest, current_user: Dict = Depends(r
             "emr_password": resolved_emr_pass,
             "facility_name": req.facility_name,
             "facility_code": fac_code,
-            "visit_type_name": req.visit_type_name,
+            "visit_type_name": visit_type_label,
+            "visit_type_names": selected_vtypes,
             "start_date": req.start_date,
             "end_date": req.end_date,
             "dhis2_url": resolved_dhis2_url,
@@ -906,9 +931,17 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(require_o
     if not resolved_emr_url or not resolved_emr_user:
         raise HTTPException(status_code=400, detail="OpenMRS 3 URL and username are required.")
 
+    o3_vtypes = normalize_visit_type_names(
+        visit_type_name=req.visit_type_name,
+        visit_type_names=req.visit_type_names,
+    )
+    if not o3_vtypes:
+        raise HTTPException(status_code=400, detail="Visit type is required.")
+    o3_vtype = o3_vtypes[0]
+
     fac_code = req.facility_code or resolve_facility_code(req.facility_name)
     assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
-    job_title = f"OpenMRS 3 Export: {req.facility_name} ({req.visit_type_name})"
+    job_title = f"OpenMRS 3 Export: {req.facility_name} ({o3_vtype})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_o3_export",
@@ -919,7 +952,7 @@ def trigger_o3_export(req: ExportRequest, current_user: Dict = Depends(require_o
             "emr_password": resolved_emr_pass,
             "facility_name": req.facility_name,
             "facility_code": fac_code,
-            "visit_type_name": req.visit_type_name,
+            "visit_type_name": o3_vtype,
             "start_date": req.start_date,
             "end_date": req.end_date,
             "output_dir": req.output_dir,
@@ -1049,6 +1082,14 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
     if not resolved_dhis2_url or not resolved_dhis2_user:
         raise HTTPException(status_code=400, detail="DHIS2 URL and username are required.")
 
+    o3_vtypes = normalize_visit_type_names(
+        visit_type_name=req.visit_type_name,
+        visit_type_names=req.visit_type_names,
+    )
+    if not o3_vtypes:
+        raise HTTPException(status_code=400, detail="Visit type is required.")
+    o3_vtype = o3_vtypes[0]
+
     fac_code = req.facility_code or resolve_facility_code(req.facility_name)
     assert_facility_access(current_user, facility_name=req.facility_name, facility_code=fac_code)
     try:
@@ -1056,13 +1097,13 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
             req.neonatal_target,
             facility_code=fac_code,
             facility_name=req.facility_name,
-            visit_type_name=req.visit_type_name,
+            visit_type_name=o3_vtype,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     target_tag = " (EMR -> NID)" if norm_neonatal_target == "nid" else ""
-    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Sync{target_tag}: {req.facility_name} ({req.visit_type_name})"
+    job_title = f"{'[DRY RUN] ' if req.dry_run else ''}OpenMRS 3 Sync{target_tag}: {req.facility_name} ({o3_vtype})"
     job_id = job_engine.submit_job(
         title=job_title,
         module="interop_o3",
@@ -1073,7 +1114,7 @@ def trigger_o3_sync(req: SyncPipelineRequest, current_user: Dict = Depends(requi
             "emr_password": resolved_emr_pass,
             "facility_name": req.facility_name,
             "facility_code": fac_code,
-            "visit_type_name": req.visit_type_name,
+            "visit_type_name": o3_vtype,
             "start_date": req.start_date,
             "end_date": req.end_date,
             "dhis2_url": resolved_dhis2_url,
@@ -1176,7 +1217,8 @@ def create_interop_schedule(
             extraction_mode=req.extraction_mode,
             facility_name=req.facility_name,
             facility_code=fac_code,
-            visit_type_name=req.visit_type_name,
+            visit_type_name=req.visit_type_name or "",
+            visit_type_names=req.visit_type_names,
             dhis2_target=req.dhis2_target,
             cron_expr=req.cron_expr,
             lookback_days=req.lookback_days,

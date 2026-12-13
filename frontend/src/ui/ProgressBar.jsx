@@ -28,11 +28,13 @@ const ProgressBar = ({
   };
 
   const colors = {
-    teal: 'bg-teal-600 dark:bg-teal-500',
-    emerald: 'bg-emerald-600 dark:bg-emerald-500',
-    amber: 'bg-amber-500',
-    rose: 'bg-rose-600',
+    teal: 'bg-gradient-to-r from-teal-500 to-cyan-500 dark:from-teal-400 dark:to-cyan-400',
+    emerald: 'bg-gradient-to-r from-emerald-500 to-teal-500 dark:from-emerald-400 dark:to-teal-400',
+    amber: 'bg-gradient-to-r from-amber-500 to-orange-500',
+    rose: 'bg-gradient-to-r from-rose-500 to-pink-500',
   };
+
+  const isRunningShimmer = color === 'teal' && clamped > 0 && clamped < 100;
 
   return (
     <div className={`w-full space-y-1 ${className}`}>
@@ -47,14 +49,14 @@ const ProgressBar = ({
         aria-valuenow={indeterminate ? undefined : clamped}
         aria-valuemin={0}
         aria-valuemax={100}
-        className={`w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden ${sizes[size] || sizes.md}`}
+        className={`w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden ${sizes[size] || sizes.md}`}
       >
         {indeterminate ? (
           <div className={`h-full w-1/3 rounded-full animate-indeterminate ${colors[color] || colors.teal}`} />
         ) : (
           <div
             style={{ width: `${clamped}%` }}
-            className={`h-full rounded-full transition-all duration-300 ease-out ${colors[color] || colors.teal}`}
+            className={`h-full rounded-full transition-all duration-300 ease-out ${colors[color] || colors.teal} ${isRunningShimmer ? 'imnid-shimmer' : ''}`}
           />
         )}
       </div>

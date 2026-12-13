@@ -55,12 +55,14 @@ export const TrendBarAreaChart = ({
   const focusedIdx = hoveredIdx !== null ? hoveredIdx : pinnedIdx;
   const activePoint = focusedIdx !== null && safeData[focusedIdx] ? safeData[focusedIdx] : null;
 
+  const gradUid = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
+
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3">
+    <div className="bg-white dark:bg-[#0e1525] border border-slate-200/80 dark:border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-card space-y-3.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           {title && (
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+            <h3 className="text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
               {title}
             </h3>
           )}
@@ -69,19 +71,19 @@ export const TrendBarAreaChart = ({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: primaryColor }} />
+              <span className="w-2.5 h-2.5 rounded-full inline-block shadow-2xs" style={{ backgroundColor: primaryColor }} />
               {primaryLabel}
             </span>
             {middleLabel && (
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: middleColor }} />
+                <span className="w-2.5 h-2.5 rounded-full inline-block shadow-2xs" style={{ backgroundColor: middleColor }} />
                 {middleLabel}
               </span>
             )}
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: secondaryColor }} />
+              <span className="w-2.5 h-2.5 rounded-full inline-block shadow-2xs" style={{ backgroundColor: secondaryColor }} />
               {secondaryLabel}
             </span>
           </div>
@@ -89,8 +91,8 @@ export const TrendBarAreaChart = ({
         </div>
       </div>
 
-      {/* Live hover / click-pinned readout strip */}
-      <div className="min-h-[24px] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-850/70 px-3 py-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
+      {/* Live hover / click-pinned readout pill */}
+      <div className="min-h-[30px] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 bg-slate-50/90 dark:bg-slate-900/70 px-3.5 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800/90">
         {activePoint ? (
           renderPointDetail ? (
             renderPointDetail(activePoint)
@@ -122,7 +124,7 @@ export const TrendBarAreaChart = ({
 
       {!hasValues ? (
         <div
-          className="flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-400 dark:text-slate-500"
+          className="flex items-center justify-center rounded-xl border border-dashed border-slate-200/90 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/30 text-xs text-slate-400 dark:text-slate-500"
           style={{ height }}
         >
           {emptyText}
@@ -135,6 +137,20 @@ export const TrendBarAreaChart = ({
             aria-label={title || 'Operational trend chart'}
             className="w-full h-auto min-w-[360px] select-none"
           >
+            <defs>
+              <linearGradient id={`pgrad-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={primaryColor} stopOpacity="1" />
+                <stop offset="100%" stopColor={primaryColor} stopOpacity="0.62" />
+              </linearGradient>
+              <linearGradient id={`mgrad-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={middleColor} stopOpacity="1" />
+                <stop offset="100%" stopColor={middleColor} stopOpacity="0.65" />
+              </linearGradient>
+              <linearGradient id={`sgrad-${gradUid}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={secondaryColor} stopOpacity="1" />
+                <stop offset="100%" stopColor={secondaryColor} stopOpacity="0.7" />
+              </linearGradient>
+            </defs>
             {/* Horizontal grid lines & Y-axis labels */}
             {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
               const y = padTop + plotH * (1 - ratio);
@@ -215,9 +231,9 @@ export const TrendBarAreaChart = ({
                       y={pY}
                       width={barW}
                       height={pH}
-                      rx="2.5"
-                      fill={primaryColor}
-                      opacity={focusedIdx === null || isFocused ? 0.94 : 0.45}
+                      rx="4"
+                      fill={`url(#pgrad-${gradUid})`}
+                      opacity={focusedIdx === null || isFocused ? 0.98 : 0.42}
                     />
                   )}
                   {mH > 0 && (
@@ -226,9 +242,9 @@ export const TrendBarAreaChart = ({
                       y={mY}
                       width={barW}
                       height={mH}
-                      rx="2.5"
-                      fill={middleColor}
-                      opacity={focusedIdx === null || isFocused ? 0.9 : 0.45}
+                      rx="4"
+                      fill={`url(#mgrad-${gradUid})`}
+                      opacity={focusedIdx === null || isFocused ? 0.94 : 0.42}
                     />
                   )}
                   {sH > 0 && (
@@ -237,9 +253,9 @@ export const TrendBarAreaChart = ({
                       y={sY}
                       width={barW}
                       height={sH}
-                      rx="2.5"
-                      fill={secondaryColor}
-                      opacity={focusedIdx === null || isFocused ? 0.95 : 0.5}
+                      rx="4"
+                      fill={`url(#sgrad-${gradUid})`}
+                      opacity={focusedIdx === null || isFocused ? 0.96 : 0.48}
                     />
                   )}
                   {showTick && (
@@ -278,20 +294,23 @@ export const DonutMetricChart = ({
   subtitle,
   size = 132,
 }) => {
+  const [hoveredIdx, setHoveredIdx] = useState(null);
   const safeSegments = (Array.isArray(segments) ? segments : []).filter((s) => Number(s.value || 0) >= 0);
   const total = safeSegments.reduce((acc, s) => acc + Number(s.value || 0), 0);
 
   const strokeWidth = 16;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
+  const hoveredSeg = hoveredIdx !== null && safeSegments[hoveredIdx] ? safeSegments[hoveredIdx] : null;
+  const hoveredPct = hoveredSeg && total > 0 ? `${Math.round((Number(hoveredSeg.value || 0) / total) * 100)}%` : centerValue;
 
   let cumulativeOffset = 0;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card flex flex-col justify-between space-y-3 h-full">
+    <div className="bg-white dark:bg-[#0e1525] border border-slate-200/80 dark:border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-card flex flex-col justify-between space-y-4 h-full">
       <div>
         {title && (
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+          <h3 className="text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
             {title}
           </h3>
         )}
@@ -326,6 +345,7 @@ export const DonutMetricChart = ({
                 const dash = frac * circumference;
                 const dashOffset = -cumulativeOffset;
                 cumulativeOffset += dash;
+                const isActive = hoveredIdx === idx;
                 return (
                   <circle
                     key={`${seg.label}-${idx}`}
@@ -334,38 +354,50 @@ export const DonutMetricChart = ({
                     r={radius}
                     fill="none"
                     stroke={seg.color || 'var(--chart-teal)'}
-                    strokeWidth={strokeWidth}
+                    strokeWidth={isActive ? strokeWidth + 3 : strokeWidth}
                     strokeDasharray={`${dash} ${circumference}`}
                     strokeDashoffset={dashOffset}
                     strokeLinecap="butt"
+                    opacity={hoveredIdx === null || isActive ? 1 : 0.35}
+                    className="transition-all duration-200 cursor-pointer"
+                    onMouseEnter={() => setHoveredIdx(idx)}
+                    onMouseLeave={() => setHoveredIdx(null)}
                   />
                 );
               })}
           </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
-            <span className="text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100 leading-none">
-              {centerValue}
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-2">
+            <span className="text-xl font-extrabold tabular-nums text-slate-900 dark:text-white leading-none tracking-tight">
+              {hoveredSeg ? hoveredPct : centerValue}
             </span>
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-1">
-              {centerLabel}
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mt-1 truncate max-w-[82px]">
+              {hoveredSeg ? hoveredSeg.label : centerLabel}
             </span>
           </div>
         </div>
 
-        <div className="flex-1 w-full space-y-2 text-xs">
+        <div className="flex-1 w-full space-y-1 text-xs">
           {safeSegments.map((seg, idx) => {
             const val = Number(seg.value || 0);
             const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+            const isActive = hoveredIdx === idx;
             return (
-              <div key={`${seg.label}-${idx}`} className="flex items-center justify-between gap-2">
+              <div
+                key={`${seg.label}-${idx}`}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className={`flex items-center justify-between gap-2 px-2 py-1 rounded-lg transition-colors cursor-default ${
+                  isActive ? 'bg-slate-100/90 dark:bg-slate-800/70' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                }`}
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
                     style={{ backgroundColor: seg.color || 'var(--chart-teal)' }}
                   />
-                  <span className="text-slate-700 dark:text-slate-300 truncate">{seg.label}</span>
+                  <span className="text-slate-700 dark:text-slate-300 font-medium truncate">{seg.label}</span>
                 </div>
-                <div className="font-mono tabular-nums text-slate-800 dark:text-slate-200 font-semibold shrink-0">
+                <div className="font-mono tabular-nums text-slate-900 dark:text-slate-100 font-semibold shrink-0">
                   {val} <span className="text-slate-400 font-normal">({pct}%)</span>
                 </div>
               </div>
@@ -402,12 +434,12 @@ export const HorizontalBreakdownChart = ({
   );
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-card space-y-3 h-full flex flex-col justify-between">
-      <div className="space-y-3">
+    <div className="bg-white dark:bg-[#0e1525] border border-slate-200/80 dark:border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-card space-y-3.5 h-full flex flex-col justify-between">
+      <div className="space-y-3.5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             {title && (
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+              <h3 className="text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
                 {title}
               </h3>
             )}
@@ -440,11 +472,11 @@ export const HorizontalBreakdownChart = ({
         )}
 
         {safeItems.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+          <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 rounded-xl border border-dashed border-slate-200/90 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/30">
             {emptyText}
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-1.5">
             {safeItems.map((item, idx) => {
               const val = Number(item.value || 0);
               const secVal = Number(item.secondaryValue || 0);
@@ -454,7 +486,10 @@ export const HorizontalBreakdownChart = ({
               const secPct = Math.min(100 - okPct, (secVal / maxVal) * 100);
               const errPct = Math.min(100 - okPct - secPct, (errs / maxVal) * 100);
               return (
-                <div key={`${item.label}-${idx}`} className="space-y-1 text-xs">
+                <div
+                  key={`${item.label}-${idx}`}
+                  className="space-y-1.5 text-xs p-2 -mx-2 rounded-xl hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className="font-medium text-slate-700 dark:text-slate-200 truncate"
@@ -478,22 +513,22 @@ export const HorizontalBreakdownChart = ({
                       )}
                     </span>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                  <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800/90 overflow-hidden flex">
                     {okPct > 0 && (
                       <div
-                        className="h-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-teal-500 to-cyan-500 dark:from-teal-400 dark:to-cyan-400 transition-all duration-300"
                         style={{ width: `${okPct}%` }}
                       />
                     )}
                     {secPct > 0 && (
                       <div
-                        className="h-full bg-sky-600 dark:bg-sky-400 transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-sky-500 to-blue-500 dark:from-sky-400 dark:to-blue-400 transition-all duration-300"
                         style={{ width: `${secPct}%` }}
                       />
                     )}
                     {errPct > 0 && (
                       <div
-                        className="h-full bg-rose-600 dark:bg-rose-400 transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-rose-500 to-pink-500 dark:from-rose-400 dark:to-pink-400 transition-all duration-300"
                         style={{ width: `${errPct}%` }}
                       />
                     )}

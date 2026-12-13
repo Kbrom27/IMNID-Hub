@@ -66,14 +66,7 @@ TARGETED_DICTIONARY_STAGE_FALLBACKS = {
     NEONATAL_PROGRAM: {"Investigation sheet"},
 }
 
-AGGREGATE_SOURCE_OVERRIDES = {
-    (MATERNAL_PROGRAM, "Laboratory", "Laboratory event date"): "visit_date",
-    (MATERNAL_PROGRAM, "Laboratory", "Other Laboratory Investigations"): "lab_results",
-    (MATERNAL_PROGRAM, "Physicians Medication Order", "Physician Medication order event date"): "visit_date",
-    (MATERNAL_PROGRAM, "Physicians Medication Order", "Medication order date"): "visit_date",
-    (MATERNAL_PROGRAM, "Physicians Medication Order", "Ordered medication name"): "medications",
-    (NEONATAL_PROGRAM, "Investigation sheet", "other inv n"): "lab_results",
-}
+AGGREGATE_SOURCE_OVERRIDES: Dict[Tuple[str, str, str], str] = {}
 
 FIELD_SOURCE_ALIASES = {
     "neonate first name": "first_name",

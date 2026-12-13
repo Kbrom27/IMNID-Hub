@@ -296,9 +296,9 @@ const Openmrs3Page = () => {
         }
       />
 
-      {/* Sub-tab navigation */}
-      <div className="flex flex-wrap gap-2 p-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-        {SUB_TABS.map((sub) => {
+      {/* Visual Pipeline Stepper */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 p-1.5 bg-slate-200/55 dark:bg-slate-900/70 rounded-2xl border border-slate-200/80 dark:border-slate-800">
+        {SUB_TABS.map((sub, idx) => {
           const Icon = sub.icon;
           const isSelected = subTab === sub.id;
           return (
@@ -307,14 +307,25 @@ const Openmrs3Page = () => {
               key={sub.id}
               aria-pressed={isSelected}
               onClick={() => setSubTab(sub.id)}
-              className={`flex-1 min-w-[125px] sm:min-w-[140px] flex items-center justify-center gap-2 py-2.5 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`group flex items-center gap-3 py-2.5 px-3.5 rounded-xl text-left text-xs sm:text-sm font-bold transition-all duration-150 cursor-pointer ${
                 isSelected
-                  ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700 ring-1 ring-teal-500/20'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 hover:bg-slate-200/60 dark:hover:bg-slate-700'
+                  ? 'bg-white dark:bg-[#0e1525] text-teal-800 dark:text-teal-300 shadow-card border border-teal-200/80 dark:border-teal-700/60 ring-2 ring-teal-500/15'
+                  : 'text-slate-600 dark:text-slate-400 border border-transparent hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-800/60'
               }`}
             >
-              <Icon className={`w-4 h-4 ${isSelected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'}`} />
-              <span>{sub.label}</span>
+              <span
+                className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 transition-all ${
+                  isSelected
+                    ? 'bg-gradient-to-b from-teal-500 to-teal-600 text-white shadow-xs'
+                    : 'bg-white/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-700'
+                }`}
+              >
+                {idx + 1}
+              </span>
+              <span className="flex items-center gap-2 min-w-0 truncate">
+                <Icon className={`w-4 h-4 shrink-0 ${isSelected ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-300'}`} />
+                <span className="truncate">{sub.label}</span>
+              </span>
             </button>
           );
         })}

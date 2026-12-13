@@ -28,14 +28,14 @@ const OptionCard = ({
 
   return (
     <div
-      className={`rounded-xl border transition-all p-3 ${
-        indented ? 'ml-3 sm:ml-6 border-l-[3px] border-l-teal-500/70' : ''
+      className={`rounded-xl border transition-all duration-150 p-3.5 ${
+        indented ? 'ml-3 sm:ml-6 border-l-[3px] border-l-teal-500/80' : ''
       } ${
         disabled
-          ? 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-70'
+          ? 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 opacity-70'
           : checked
-          ? 'bg-teal-50/50 dark:bg-teal-950/20 border-teal-400/70 dark:border-teal-700/80'
-          : 'bg-white dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+          ? 'bg-gradient-to-br from-teal-50/70 to-cyan-50/30 dark:from-teal-950/35 dark:to-cyan-950/15 border-teal-400/80 dark:border-teal-700/80 shadow-2xs ring-1 ring-teal-500/15'
+          : 'bg-white dark:bg-[#0e1525]/80 border-slate-200/85 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-2xs'
       } ${className}`}
     >
       <label
