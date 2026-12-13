@@ -1289,7 +1289,7 @@ class Legacy21TabularImportRequest(BaseModel):
     add_to_obs_templates: bool = True
     auto_allow_decimal: bool = True
     table_widget_mode: str = "interactive_html"  # 'interactive_html' | 'interactive_both' | 'primary' | 'fallback' | 'both'
-    dashboard_tab_placement: str = "dedicated"  # 'general' | 'dedicated' | 'both'
+    dashboard_tab_placement: str = "observations"  # 'observations' | 'dedicated' | 'general' | 'both'
     dedicated_tab_title: Optional[str] = None
     enable_native_tabular_obs: bool = True
     publish_forms2: bool = True
@@ -1334,7 +1334,7 @@ async def legacy21_tabular_import(
         add_to_obs_templates=req.add_to_obs_templates,
         auto_allow_decimal=req.auto_allow_decimal,
         table_widget_mode=req.table_widget_mode or "interactive_html",
-        dashboard_tab_placement=req.dashboard_tab_placement or "dedicated",
+        dashboard_tab_placement=req.dashboard_tab_placement or "observations",
         dedicated_tab_title=req.dedicated_tab_title,
         enable_native_tabular_obs=req.enable_native_tabular_obs,
         publish_forms2=req.publish_forms2,

@@ -2700,8 +2700,8 @@ def run_legacy21_tabular_import_worker(
     strict_set_check: bool = False,
     add_to_obs_templates: bool = True,
     auto_allow_decimal: bool = True,
-    table_widget_mode: str = "primary",
-    dashboard_tab_placement: str = "general",
+    table_widget_mode: str = "interactive_html",
+    dashboard_tab_placement: str = "observations",
     dedicated_tab_title: Optional[str] = None,
     enable_native_tabular_obs: bool = True,
     publish_forms2: bool = True,
@@ -2977,8 +2977,8 @@ def run_legacy21_tabular_import_worker(
                 add_to_obs_templates=add_to_obs_templates,
                 auto_allow_decimal=auto_allow_decimal,
                 strict_set_check=strict_set_check,
-                table_widget_mode=table_widget_mode or "primary",
-                dashboard_tab_placement=dashboard_tab_placement or "general",
+                table_widget_mode=table_widget_mode or "interactive_html",
+                dashboard_tab_placement=dashboard_tab_placement or "observations",
                 dedicated_tab_title=dedicated_tab_title,
                 enable_native_tabular_obs=enable_native_tabular_obs,
                 publish_forms2=publish_forms2,
@@ -3011,9 +3011,19 @@ def run_legacy21_tabular_import_worker(
             if t_res.merged_fc_path and os.path.isfile(t_res.merged_fc_path):
                 files_to_deploy["formConditions.js"] = t_res.merged_fc_path
 
-            if not files_to_deploy:
+            # Prepare customDisplayControl files (views/ + js/) independently so they always deploy
+            cdc_files_to_deploy: Dict[str, str] = {}
+            if t_res.lcg_html_path and os.path.isfile(t_res.lcg_html_path):
+                cdc_files_to_deploy["views/whoLabourCareGuide.html"] = t_res.lcg_html_path
+            if getattr(t_res, "tabular_html_path", None) and os.path.isfile(t_res.tabular_html_path):
+                cdc_files_to_deploy["views/imnidTabularForm.html"] = t_res.tabular_html_path
+            eff_cdc_js = getattr(t_res, "custom_control_js_path", None) or t_res.lcg_custom_js_path
+            if eff_cdc_js and os.path.isfile(eff_cdc_js):
+                cdc_files_to_deploy["js/customControl.js"] = eff_cdc_js
+
+            if not files_to_deploy and not cdc_files_to_deploy:
                 warn_msg = (
-                    "WARNING: No merged app.json or dashboard.json was produced to deploy "
+                    "WARNING: No merged app.json, dashboard.json, or customDisplayControl files were produced to deploy "
                     "(standalone snippets are saved in config/ inside the output ZIP)."
                 )
                 ctx.log(warn_msg)
@@ -3021,50 +3031,43 @@ def run_legacy21_tabular_import_worker(
             elif not ssh_available:
                 warn_msg = (
                     "WARNING: Bahmni Server (SSH) credentials are not configured in Settings & Connections — "
-                    "merged app.json & dashboard.json were saved locally in config/merged/ but NOT deployed."
+                    "merged configs were saved locally in config/ inside the output ZIP but NOT deployed."
                 )
                 ctx.log(warn_msg)
                 _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
             else:
                 try:
-                    ctx.update_progress(
-                        90,
-                        100,
-                        f"Deploying {', '.join(files_to_deploy.keys())} to {eff_ssh_host} ({platform_label})...",
-                    )
-                    dep = deploy_clinical_files_via_ssh(
-                        host=eff_ssh_host,
-                        username=eff_ssh_user,
-                        password=eff_ssh_password,
-                        files=files_to_deploy,
-                        port=eff_ssh_port,
-                        remote_clinical_dir=eff_ssh_remote_dir,
-                        deployment_type=deploy_mode,
-                        docker_container=docker_container,
-                        verify_base_url=base_url,
-                    )
-                    ctx.artifacts["ssh_deployment"] = dep
-                    dep_line = (
-                        f"SSH tabular config deploy [{platform_label}] succeeded on {dep['host']}:{dep['remote_clinical_dir']} "
-                        f"({', '.join(dep['deployed_files'])}) | remote backup: {dep['remote_backup_dir']} | "
-                        f"JSON valid={dep['json_valid']} | HTTP app.json={dep['http_app_status'] or 'n/a'}, "
-                        f"dashboard.json={dep.get('http_dashboard_status') or 'n/a'}"
-                    )
-                    ctx.log(dep_line)
-                    _append_summary_line(job_dest_dir / "summary.txt", dep_line)
-                    if dep.get("persistence_warning"):
-                        ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
-                        _append_summary_line(job_dest_dir / "summary.txt", f"NOTE (Docker): {dep['persistence_warning']}")
+                    dep: Dict[str, Any] = {"deployed_files": []}
+                    if files_to_deploy:
+                        ctx.update_progress(
+                            90,
+                            100,
+                            f"Deploying {', '.join(files_to_deploy.keys())} to {eff_ssh_host} ({platform_label})...",
+                        )
+                        dep = deploy_clinical_files_via_ssh(
+                            host=eff_ssh_host,
+                            username=eff_ssh_user,
+                            password=eff_ssh_password,
+                            files=files_to_deploy,
+                            port=eff_ssh_port,
+                            remote_clinical_dir=eff_ssh_remote_dir,
+                            deployment_type=deploy_mode,
+                            docker_container=docker_container,
+                            verify_base_url=base_url,
+                        )
+                        ctx.artifacts["ssh_deployment"] = dep
+                        dep_line = (
+                            f"SSH tabular config deploy [{platform_label}] succeeded on {dep['host']}:{dep['remote_clinical_dir']} "
+                            f"({', '.join(dep['deployed_files'])}) | remote backup: {dep['remote_backup_dir']} | "
+                            f"JSON valid={dep['json_valid']} | HTTP app.json={dep['http_app_status'] or 'n/a'}, "
+                            f"dashboard.json={dep.get('http_dashboard_status') or 'n/a'}"
+                        )
+                        ctx.log(dep_line)
+                        _append_summary_line(job_dest_dir / "summary.txt", dep_line)
+                        if dep.get("persistence_warning"):
+                            ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
+                            _append_summary_line(job_dest_dir / "summary.txt", f"NOTE (Docker): {dep['persistence_warning']}")
 
-                    # Deploy Interactive Tabular / WHO LCG customDisplayControl files (views/ + js/) if generated
-                    cdc_files_to_deploy: Dict[str, str] = {}
-                    if t_res.lcg_html_path and os.path.isfile(t_res.lcg_html_path):
-                        cdc_files_to_deploy["views/whoLabourCareGuide.html"] = t_res.lcg_html_path
-                    if getattr(t_res, "tabular_html_path", None) and os.path.isfile(t_res.tabular_html_path):
-                        cdc_files_to_deploy["views/imnidTabularForm.html"] = t_res.tabular_html_path
-                    eff_cdc_js = getattr(t_res, "custom_control_js_path", None) or t_res.lcg_custom_js_path
-                    if eff_cdc_js and os.path.isfile(eff_cdc_js):
-                        cdc_files_to_deploy["js/customControl.js"] = eff_cdc_js
                     if cdc_files_to_deploy:
                         ctx.update_progress(
                             95,
@@ -3086,6 +3089,8 @@ def run_legacy21_tabular_import_worker(
                         dep["deployed_files"] = list(dep.get("deployed_files") or []) + list(cdc_dep.get("deployed_files") or [])
                         if cdc_dep.get("http_custom_control_status"):
                             dep["http_custom_control_status"] = cdc_dep["http_custom_control_status"]
+                        if "ssh_deployment" not in ctx.artifacts:
+                            ctx.artifacts["ssh_deployment"] = dep
                         cdc_line = (
                             f"SSH customDisplayControl deploy [{platform_label}] succeeded on "
                             f"{cdc_dep['host']}:{cdc_dep['remote_custom_dir']} ({', '.join(cdc_dep['deployed_files'])}) "

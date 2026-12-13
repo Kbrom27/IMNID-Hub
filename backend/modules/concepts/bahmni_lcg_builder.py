@@ -331,7 +331,7 @@ def render_lcg_html_template() -> str:
     }
     table.imnid-lcg-table {
       width: 100%;
-      min-width: 980px;
+      min-width: 860px;
       border-collapse: collapse;
       table-layout: fixed;
       background: #ffffff;
@@ -351,20 +351,20 @@ def render_lcg_html_template() -> str:
       font-weight: 700 !important;
     }
     .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-sec-col {
-      width: 28px !important;
+      width: 26px !important;
       background: #f1f5f9 !important;
       font-weight: 800 !important;
-      font-size: 9.5px !important;
+      font-size: 9px !important;
       color: #0f4c5c !important;
       writing-mode: vertical-rl;
       transform: rotate(180deg);
-      letter-spacing: 0.6px;
+      letter-spacing: 0.5px;
       padding: 6px 2px !important;
       white-space: nowrap;
     }
     .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-param-col,
     .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-param-col {
-      width: 142px;
+      width: 134px;
       text-align: left !important;
       font-weight: 600 !important;
       background: #f8fafc !important;
@@ -375,15 +375,15 @@ def render_lcg_html_template() -> str:
     }
     .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-alert-col,
     .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-alert-col {
-      width: 78px;
+      width: 72px;
       background: #fef2f2 !important;
       color: #991b1b !important;
       font-weight: 700 !important;
-      font-size: 10px !important;
+      font-size: 9.5px !important;
     }
     .imnid-lcg-root table.imnid-lcg-table th.imnid-lcg-hr-col,
     .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-hr-col {
-      width: 48px;
+      width: 42px;
       cursor: pointer;
     }
     .imnid-lcg-root table.imnid-lcg-table td.imnid-lcg-hr-col:hover,
@@ -568,6 +568,7 @@ def render_lcg_html_template() -> str:
     <div>
       <h3 class="imnid-lcg-title">WHO LABOUR CARE GUIDE (LCG)</h3>
       <div class="imnid-lcg-subtitle">
+        <span ng-if="lcg.isEmbedded" style="display:inline-block;padding:1px 6px;border-radius:999px;background:#ccfbf1;color:#0f766e;font-weight:700;margin-right:4px;">Live in Form</span>
         Interactive Partograph Grid &bull; {{lcg.entries.length}} observation(s) recorded
         <span ng-if="lcg.alertSummary.length > 0" style="color:#dc2626;font-weight:700;">
           &bull; {{lcg.alertSummary.length}} ACTIVE WHO ALERT(S)
@@ -575,17 +576,23 @@ def render_lcg_html_template() -> str:
       </div>
     </div>
     <div class="imnid-lcg-actions">
-      <button type="button" class="imnid-lcg-btn imnid-lcg-btn-primary" ng-click="lcg.openEntryModal(null)" ng-disabled="lcg.loading || lcg.saving">
+      <button type="button" class="imnid-lcg-btn imnid-lcg-btn-primary" ng-if="lcg.isEmbedded" ng-click="lcg.triggerAddSection()">
+        + Add Hour
+      </button>
+      <button type="button" class="imnid-lcg-btn imnid-lcg-btn-primary" ng-if="!lcg.isEmbedded" ng-click="lcg.openEntryModal(null)" ng-disabled="lcg.loading || lcg.saving">
         + Add Hourly Entry
       </button>
-      <button type="button" class="imnid-lcg-btn" ng-click="lcg.openHeaderModal()" ng-disabled="lcg.loading || lcg.saving">
+      <button type="button" class="imnid-lcg-btn" ng-if="!lcg.isEmbedded" ng-click="lcg.openHeaderModal()" ng-disabled="lcg.loading || lcg.saving">
         Edit Section 1 Header
       </button>
-      <button type="button" class="imnid-lcg-btn" ng-click="lcg.reload()" ng-disabled="lcg.loading">
+      <button type="button" class="imnid-lcg-btn" ng-if="!lcg.isEmbedded" ng-click="lcg.reload()" ng-disabled="lcg.loading">
         Refresh
       </button>
       <button type="button" class="imnid-lcg-btn" ng-click="lcg.printChart()">
         Print LCG
+      </button>
+      <button type="button" class="imnid-lcg-btn" ng-if="lcg.isEmbedded" ng-click="lcg.collapsed = !lcg.collapsed">
+        {{lcg.collapsed ? 'Show Table' : 'Hide Table'}}
       </button>
     </div>
   </div>
@@ -597,6 +604,7 @@ def render_lcg_html_template() -> str:
     WHO ALERT TRIGGERED: {{lcg.alertSummary.join(' | ')}} &mdash; Circle observation, alert senior midwife/doctor, document Assessment &amp; Plan.
   </div>
 
+  <div ng-show="!lcg.collapsed">
   <!-- Section 1: Identifying Information & Labour Characteristics -->
   <div class="imnid-lcg-header-grid">
     <div>
@@ -629,10 +637,10 @@ def render_lcg_html_template() -> str:
   <div class="imnid-lcg-table-wrap">
     <table class="imnid-lcg-table">
       <colgroup>
-        <col style="width:28px;" />
-        <col style="width:142px;" />
-        <col style="width:78px;" />
-        <col ng-repeat="slot in lcg.allSlots track by slot.uid" style="width:48px;" />
+        <col style="width:26px;" />
+        <col style="width:134px;" />
+        <col style="width:72px;" />
+        <col ng-repeat="slot in lcg.allSlots track by slot.uid" style="width:42px;" />
       </colgroup>
       <thead>
         <tr>
@@ -641,14 +649,14 @@ def render_lcg_html_template() -> str:
           <th ng-repeat="slot in lcg.stage1Slots track by slot.slotIndex"
               class="imnid-lcg-hr-col"
               title="{{slot.entry ? 'Click to edit Hr ' + slot.hour : 'Click to record Hr ' + slot.hour}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             {{slot.entry ? lcg.formatTimeOnly(slot.entry.obs_time) : ':'}}
           </th>
           <th ng-repeat="slot in lcg.stage2Slots track by slot.slotIndex"
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': $first}"
               title="{{slot.entry ? 'Click to edit 2nd Stage Hr ' + slot.hour : 'Click to record 2nd Stage Hr ' + slot.hour}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             {{slot.entry ? lcg.formatTimeOnly(slot.entry.obs_time) : ':'}}
           </th>
         </tr>
@@ -657,13 +665,13 @@ def render_lcg_html_template() -> str:
           <th class="imnid-lcg-alert-col">Hr</th>
           <th ng-repeat="slot in lcg.stage1Slots track by slot.slotIndex"
               class="imnid-lcg-hr-col"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             {{slot.hour}}
           </th>
           <th ng-repeat="slot in lcg.stage2Slots track by slot.slotIndex"
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': $first}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             {{slot.hour}}
           </th>
         </tr>
@@ -684,7 +692,7 @@ def render_lcg_html_template() -> str:
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start, 'imnid-lcg-cell-alert': slot.entry && slot.entry.alerts[row.key]}"
               title="{{slot.entry && slot.entry.alerts[row.key] ? slot.entry.alerts[row.key] : ''}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             <span ng-if="slot.entry && slot.entry.display[row.key]"
                   ng-class="{'imnid-lcg-alert-circle': slot.entry.alerts[row.key]}">
               {{slot.entry.display[row.key]}}
@@ -701,7 +709,7 @@ def render_lcg_html_template() -> str:
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start, 'imnid-lcg-cell-alert': slot.entry && slot.entry.alerts[row.key]}"
               title="{{slot.entry && slot.entry.alerts[row.key] ? slot.entry.alerts[row.key] : ''}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             <span ng-if="slot.entry && slot.entry.display[row.key]"
                   ng-class="{'imnid-lcg-alert-circle': slot.entry.alerts[row.key]}">
               {{slot.entry.display[row.key]}}
@@ -718,7 +726,7 @@ def render_lcg_html_template() -> str:
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start, 'imnid-lcg-cell-alert': slot.entry && slot.entry.alerts[row.key]}"
               title="{{slot.entry && slot.entry.alerts[row.key] ? slot.entry.alerts[row.key] : ''}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             <span ng-if="slot.entry && slot.entry.display[row.key]"
                   ng-class="{'imnid-lcg-alert-circle': slot.entry.alerts[row.key]}">
               {{slot.entry.display[row.key]}}
@@ -735,7 +743,7 @@ def render_lcg_html_template() -> str:
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start, 'imnid-lcg-cell-alert': slot.entry && slot.entry.alerts[row.key]}"
               title="{{slot.entry && slot.entry.alerts[row.key] ? slot.entry.alerts[row.key] : ''}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             <span ng-if="slot.entry && slot.entry.display[row.key]"
                   ng-class="{'imnid-lcg-alert-circle': slot.entry.alerts[row.key]}">
               {{slot.entry.display[row.key]}}
@@ -753,7 +761,7 @@ def render_lcg_html_template() -> str:
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start, 'imnid-lcg-cell-alert': slot.entry && lcg.matchesCervixRow(slot.entry, cm.val) && slot.entry.alerts.cervix}"
               title="{{slot.entry && lcg.matchesCervixRow(slot.entry, cm.val) && slot.entry.alerts.cervix ? slot.entry.alerts.cervix : ''}}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             <span ng-if="slot.entry && lcg.matchesCervixRow(slot.entry, cm.val)"
                   ng-class="{'imnid-lcg-alert-circle': slot.entry.alerts.cervix, 'imnid-lcg-plot-x': !slot.entry.alerts.cervix}">
               X
@@ -771,7 +779,7 @@ def render_lcg_html_template() -> str:
           <td ng-repeat="slot in lcg.allSlots track by slot.uid"
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             <span ng-if="slot.entry && lcg.matchesDescentRow(slot.entry, d)" class="imnid-lcg-plot-o">O</span>
           </td>
         </tr>
@@ -784,7 +792,7 @@ def render_lcg_html_template() -> str:
           <td ng-repeat="slot in lcg.allSlots track by slot.uid"
               class="imnid-lcg-hr-col"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             {{slot.entry ? slot.entry.display[row.key] : ''}}
           </td>
         </tr>
@@ -797,7 +805,7 @@ def render_lcg_html_template() -> str:
           <td ng-repeat="slot in lcg.allSlots track by slot.uid"
               class="imnid-lcg-hr-col imnid-lcg-subcell"
               ng-class="{'imnid-lcg-stage-sep': slot.isStage2Start}"
-              ng-click="lcg.openEntryModal(slot)">
+              ng-click="lcg.handleSlotClick(slot)">
             {{slot.entry ? slot.entry.display[row.key] : ''}}
           </td>
         </tr>
@@ -806,9 +814,15 @@ def render_lcg_html_template() -> str:
   </div>
 
   <div class="imnid-lcg-legend">
-    <strong>INSTRUCTIONS:</strong> Click any hour column (or <em>+ Add Hourly Entry</em>) to record or edit observations. Any observation meeting WHO <strong>ALERT</strong> criteria is automatically circled in red.
+    <span ng-if="lcg.isEmbedded">
+      <strong>LIVE MODE:</strong> Values entered in the form fields below update this WHO Labour Care Guide table immediately. Click <em>+ Add Hour</em> (or <em>+ Add Section</em>) for the next hour, then click <strong>Save</strong> at the top right. Any WHO <strong>ALERT</strong> value is automatically circled in red.
+    </span>
+    <span ng-if="!lcg.isEmbedded">
+      <strong>INSTRUCTIONS:</strong> Click any hour column (or <em>+ Add Hourly Entry</em>) to record or edit observations. Any observation meeting WHO <strong>ALERT</strong> criteria is automatically circled in red.
+    </span>
     <br/>
     <strong>Abbreviations:</strong> Y = Yes, N = No, D = Declined, SP = Supine, MO = Mobile, N/E/L/V = None/Early/Late/Variable decel, I/C/M/B = Intact/Clear/Meconium/Blood, A/P/T = Anterior/Posterior/Transverse, P+/A+ = Urine Protein/Acetone, X = Cervix, O = Descent, P = Pushing began.
+  </div>
   </div>
 
   <!-- Hourly Observation Entry / Edit Modal -->
@@ -1112,12 +1126,16 @@ def render_lcg_custom_control_block(
     template_version: Optional[str] = None,
 ) -> str:
     """Return the self-contained, marker-wrapped AngularJS directive JS block for `customControl.js`."""
-    from backend.modules.concepts.bahmni_tabular_builder import NATIVE_TABULAR_OBS_CSS
+    from backend.modules.concepts.bahmni_tabular_builder import (
+        NATIVE_TABULAR_OBS_CSS,
+        render_obs_inline_runtime_js,
+    )
 
     ver = template_version or datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     cmap_json = json.dumps(concept_map, indent=2, ensure_ascii=False)
     tpl_json = json.dumps(render_lcg_html_template(), ensure_ascii=False)
     obs_css_json = json.dumps(NATIVE_TABULAR_OBS_CSS, ensure_ascii=False)
+    inline_runtime_js = render_obs_inline_runtime_js()
     return f"""{LCG_CONTROL_START_MARKER}
 ;(function () {{
     'use strict';
@@ -1128,13 +1146,20 @@ def render_lcg_custom_control_block(
     var IMNID_LCG_OBS_TABLE_CSS = {obs_css_json};
 
     // Inject crisp horizontal-scroll styling once for Bahmni native Observations isTabular tables
-    if (typeof document !== 'undefined' && document.head && !document.getElementById('imnid-tabular-obs-css')) {{
-        var stEl = document.createElement('style');
-        stEl.id = 'imnid-tabular-obs-css';
-        stEl.type = 'text/css';
-        stEl.appendChild(document.createTextNode(IMNID_LCG_OBS_TABLE_CSS));
-        document.head.appendChild(stEl);
+    if (typeof document !== 'undefined' && document.head) {{
+        var existingSt = document.getElementById('imnid-tabular-obs-css');
+        if (existingSt) {{
+            existingSt.textContent = IMNID_LCG_OBS_TABLE_CSS;
+        }} else {{
+            var stEl = document.createElement('style');
+            stEl.id = 'imnid-tabular-obs-css';
+            stEl.type = 'text/css';
+            stEl.appendChild(document.createTextNode(IMNID_LCG_OBS_TABLE_CSS));
+            document.head.appendChild(stEl);
+        }}
     }}
+
+    {inline_runtime_js}
 
     var SHORT_CODES = {{
         ans_yes: 'Y',
@@ -1186,29 +1211,116 @@ def render_lcg_custom_control_block(
         return {{ byUuid: byUuid, byName: byName }};
     }}
 
-    function conceptKeyOf(obj, maps) {{
-        if (!obj) return null;
-        if (typeof obj === 'string') {{
-            var low = obj.trim().toLowerCase();
-            return maps.byUuid[low] || maps.byName[normStr(obj)] || null;
+    var CODED_FIELD_KEYS = {{
+        companion: true,
+        pain_relief: true,
+        oral_fluid: true,
+        posture: true,
+        fhr_decel: true,
+        amniotic_fluid: true,
+        fetal_position: true,
+        caput: true,
+        moulding: true,
+        urine_protein: true,
+        urine_acetone: true,
+        stage_of_labour: true,
+        pushing: true
+    }};
+
+    var ANSWER_SHORT_ALIASES = {{
+        'yes': 'ans_yes',
+        'no': 'ans_no',
+        'declined': 'ans_declined',
+        'supine': 'ans_supine',
+        'mobile': 'ans_mobile',
+        'none': 'ans_decel_none',
+        'no deceleration': 'ans_decel_none',
+        'early': 'ans_decel_early',
+        'early deceleration': 'ans_decel_early',
+        'late': 'ans_decel_late',
+        'late deceleration': 'ans_decel_late',
+        'variable': 'ans_decel_variable',
+        'variable deceleration': 'ans_decel_variable',
+        'intact': 'ans_af_intact',
+        'membranes intact': 'ans_af_intact',
+        'clear': 'ans_af_clear',
+        'clear liquor': 'ans_af_clear',
+        'meconium': 'ans_af_meconium',
+        'meconium liquor': 'ans_af_meconium',
+        'blood': 'ans_af_blood',
+        'blood-stained': 'ans_af_blood',
+        'blood-stained liquor': 'ans_af_blood',
+        'anterior': 'ans_pos_anterior',
+        'posterior': 'ans_pos_posterior',
+        'transverse': 'ans_pos_transverse',
+        '0': 'ans_grade_0',
+        'grade 0': 'ans_grade_0',
+        '1+': 'ans_grade_1',
+        '+': 'ans_grade_1',
+        'grade 1+': 'ans_grade_1',
+        '2+': 'ans_grade_2',
+        '++': 'ans_grade_2',
+        'grade 2+': 'ans_grade_2',
+        '3+': 'ans_grade_3',
+        '+++': 'ans_grade_3',
+        'grade 3+': 'ans_grade_3',
+        'negative': 'ans_negative',
+        'active first stage': 'ans_stage_1',
+        'second stage': 'ans_stage_2'
+    }};
+
+    function parseDateSafe(v) {{
+        if (!v) return null;
+        if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
+        var s = String(v).trim();
+        if (!s) return null;
+        if (/^\\d{{4}}-\\d{{2}}-\\d{{2}} \\d{{2}}:\\d{{2}}/.test(s)) {{
+            s = s.replace(' ', 'T');
+        }}
+        var d = new Date(s);
+        return isNaN(d.getTime()) ? null : d;
+    }}
+
+    function conceptKeyOf(obj, maps, allowAnswerAlias) {{
+        if (!obj && obj !== 0) return null;
+        if (typeof obj === 'string' || typeof obj === 'number') {{
+            var rawStr = String(obj);
+            var low = rawStr.trim().toLowerCase();
+            var hit = maps.byUuid[low] || maps.byName[normStr(rawStr)] || null;
+            if (!hit && allowAnswerAlias) {{
+                hit = ANSWER_SHORT_ALIASES[normStr(rawStr)] || null;
+            }}
+            return hit;
         }}
         if (obj.uuid && maps.byUuid[String(obj.uuid).trim().toLowerCase()]) {{
             return maps.byUuid[String(obj.uuid).trim().toLowerCase()];
         }}
-        var nm = (obj.name && typeof obj.name === 'object') ? obj.name.name : (obj.name || obj.display || '');
-        if (nm && maps.byName[normStr(nm)]) {{
-            return maps.byName[normStr(nm)];
+        var cands = [];
+        if (obj.name && typeof obj.name === 'object' && obj.name.name) cands.push(obj.name.name);
+        else if (typeof obj.name === 'string' && obj.name) cands.push(obj.name);
+        if (obj.display) cands.push(obj.display);
+        if (obj.shortName) cands.push(typeof obj.shortName === 'object' ? obj.shortName.name : obj.shortName);
+        if (obj.displayString) cands.push(obj.displayString);
+        for (var i = 0; i < cands.length; i++) {{
+            var n = normStr(cands[i]);
+            if (n && maps.byName[n]) return maps.byName[n];
+            if (allowAnswerAlias && n && ANSWER_SHORT_ALIASES[n]) return ANSWER_SHORT_ALIASES[n];
         }}
         return null;
     }}
 
-    function extractObsKeyValue(obs, maps) {{
+    function extractObsKeyValue(obs, maps, fieldKey) {{
         var raw = obs.value;
         if (raw === undefined || raw === null || raw === '') return null;
-        if (typeof raw === 'object') {{
-            var ansKey = conceptKeyOf(raw, maps);
+        var isCodedField = Boolean(fieldKey && CODED_FIELD_KEYS[fieldKey]);
+        if (typeof raw === 'object' && !(raw instanceof Date)) {{
+            var ansKey = conceptKeyOf(raw, maps, true);
             if (ansKey) return {{ kind: 'coded', key: ansKey, label: SHORT_CODES[ansKey] || raw.display || ansKey }};
-            return {{ kind: 'text', value: raw.display || (raw.name && raw.name.name) || '' }};
+            return {{ kind: 'text', value: raw.display || raw.displayString || (raw.name && raw.name.name) || (typeof raw.name === 'string' ? raw.name : '') || '' }};
+        }}
+        if (isCodedField) {{
+            var ansKeyStr = conceptKeyOf(raw, maps, true);
+            if (ansKeyStr) return {{ kind: 'coded', key: ansKeyStr, label: SHORT_CODES[ansKeyStr] || String(raw) }};
         }}
         return {{ kind: 'primitive', value: raw }};
     }}
@@ -1348,9 +1460,9 @@ def render_lcg_custom_control_block(
                 for (var i = 0; i < members.length; i++) collectIntoEntry(members[i], targetValues);
                 return;
             }}
-            var k = conceptKeyOf(node.concept, maps);
+            var k = conceptKeyOf(node.concept, maps, false);
             if (!k) return;
-            var kv = extractObsKeyValue(node, maps);
+            var kv = extractObsKeyValue(node, maps, k);
             if (!kv) return;
             if (kv.kind === 'coded') targetValues[k] = kv.key;
             else targetValues[k] = kv.value;
@@ -1358,7 +1470,7 @@ def render_lcg_custom_control_block(
 
         function visitNode(node) {{
             if (!node || node.voided) return;
-            var k = conceptKeyOf(node.concept, maps);
+            var k = conceptKeyOf(node.concept, maps, false);
             if (node.encounter && node.encounter.uuid && !rootEncounterUuid) {{
                 rootEncounterUuid = node.encounter.uuid;
             }}
@@ -1371,10 +1483,15 @@ def render_lcg_custom_control_block(
             if (k === 'obs_group') {{
                 var vals = {{}};
                 collectIntoEntry(node, vals);
+                // Ignore completely empty live sections until the user enters at least one value
+                if (node._isLive && Object.keys(vals).length === 0) {{
+                    return;
+                }}
                 var tsStr = vals.obs_time || node.obsDatetime || '';
-                var dt = tsStr ? new Date(tsStr) : null;
-                var ms = (dt && !isNaN(dt.getTime())) ? dt.getTime() : 0;
+                var dt = parseDateSafe(tsStr);
+                var ms = dt ? dt.getTime() : 0;
                 entries.push({{
+                    origIndex: entries.length,
                     obsUuid: node.uuid || null,
                     encounterUuid: (node.encounter && node.encounter.uuid) || rootEncounterUuid || null,
                     obs_time: tsStr,
@@ -1388,7 +1505,7 @@ def render_lcg_custom_control_block(
                 return;
             }}
             if (k === 'parity' || k === 'labour_onset' || k === 'active_diagnosis' || k === 'ruptured_membranes' || k === 'risk_factors') {{
-                var hkv = extractObsKeyValue(node, maps);
+                var hkv = extractObsKeyValue(node, maps, k);
                 if (hkv && hkv.value !== undefined && hkv.value !== null && hkv.value !== '') {{
                     header[k] = hkv.value;
                     if (node.uuid) headerObsUuids[k] = node.uuid;
@@ -1397,7 +1514,12 @@ def render_lcg_custom_control_block(
         }}
 
         (obsList || []).forEach(visitNode);
-        entries.sort(function (a, b) {{ return (a.obsTimeMs || 0) - (b.obsTimeMs || 0); }});
+        entries.sort(function (a, b) {{
+            var am = a.obsTimeMs || Number.MAX_SAFE_INTEGER;
+            var bm = b.obsTimeMs || Number.MAX_SAFE_INTEGER;
+            if (am !== bm) return am - bm;
+            return (a.origIndex || 0) - (b.origIndex || 0);
+        }});
 
         var alertSummary = [];
         for (var j = 0; j < entries.length; j++) {{
@@ -1422,13 +1544,35 @@ def render_lcg_custom_control_block(
     }}
 
     // Expose pure helpers on globalThis / window for automated Node.js verification
-    if (typeof globalThis !== 'undefined') {{
-        globalThis.__IMNID_LCG_ENGINE__ = {{
+    var _g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : null);
+    if (_g) {{
+        _g.__IMNID_LCG_ENGINE__ = {{
             concepts: IMNID_LCG_CONCEPTS,
             evaluateWhoAlerts: evaluateWhoAlerts,
             parseObsTreeToLcgData: parseObsTreeToLcgData,
-            buildEntryDisplay: buildEntryDisplay
+            buildEntryDisplay: buildEntryDisplay,
+            convertLiveObs: _g.__IMNID_CONVERT_LIVE_OBS__
         }};
+        if (_g.__IMNID_REGISTER_OBS_TABLE__) {{
+            var lcgNames = ['LCG WHO Labour Care Guide', 'WHO Labour Care Guide'];
+            var lcgUuids = [];
+            if (IMNID_LCG_CONCEPTS.root_form && IMNID_LCG_CONCEPTS.root_form.name) {{
+                lcgNames.push(IMNID_LCG_CONCEPTS.root_form.name);
+            }}
+            if (IMNID_LCG_CONCEPTS.root_form && IMNID_LCG_CONCEPTS.root_form.uuid) {{
+                lcgUuids.push(IMNID_LCG_CONCEPTS.root_form.uuid);
+            }}
+            _g.__IMNID_REGISTER_OBS_TABLE__({{
+                kind: 'lcg',
+                title: 'WHO Labour Care Guide',
+                names: lcgNames,
+                uuids: lcgUuids,
+                conceptMap: IMNID_LCG_CONCEPTS
+            }});
+        }}
+        if (_g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__) {{
+            _g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__();
+        }}
     }}
 
     if (typeof angular === 'undefined') return;
@@ -1440,22 +1584,33 @@ def render_lcg_custom_control_block(
         mod = angular.module('bahmni.common.displaycontrol.custom', []);
     }}
 
-    mod.directive('whoLabourCareGuide', ['$http', '$q', '$window', '$location', function ($http, $q, $window, $location) {{
+    mod.directive('whoLabourCareGuide', ['$http', '$q', '$window', '$location', '$rootScope', '$timeout', '$interval', function ($http, $q, $window, $location, $rootScope, $timeout, $interval) {{
         return {{
             restrict: 'E',
             scope: {{
                 patient: '=?',
                 config: '=?',
-                visitUuid: '=?'
+                visitUuid: '=?',
+                liveRootObs: '=?',
+                liveObsList: '=?',
+                formElement: '=?',
+                onAddSection: '&?',
+                onFocusSection: '&?'
             }},
             template: IMNID_LCG_TEMPLATE_HTML,
             link: function (scope) {{
                 var rawCfg = scope.config || (scope.$parent && scope.$parent.config) ||
                     (scope.$parent && scope.$parent.section && scope.$parent.section.config) || {{}};
                 var activeConceptMap = angular.copy(rawCfg.conceptMap || IMNID_LCG_CONCEPTS);
+                var isEmbedded = rawCfg.embedMode === 'observations';
                 var liveConceptsSynced = false;
+                var savedServerObs = [];
+                var lastLiveFingerprint = '';
+                var syncTimer = null;
 
                 var ctrl = {{
+                    isEmbedded: isEmbedded,
+                    collapsed: false,
                     loading: false,
                     saving: false,
                     statusMessage: '',
@@ -1569,16 +1724,16 @@ def render_lcg_custom_control_block(
 
                 ctrl.formatDateTime = function (v) {{
                     if (!v) return '';
-                    var d = new Date(v);
-                    if (isNaN(d.getTime())) return String(v);
+                    var d = parseDateSafe(v);
+                    if (!d) return String(v);
                     var pad = function (n) {{ return (n < 10 ? '0' : '') + n; }};
                     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
                 }};
 
                 ctrl.formatTimeOnly = function (v) {{
                     if (!v) return ':';
-                    var d = new Date(v);
-                    if (isNaN(d.getTime())) return ':';
+                    var d = parseDateSafe(v);
+                    if (!d) return ':';
                     var pad = function (n) {{ return (n < 10 ? '0' : '') + n; }};
                     return pad(d.getHours()) + ':' + pad(d.getMinutes());
                 }};
@@ -1674,14 +1829,8 @@ def render_lcg_custom_control_block(
                         grpList.forEach(function (o) {{
                             if (o && o.uuid && !seen[o.uuid]) {{ seen[o.uuid] = true; combined.push(o); }}
                         }});
-                        var parsed = parseObsTreeToLcgData(combined, activeConceptMap);
-                        ctrl.header = parsed.header;
-                        ctrl.headerObsUuids = parsed.headerObsUuids;
-                        ctrl.entries = parsed.entries;
-                        ctrl.alertSummary = parsed.alertSummary;
-                        ctrl.rootEncounterUuid = parsed.rootEncounterUuid;
-                        ctrl.rootObsUuid = parsed.rootObsUuid;
-                        rebuildSlots();
+                        savedServerObs = combined;
+                        applyCombinedObs(true);
                         if (!retried && combined.length === 0) {{
                             syncLiveConceptUuids().then(function (changed) {{
                                 if (changed) ctrl.reload(true);
@@ -1693,17 +1842,98 @@ def render_lcg_custom_control_block(
                                 if (changed) {{
                                     ctrl.reload(true);
                                 }} else {{
-                                    ctrl.errorMessage = 'Failed to load Labour Care Guide observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
-                                    rebuildSlots();
+                                    if (!isEmbedded) {{
+                                        ctrl.errorMessage = 'Failed to load Labour Care Guide observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
+                                    }}
+                                    applyCombinedObs(true);
                                 }}
                             }});
                             return;
                         }}
-                        ctrl.errorMessage = 'Failed to load Labour Care Guide observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
-                        rebuildSlots();
+                        if (!isEmbedded) {{
+                            ctrl.errorMessage = 'Failed to load Labour Care Guide observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
+                        }}
+                        applyCombinedObs(true);
                     }}).finally(function () {{
                         ctrl.loading = false;
                     }});
+                }};
+
+                function applyCombinedObs(force) {{
+                    var combined = [];
+                    var liveConverted = null;
+                    var liveUuids = {{}};
+                    if (isEmbedded && scope.liveRootObs && _g && _g.__IMNID_CONVERT_LIVE_OBS__) {{
+                        liveConverted = _g.__IMNID_CONVERT_LIVE_OBS__(scope.liveRootObs);
+                        if (liveConverted && _g.__IMNID_COLLECT_OBS_UUIDS__) {{
+                            _g.__IMNID_COLLECT_OBS_UUIDS__(liveConverted, liveUuids);
+                        }}
+                    }}
+                    (savedServerObs || []).forEach(function (so) {{
+                        if (!so) return;
+                        var su = so.uuid ? String(so.uuid).trim().toLowerCase() : '';
+                        if (su && liveUuids[su]) return;
+                        if (Array.isArray(so.groupMembers) && so.groupMembers.length) {{
+                            var filteredGms = so.groupMembers.filter(function (gm) {{
+                                var gmu = gm && gm.uuid ? String(gm.uuid).trim().toLowerCase() : '';
+                                return !(gmu && liveUuids[gmu]);
+                            }});
+                            if (filteredGms.length !== so.groupMembers.length) {{
+                                if (filteredGms.length === 0) return;
+                                var copySo = angular.extend({{}}, so, {{ groupMembers: filteredGms }});
+                                combined.push(copySo);
+                                return;
+                            }}
+                        }}
+                        combined.push(so);
+                    }});
+                    if (liveConverted) combined.push(liveConverted);
+
+                    var parsed = parseObsTreeToLcgData(combined, activeConceptMap);
+                    var fp = '';
+                    try {{
+                        fp = JSON.stringify({{
+                            h: parsed.header,
+                            e: parsed.entries.map(function (x) {{ return [x.stage, x.obs_time, x.pushingYes, x.values]; }})
+                        }});
+                    }} catch (e) {{
+                        fp = String(Date.now());
+                    }}
+                    if (!force && fp === lastLiveFingerprint) return;
+                    lastLiveFingerprint = fp;
+                    ctrl.patientName = getPatientDisplay();
+                    ctrl.header = parsed.header;
+                    ctrl.headerObsUuids = parsed.headerObsUuids;
+                    ctrl.entries = parsed.entries;
+                    ctrl.alertSummary = parsed.alertSummary;
+                    ctrl.rootEncounterUuid = parsed.rootEncounterUuid;
+                    ctrl.rootObsUuid = parsed.rootObsUuid;
+                    rebuildSlots();
+                }}
+
+                function scheduleLiveSync() {{
+                    if (!isEmbedded) return;
+                    if (syncTimer) $timeout.cancel(syncTimer);
+                    syncTimer = $timeout(function () {{
+                        syncTimer = null;
+                        applyCombinedObs(false);
+                    }}, 110);
+                }}
+
+                ctrl.triggerAddSection = function () {{
+                    if (scope.onAddSection) scope.onAddSection();
+                }};
+
+                ctrl.handleSlotClick = function (slot) {{
+                    if (isEmbedded) {{
+                        if (slot && slot.entry) {{
+                            if (scope.onFocusSection) scope.onFocusSection({{ idx: slot.slotIndex || 0 }});
+                        }} else {{
+                            if (scope.onFocusSection) scope.onFocusSection({{ idx: 0 }});
+                        }}
+                        return;
+                    }}
+                    ctrl.openEntryModal(slot);
                 }};
 
                 ctrl.openEntryModal = function (slot) {{
@@ -1988,6 +2218,33 @@ def render_lcg_custom_control_block(
 
                 scope.lcg = ctrl;
                 rebuildSlots();
+                if (isEmbedded) {{
+                    applyCombinedObs(true);
+                    var rootFormNm = (activeConceptMap.root_form && activeConceptMap.root_form.name) || 'LCG WHO Labour Care Guide';
+                    var unsubObs = $rootScope.$on('event:observationUpdated-' + rootFormNm, scheduleLiveSync);
+                    var unsubAdd = $rootScope.$on('event:addMore', scheduleLiveSync);
+                    var unwatchLive = scope.$watch('liveRootObs', function () {{ scheduleLiveSync(); }});
+                    var domEl = scope.formElement && scope.formElement[0];
+                    var domHandler = function () {{ scheduleLiveSync(); }};
+                    if (domEl && domEl.addEventListener) {{
+                        domEl.addEventListener('input', domHandler, true);
+                        domEl.addEventListener('change', domHandler, true);
+                        domEl.addEventListener('click', domHandler, true);
+                    }}
+                    var pollId = $interval(function () {{ applyCombinedObs(false); }}, 450);
+                    scope.$on('$destroy', function () {{
+                        if (syncTimer) $timeout.cancel(syncTimer);
+                        if (unsubObs) unsubObs();
+                        if (unsubAdd) unsubAdd();
+                        if (unwatchLive) unwatchLive();
+                        if (pollId) $interval.cancel(pollId);
+                        if (domEl && domEl.removeEventListener) {{
+                            domEl.removeEventListener('input', domHandler, true);
+                            domEl.removeEventListener('change', domHandler, true);
+                            domEl.removeEventListener('click', domHandler, true);
+                        }}
+                    }});
+                }}
                 ctrl.reload();
             }}
         }};

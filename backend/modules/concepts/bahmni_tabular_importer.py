@@ -732,6 +732,68 @@ def _find_default_dashboard_tab_key(dash_data: Dict[str, Any]) -> str:
     return "general"
 
 
+def remove_dashboard_sections(
+    existing_dashboard_text: str,
+    section_keys: Sequence[str],
+) -> Tuple[Optional[str], List[MergeEntry], int]:
+    """Remove previously injected CM-17 sections from `dashboard.json` when switching to
+    `observations` (inside Consultation -> Observations only) mode.
+
+    Returns `(updated_json_or_None_if_unchanged, entries, removed_count)`.
+    Removes any non-general tab whose `sections` becomes completely empty.
+    """
+    dash_data = json.loads((existing_dashboard_text or "{}").lstrip("\ufeff"))
+    if not isinstance(dash_data, dict):
+        return None, [], 0
+    targets = {str(k) for k in (section_keys or []) if k}
+    if not targets:
+        return None, [], 0
+
+    removed = 0
+    entries: List[MergeEntry] = []
+    empty_tabs: List[str] = []
+    default_tab = _find_default_dashboard_tab_key(dash_data)
+
+    for tab_k, tab_v in list(dash_data.items()):
+        if not isinstance(tab_v, dict):
+            continue
+        secs = tab_v.get("sections")
+        if not isinstance(secs, dict):
+            continue
+        for sk in list(secs.keys()):
+            if sk in targets:
+                del secs[sk]
+                removed += 1
+                entries.append(
+                    MergeEntry(
+                        file="dashboard.json",
+                        key=f"{tab_k}.sections.{sk}",
+                        action="REMOVED",
+                        detail="Moved inside Consultation -> Observations only",
+                    )
+                )
+        if removed > 0 and tab_k != default_tab and len(secs) == 0:
+            empty_tabs.append(tab_k)
+
+    for etk in empty_tabs:
+        del dash_data[etk]
+        entries.append(
+            MergeEntry(
+                file="dashboard.json",
+                key=etk,
+                action="REMOVED",
+                detail="Removed empty external dashboard tab",
+            )
+        )
+
+    if removed == 0:
+        return None, [], 0
+
+    out_text = json.dumps(dash_data, indent=4, ensure_ascii=False) + "\n"
+    json.loads(out_text)
+    return out_text, entries, removed
+
+
 def merge_dashboard_json(
     existing_dashboard_text: str,
     new_sections: Dict[str, Dict[str, Any]],
@@ -1491,7 +1553,10 @@ def run_tabular_import(
             res.tabular_html_path = tab_html_path
 
             _backup_existing_cdc_once()
-            merged_cdc_js, cdc_action = merge_tabular_custom_control_js(running_cdc_js)
+            merged_cdc_js, cdc_action = merge_tabular_custom_control_js(
+                running_cdc_js,
+                schemas=generic_schemas,
+            )
             running_cdc_js = merged_cdc_js
             js_path = os.path.join(cdc_js_dir, "customControl.js")
             _atomic_write_text(js_path, merged_cdc_js)
@@ -1500,7 +1565,7 @@ def run_tabular_import(
                 raise ValueError(f"Generated customControl.js failed JS syntax validation: {js_err}")
             res.custom_control_js_path = js_path
             _log(
-                f"Prepared Interactive Tabular Custom Display Control for {len(generic_schemas)} form(s) "
+                f"Prepared Live Consultation -> Observations Interactive Table Control for {len(generic_schemas)} form(s) "
                 f"(embedded template + views/imnidTabularForm.html + js/customControl.js [{cdc_action}])."
             )
 
@@ -1598,7 +1663,7 @@ def run_tabular_import(
             config_source_description = f"Fetched live over HTTP(S) from {resolved_d}"
         if f_dash is not None:
             existing_dashboard_text = f_dash
-        else:
+        elif (dashboard_tab_placement or "observations").strip().lower() != "observations":
             res.warnings.extend(d_warns)
 
     # 5. Merge into hospital app.json, dashboard.json, and optional formConditions.js
@@ -1630,8 +1695,42 @@ def run_tabular_import(
             res.warnings.append(w)
             _log(f"WARNING: {w}")
 
+    placement_norm = (dashboard_tab_placement or "observations").strip().lower()
+    if placement_norm not in ("observations", "general", "dedicated", "both"):
+        placement_norm = "observations"
+
     if adapted_dashboard:
-        if existing_dashboard_text is not None:
+        if placement_norm == "observations":
+            # Table renders live directly inside Consultation -> Observations; never add external dashboard tab.
+            # If an earlier run previously added these sections to dashboard.json, cleanly remove them.
+            if existing_dashboard_text is not None:
+                cleaned_dash, rm_entries, rm_cnt = remove_dashboard_sections(
+                    existing_dashboard_text,
+                    list(adapted_dashboard.keys()) + (["labourCareGuideInteractive", "labourCareGuideTable"] if lcg_detected else []),
+                )
+                if cleaned_dash is not None and rm_cnt > 0:
+                    b_dash = os.path.join(backup_dir, "dashboard.json")
+                    _atomic_write_text(b_dash, existing_dashboard_text)
+                    res.backup_dashboard_path = b_dash
+                    m_dash = os.path.join(merged_dir, "dashboard.json")
+                    _atomic_write_text(m_dash, cleaned_dash)
+                    res.merged_dashboard_path = m_dash
+                    merge_entries.extend(rm_entries)
+                    _log(
+                        f"Table placement=observations: removed {rm_cnt} old external dashboard section(s) from dashboard.json; "
+                        "live table now displays directly inside Consultation -> Observations."
+                    )
+                else:
+                    _log(
+                        "Table placement=observations: live table displays directly inside Consultation -> Observations "
+                        "(dashboard.json untouched — no external Patient Dashboard tab added)."
+                    )
+            else:
+                _log(
+                    "Table placement=observations: live table displays directly inside Consultation -> Observations "
+                    "(no external Patient Dashboard tab added)."
+                )
+        elif existing_dashboard_text is not None:
             b_dash = os.path.join(backup_dir, "dashboard.json")
             _atomic_write_text(b_dash, existing_dashboard_text)
             res.backup_dashboard_path = b_dash
@@ -1639,7 +1738,7 @@ def run_tabular_import(
             merged_dash_text, dash_e, dash_stats = merge_dashboard_json(
                 existing_dashboard_text,
                 adapted_dashboard,
-                tab_placement=dashboard_tab_placement,
+                tab_placement=placement_norm,
                 dedicated_tab_title=dedicated_tab_title,
             )
             m_dash = os.path.join(merged_dir, "dashboard.json")
@@ -1648,7 +1747,7 @@ def run_tabular_import(
             merge_entries.extend(dash_e)
             _log(
                 f"Merged tabular widget(s) into dashboard.json "
-                f"(placement={dashboard_tab_placement}, added={dash_stats['added']}, "
+                f"(placement={placement_norm}, added={dash_stats['added']}, "
                 f"updated={dash_stats['updated']}, unchanged={dash_stats['unchanged']})"
             )
         else:

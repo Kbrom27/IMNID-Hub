@@ -42,6 +42,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 TABULAR_CONTROL_START_MARKER = "// === IMNID_TABULAR_CONTROL_START ==="
 TABULAR_CONTROL_END_MARKER = "// === IMNID_TABULAR_CONTROL_END ==="
+TABULAR_SCHEMAS_START_MARKER = "// === IMNID_TABULAR_SCHEMAS_START ==="
+TABULAR_SCHEMAS_END_MARKER = "// === IMNID_TABULAR_SCHEMAS_END ==="
 
 _FORMS2_NAMESPACE = uuidlib.UUID("4f86d3c1-8e7b-4f9e-b2c4-19a8f6e2d011")
 _FORM_RESOURCE_DATATYPE = "org.bahmni.customdatatype.datatype.FileSystemStorageDatatype"
@@ -114,7 +116,8 @@ def _rest_request_json(
 
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
     ctx = None
-    if insecure and url.lower().startswith("https://"):
+    if insecure:
+        # Always attach unverified SSL context when insecure=True so http:// -> https:// redirects also work
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -587,10 +590,28 @@ def build_generic_tabular_dashboard_section(
 
 
 # Clean scoped CSS injected once into Bahmni Clinical so native `isTabular: true`
-# tables in Consultation -> Observations scroll horizontally cleanly on their wrapper div,
-# keep readable select/input widths, hide redundant comment clutter, and have crisp borders.
+# tables in Consultation -> Observations scroll horizontally cleanly on their wrapper div
+# (without adding scrollbars to leaf cell `.form-group` divs), keep readable select/input
+# widths, hide redundant comment clutter, and style inline live tables cleanly.
 NATIVE_TABULAR_OBS_CSS = """
-.observations-tab fieldset.leaf-observation-node > div {
+.imnid-obs-inline-table {
+  margin: 8px 10px 12px 10px;
+}
+.imnid-obs-inline-divider {
+  margin-top: 10px;
+  padding: 5px 10px;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-left: 4px solid #0f766e;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0f4c5c;
+}
+.imnid-has-inline-table .concept-set-description {
+  display: none !important;
+}
+.observations-tab fieldset.leaf-observation-node > div:not(.form-group) {
   width: 100%;
   max-width: 100%;
   overflow-x: auto;
@@ -638,6 +659,11 @@ NATIVE_TABULAR_OBS_CSS = """
   vertical-align: top !important;
   background: #ffffff !important;
 }
+.observations-tab table td fieldset.leaf-observation-node > div,
+.observations-tab table td .form-group {
+  overflow: visible !important;
+  margin-bottom: 0 !important;
+}
 .observations-tab fieldset.leaf-observation-node > div > table td .field-value,
 .observations-tab fieldset.leaf-observation-node > div > table td input,
 .observations-tab fieldset.leaf-observation-node > div > table td select,
@@ -674,6 +700,347 @@ NATIVE_TABULAR_OBS_CSS = """
   white-space: nowrap;
 }
 """.strip()
+
+
+def render_obs_inline_runtime_js() -> str:
+    """Return shared ES5 JS runtime helpers embedded into both LCG and Generic Tabular blocks.
+
+    Provides:
+      - `globalThis.__IMNID_CONVERT_LIVE_OBS__(node)`: converts Bahmni 0.93 live Consultation
+        `Observation` / `ObservationNode` / `TabularObservations` / `MultiSelectObservation`
+        models into normalized OpenMRS-shaped obs trees for live table rendering before Save.
+      - `globalThis.__IMNID_COLLECT_OBS_UUIDS__(node, outMap)`: collects UUIDs present in the
+        live form so previously saved encounters merge without duplicating the active encounter.
+      - `globalThis.__IMNID_REGISTER_OBS_TABLE__(entry)`: registers a form (WHO LCG or generic
+        tabular schema) to auto-embed directly inside Consultation -> Observations.
+      - `globalThis.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__()`: installs a single idempotent
+        `$provide.decorator('conceptSetDirective', ...)` on `bahmni.common.conceptSet`
+        (works even in production Bahmni 0.93 where `$compileProvider.debugInfoEnabled(false)`).
+    """
+    return """
+    (function (g) {
+        if (!g) return;
+        function _norm(s) {
+            return String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        }
+        if (!g.__IMNID_OBS_TABLE_REGISTRY__) {
+            g.__IMNID_OBS_TABLE_REGISTRY__ = [];
+        }
+        g.__IMNID_REGISTER_OBS_TABLE__ = function (entry) {
+            if (!entry || !entry.kind) return;
+            var reg = g.__IMNID_OBS_TABLE_REGISTRY__;
+            var normNames = [];
+            var normUuids = [];
+            (entry.names || []).forEach(function (nm) {
+                var n = _norm(nm);
+                if (n && normNames.indexOf(n) === -1) normNames.push(n);
+            });
+            (entry.uuids || []).forEach(function (u) {
+                var nu = _norm(u);
+                if (nu && normUuids.indexOf(nu) === -1) normUuids.push(nu);
+            });
+            var cleanEntry = {
+                kind: entry.kind,
+                title: entry.title || '',
+                names: normNames,
+                uuids: normUuids,
+                conceptMap: entry.conceptMap || null,
+                tableSchema: entry.tableSchema || null
+            };
+            for (var i = 0; i < reg.length; i++) {
+                var ex = reg[i];
+                if (!ex || ex.kind !== cleanEntry.kind) continue;
+                var overlap = false;
+                for (var a = 0; a < normNames.length; a++) {
+                    if (ex.names && ex.names.indexOf(normNames[a]) !== -1) { overlap = true; break; }
+                }
+                if (!overlap) {
+                    for (var b = 0; b < normUuids.length; b++) {
+                        if (ex.uuids && ex.uuids.indexOf(normUuids[b]) !== -1) { overlap = true; break; }
+                    }
+                }
+                if (overlap) {
+                    reg[i] = cleanEntry;
+                    return;
+                }
+            }
+            reg.push(cleanEntry);
+        };
+
+        g.__IMNID_CONVERT_LIVE_OBS__ = function (rootNode) {
+            var seen = [];
+            function normalizeDateVal(v) {
+                if (v instanceof Date) {
+                    return isNaN(v.getTime()) ? null : v.toISOString();
+                }
+                if (typeof v === 'string') {
+                    var s = v.trim();
+                    if (/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}/.test(s)) {
+                        return s.replace(' ', 'T');
+                    }
+                    return s;
+                }
+                return v;
+            }
+            function conv(node) {
+                if (!node || typeof node !== 'object') return null;
+                if (node.voided === true) return null;
+                if (seen.indexOf(node) !== -1) return null;
+                seen.push(node);
+
+                // 1. Bahmni TabularObservations wrapper (isTabularObs === true)
+                if (node.isTabularObs && Array.isArray(node.rows)) {
+                    var rowsOut = [];
+                    for (var r = 0; r < node.rows.length; r++) {
+                        var rowObj = node.rows[r];
+                        var og = rowObj && rowObj.obsGroup;
+                        if (og && og.voided !== true) {
+                            var cr = conv(og);
+                            if (cr) {
+                                if (Array.isArray(cr)) rowsOut = rowsOut.concat(cr);
+                                else rowsOut.push(cr);
+                            }
+                        }
+                    }
+                    return rowsOut;
+                }
+
+                // 2. Bahmni ObservationNode wrapper (isObservationNode === true, e.g. Numeric with abnormal bounds)
+                var conceptObj = node.concept || (node.primaryObs && node.primaryObs.concept) || null;
+                if (node.isObservationNode && node.primaryObs) {
+                    if (node.primaryObs.voided === true) return null;
+                    var pVal = node.primaryObs.value;
+                    if (pVal === undefined || pVal === null || pVal === '') pVal = node.value;
+                    if (pVal === undefined || pVal === null || pVal === '') return null;
+                    return {
+                        uuid: node.primaryObs.uuid || node.uuid || null,
+                        concept: conceptObj,
+                        value: normalizeDateVal(pVal),
+                        obsDatetime: node.primaryObs.observationDateTime || node.observationDateTime || null,
+                        voided: false,
+                        _isLive: true
+                    };
+                }
+
+                // 3. Bahmni MultiSelectObservation wrapper
+                if (node.isMultiSelect && Array.isArray(node.groupMembers)) {
+                    var msOut = [];
+                    for (var m = 0; m < node.groupMembers.length; m++) {
+                        var cm = conv(node.groupMembers[m]);
+                        if (cm) {
+                            if (Array.isArray(cm)) msOut = msOut.concat(cm);
+                            else msOut.push(cm);
+                        }
+                    }
+                    return msOut;
+                }
+
+                // 4. ConvSet / Group Observation
+                if (Array.isArray(node.groupMembers) && node.groupMembers.length > 0) {
+                    var kids = [];
+                    for (var i = 0; i < node.groupMembers.length; i++) {
+                        var ch = node.groupMembers[i];
+                        if (!ch || ch.voided === true) continue;
+                        var cch = conv(ch);
+                        if (!cch) continue;
+                        if (Array.isArray(cch)) {
+                            for (var k = 0; k < cch.length; k++) kids.push(cch[k]);
+                        } else {
+                            kids.push(cch);
+                        }
+                    }
+                    return {
+                        uuid: node.uuid || null,
+                        concept: conceptObj,
+                        obsDatetime: node.observationDateTime || node.obsDatetime || null,
+                        voided: false,
+                        groupMembers: kids,
+                        _isLive: true
+                    };
+                }
+
+                // 5. Leaf Observation
+                var val = node.value;
+                if (val === undefined || val === null || val === '') return null;
+                return {
+                    uuid: node.uuid || null,
+                    concept: conceptObj,
+                    value: normalizeDateVal(val),
+                    obsDatetime: node.observationDateTime || node.obsDatetime || null,
+                    voided: false,
+                    _isLive: true
+                };
+            }
+            return conv(rootNode);
+        };
+
+        g.__IMNID_COLLECT_OBS_UUIDS__ = function (node, outMap) {
+            var map = outMap || {};
+            function walk(n) {
+                if (!n || typeof n !== 'object') return;
+                if (n.uuid) map[String(n.uuid).trim().toLowerCase()] = true;
+                if (Array.isArray(n.groupMembers)) {
+                    for (var i = 0; i < n.groupMembers.length; i++) walk(n.groupMembers[i]);
+                }
+            }
+            if (Array.isArray(node)) {
+                for (var j = 0; j < node.length; j++) walk(node[j]);
+            } else {
+                walk(node);
+            }
+            return map;
+        };
+
+        g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__ = function () {
+            if (g.__IMNID_CONCEPT_SET_DECORATED__) return;
+            if (typeof angular === 'undefined') return;
+            var csMod;
+            try {
+                csMod = angular.module('bahmni.common.conceptSet');
+            } catch (e) {
+                return;
+            }
+            g.__IMNID_CONCEPT_SET_DECORATED__ = true;
+            csMod.config(['$provide', function ($provide) {
+                $provide.decorator('conceptSetDirective', ['$delegate', '$compile', '$timeout', function ($delegate, $compile, $timeout) {
+                    var directive = $delegate[0];
+                    var origCompile = directive.compile;
+                    var origLink = directive.link;
+                    directive.compile = function () {
+                        var compiledLink = origCompile ? origCompile.apply(this, arguments) : origLink;
+                        return function (scope, element, attrs, ctrl, transclude) {
+                            if (typeof compiledLink === 'function') {
+                                compiledLink.apply(this, arguments);
+                            } else if (compiledLink && typeof compiledLink.post === 'function') {
+                                compiledLink.post.apply(this, arguments);
+                            }
+
+                            var mounted = false;
+                            var embedScope = null;
+
+                            function findMatch() {
+                                var reg = g.__IMNID_OBS_TABLE_REGISTRY__ || [];
+                                if (!reg.length) return null;
+                                var cNames = [];
+                                var cUuids = [];
+                                if (scope.conceptSetName) cNames.push(_norm(scope.conceptSetName));
+                                if (scope.rootObservation && scope.rootObservation.concept) {
+                                    var rc = scope.rootObservation.concept;
+                                    if (rc.uuid) cUuids.push(_norm(rc.uuid));
+                                    if (rc.name) cNames.push(_norm(typeof rc.name === 'object' ? rc.name.name : rc.name));
+                                    if (rc.shortName) cNames.push(_norm(rc.shortName));
+                                    if (rc.display) cNames.push(_norm(rc.display));
+                                }
+                                for (var i = 0; i < reg.length; i++) {
+                                    var e = reg[i];
+                                    if (!e) continue;
+                                    for (var u = 0; u < cUuids.length; u++) {
+                                        if (e.uuids && e.uuids.indexOf(cUuids[u]) !== -1) return e;
+                                    }
+                                    for (var n = 0; n < cNames.length; n++) {
+                                        if (e.names && e.names.indexOf(cNames[n]) !== -1) return e;
+                                    }
+                                }
+                                return null;
+                            }
+
+                            function mountInlineTable() {
+                                if (mounted) return;
+                                var entry = findMatch();
+                                if (!entry) return;
+                                mounted = true;
+                                element.addClass('imnid-has-inline-table');
+
+                                embedScope = scope.$new();
+                                embedScope.imnidPatient = scope.patient;
+                                embedScope.imnidLiveRootObs = scope.rootObservation;
+                                embedScope.imnidLiveObsList = scope.observations;
+                                embedScope.imnidFormElement = element;
+                                embedScope.imnidConfig = entry.kind === 'lcg'
+                                    ? {
+                                        title: entry.title || 'WHO Labour Care Guide',
+                                        conceptMap: angular.copy(entry.conceptMap),
+                                        embedMode: 'observations'
+                                    }
+                                    : {
+                                        title: entry.title || (entry.tableSchema && entry.tableSchema.title) || 'Tabular Form',
+                                        tableSchema: angular.copy(entry.tableSchema),
+                                        embedMode: 'observations'
+                                    };
+
+                                embedScope.imnidAddSection = function () {
+                                    $timeout(function () {
+                                        try {
+                                            var rootEl = element && element[0];
+                                            if (!rootEl) return;
+                                            var btns = rootEl.querySelectorAll('form button.add-more-btn');
+                                            if (btns && btns.length > 0) {
+                                                btns[btns.length - 1].click();
+                                                $timeout(function () {
+                                                    var sections = rootEl.querySelectorAll('form fieldset.hasLegend, form table tbody tr');
+                                                    if (sections && sections.length > 0 && sections[sections.length - 1].scrollIntoView) {
+                                                        sections[sections.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                                    }
+                                                }, 180);
+                                            }
+                                        } catch (err) { /* ignore */ }
+                                    }, 0);
+                                };
+
+                                embedScope.imnidFocusSection = function (sectionIdx) {
+                                    try {
+                                        var rootEl = element && element[0];
+                                        if (!rootEl) return;
+                                        var idx = Number(sectionIdx) || 0;
+                                        var targets = rootEl.querySelectorAll('form fieldset.hasLegend');
+                                        var target = (targets && targets[idx]) || (targets && targets[targets.length - 1]);
+                                        if (!target) {
+                                            var rows = rootEl.querySelectorAll('form table tbody tr');
+                                            target = (rows && rows[idx]) || (rows && rows[rows.length - 1]);
+                                        }
+                                        if (target && target.scrollIntoView) {
+                                            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                        }
+                                    } catch (err) { /* ignore */ }
+                                };
+
+                                var dirTag = entry.kind === 'lcg'
+                                    ? '<who-labour-care-guide patient="imnidPatient" config="imnidConfig" live-root-obs="imnidLiveRootObs" live-obs-list="imnidLiveObsList" form-element="imnidFormElement" on-add-section="imnidAddSection()" on-focus-section="imnidFocusSection(idx)"></who-labour-care-guide>'
+                                    : '<imnid-tabular-form patient="imnidPatient" config="imnidConfig" live-root-obs="imnidLiveRootObs" live-obs-list="imnidLiveObsList" form-element="imnidFormElement" on-add-section="imnidAddSection()" on-focus-section="imnidFocusSection(idx)"></imnid-tabular-form>';
+                                var hostHtml = '<div class="imnid-obs-inline-table">' + dirTag + '<div class="imnid-obs-inline-divider">Form Entry Fields &mdash; values entered below update the live table above immediately</div></div>';
+                                element.prepend($compile(hostHtml)(embedScope));
+                            }
+
+                            mountInlineTable();
+
+                            var unwatchRoot = scope.$watch('rootObservation', function (nv) {
+                                if (!mounted && nv) mountInlineTable();
+                                if (embedScope) embedScope.imnidLiveRootObs = nv;
+                            });
+                            var unwatchPatient = scope.$watch('patient', function (nv) {
+                                if (embedScope) embedScope.imnidPatient = nv;
+                            });
+                            var unwatchObs = scope.$watch('observations', function (nv) {
+                                if (embedScope) embedScope.imnidLiveObsList = nv;
+                            });
+
+                            scope.$on('$destroy', function () {
+                                if (unwatchRoot) unwatchRoot();
+                                if (unwatchPatient) unwatchPatient();
+                                if (unwatchObs) unwatchObs();
+                                if (embedScope) {
+                                    try { embedScope.$destroy(); } catch (e) { /* ignore */ }
+                                    embedScope = null;
+                                }
+                            });
+                        };
+                    };
+                    return $delegate;
+                }]);
+            }]);
+        };
+    })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));
+    """.strip()
 
 
 def render_generic_tabular_html_template() -> str:
@@ -892,25 +1259,32 @@ def render_generic_tabular_html_template() -> str:
     <div>
       <h3 class="imnid-tab-title">{{tab.schema.title || tab.schema.formName}}</h3>
       <div class="imnid-tab-subtitle">
+        <span ng-if="tab.isEmbedded" style="display:inline-block;padding:1px 6px;border-radius:999px;background:#ccfbf1;color:#0f766e;font-weight:700;margin-right:4px;">Live in Form</span>
         Interactive Tabular Chart &bull; {{tab.entries.length}} entry(ies) recorded
         <span ng-if="tab.patientName">&bull; {{tab.patientName}}</span>
       </div>
     </div>
     <div class="imnid-tab-actions">
-      <button type="button" class="imnid-tab-btn imnid-tab-btn-primary" ng-click="tab.openEntryModal(null)" ng-disabled="tab.loading || tab.saving">
+      <button type="button" class="imnid-tab-btn imnid-tab-btn-primary" ng-if="tab.isEmbedded" ng-click="tab.triggerAddSection()">
+        + Add Row
+      </button>
+      <button type="button" class="imnid-tab-btn imnid-tab-btn-primary" ng-if="!tab.isEmbedded" ng-click="tab.openEntryModal(null)" ng-disabled="tab.loading || tab.saving">
         + Add Entry
       </button>
-      <button type="button" class="imnid-tab-btn" ng-if="tab.schema.headerFields && tab.schema.headerFields.length > 0" ng-click="tab.openHeaderModal()" ng-disabled="tab.loading || tab.saving">
+      <button type="button" class="imnid-tab-btn" ng-if="!tab.isEmbedded && tab.schema.headerFields && tab.schema.headerFields.length > 0" ng-click="tab.openHeaderModal()" ng-disabled="tab.loading || tab.saving">
         Edit Header
       </button>
       <button type="button" class="imnid-tab-btn" ng-click="tab.toggleOrientation()">
         {{tab.orientation === 'flowsheet' ? 'Switch to Rows Table' : 'Switch to Flowsheet Grid'}}
       </button>
-      <button type="button" class="imnid-tab-btn" ng-click="tab.reload()" ng-disabled="tab.loading">
+      <button type="button" class="imnid-tab-btn" ng-if="!tab.isEmbedded" ng-click="tab.reload()" ng-disabled="tab.loading">
         Refresh
       </button>
       <button type="button" class="imnid-tab-btn" ng-click="tab.printChart()">
         Print
+      </button>
+      <button type="button" class="imnid-tab-btn" ng-if="tab.isEmbedded" ng-click="tab.collapsed = !tab.collapsed">
+        {{tab.collapsed ? 'Show Table' : 'Hide Table'}}
       </button>
     </div>
   </div>
@@ -918,6 +1292,7 @@ def render_generic_tabular_html_template() -> str:
   <div class="imnid-tab-banner imnid-tab-banner-ok" ng-if="tab.statusMessage">{{tab.statusMessage}}</div>
   <div class="imnid-tab-banner imnid-tab-banner-err" ng-if="tab.errorMessage">{{tab.errorMessage}}</div>
 
+  <div ng-show="!tab.collapsed">
   <!-- Optional Header Info -->
   <div class="imnid-tab-header-grid" ng-if="tab.schema.headerFields && tab.schema.headerFields.length > 0">
     <div ng-repeat="hf in tab.schema.headerFields track by hf.key">
@@ -926,28 +1301,30 @@ def render_generic_tabular_html_template() -> str:
     </div>
   </div>
 
-  <!-- Empty state -->
-  <div class="imnid-tab-empty" ng-if="!tab.loading && tab.entries.length === 0">
+  <!-- Empty state (standalone dashboard mode only; embedded mode always renders the table immediately) -->
+  <div class="imnid-tab-empty" ng-if="!tab.isEmbedded && !tab.loading && tab.entries.length === 0">
     No entries recorded yet for <strong>{{tab.schema.title || tab.schema.formName}}</strong>.
     Click <strong>+ Add Entry</strong> above (or record in Consultation &rarr; Observations) to populate this table.
   </div>
 
   <!-- VIEW 1: Flowsheet Grid (Parameters as Rows x Entries as Columns) -->
-  <div class="imnid-tab-wrap" ng-if="tab.entries.length > 0 && tab.orientation === 'flowsheet'">
+  <div class="imnid-tab-wrap" ng-if="(tab.entries.length > 0 || tab.isEmbedded) && tab.orientation === 'flowsheet'">
     <table class="imnid-tab-table">
       <thead>
         <tr>
           <th class="imnid-tab-sticky-col" style="background:#0f4c5c !important;color:#ffffff !important;">Parameter</th>
           <th ng-repeat="entry in tab.entries track by entry.uid" class="imnid-tab-cell-click"
-              title="Click to edit entry #{{$index + 1}}" ng-click="tab.openEntryModal(entry)">
+              title="{{tab.isEmbedded ? 'Click to jump to entry #' + ($index + 1) : 'Click to edit entry #' + ($index + 1)}}"
+              ng-click="tab.handleEntryClick(entry, $index)">
             #{{$index + 1}}<br/>
             <span style="font-weight:400;font-size:10px;">{{tab.formatEntryHeader(entry)}}</span>
           </th>
+          <th ng-if="tab.entries.length === 0" class="imnid-tab-cell-click">#1<br/><span style="font-weight:400;font-size:10px;">Live</span></th>
         </tr>
       </thead>
       <tbody>
         <tr ng-repeat-start="grp in tab.columnGroups track by grp.name" class="imnid-tab-sec-hdr" ng-if="grp.name">
-          <td colspan="{{tab.entries.length + 1}}">{{grp.name}}</td>
+          <td colspan="{{(tab.entries.length || 1) + 1}}">{{grp.name}}</td>
         </tr>
         <tr ng-repeat="col in grp.columns track by col.key" ng-repeat-end="false">
           <td class="imnid-tab-sticky-col">
@@ -957,12 +1334,13 @@ def render_generic_tabular_html_template() -> str:
           <td ng-repeat="entry in tab.entries track by entry.uid"
               class="imnid-tab-cell-click"
               ng-class="{'imnid-tab-cell-alert': entry.alerts[col.key]}"
-              title="{{entry.alerts[col.key] || 'Click to edit'}}"
-              ng-click="tab.openEntryModal(entry)">
+              title="{{entry.alerts[col.key] || (tab.isEmbedded ? 'Click to jump to fields' : 'Click to edit')}}"
+              ng-click="tab.handleEntryClick(entry, $index)">
             <span ng-if="entry.display[col.key]" ng-class="{'imnid-tab-alert-pill': entry.alerts[col.key]}">
               {{entry.display[col.key]}}
             </span>
           </td>
+          <td ng-if="tab.entries.length === 0" style="text-align:center;color:#94a3b8;">&mdash;</td>
         </tr>
         <tr ng-repeat-end ng-if="false"></tr>
       </tbody>
@@ -970,7 +1348,7 @@ def render_generic_tabular_html_template() -> str:
   </div>
 
   <!-- VIEW 2: Spreadsheet Table (Entries as Rows x Parameters as Columns) -->
-  <div class="imnid-tab-wrap" ng-if="tab.entries.length > 0 && tab.orientation !== 'flowsheet'">
+  <div class="imnid-tab-wrap" ng-if="(tab.entries.length > 0 || tab.isEmbedded) && tab.orientation !== 'flowsheet'">
     <table class="imnid-tab-table">
       <thead>
         <tr>
@@ -980,13 +1358,18 @@ def render_generic_tabular_html_template() -> str:
             {{col.shortName || col.name}}
             <span ng-if="col.units" style="font-weight:400;opacity:0.85;">({{col.units}})</span>
           </th>
-          <th style="width:74px;">Action</th>
+          <th style="width:74px;" ng-if="!tab.isEmbedded">Action</th>
         </tr>
       </thead>
       <tbody>
-        <tr ng-repeat="entry in tab.entries track by entry.uid">
+        <tr ng-if="tab.entries.length === 0">
+          <td colspan="{{tab.schema.columns.length + (tab.isEmbedded ? 2 : 3)}}" style="text-align:center;color:#64748b;padding:12px;">
+            Enter values in the form fields below &mdash; this table updates automatically as you type.
+          </td>
+        </tr>
+        <tr ng-repeat="entry in tab.entries track by entry.uid" ng-click="tab.isEmbedded && tab.handleEntryClick(entry, $index)" style="{{tab.isEmbedded ? 'cursor:pointer;' : ''}}">
           <td style="font-weight:700;text-align:center;">{{$index + 1}}</td>
-          <td style="white-space:nowrap;">{{tab.formatEntryHeader(entry)}}</td>
+          <td style="white-space:nowrap;">{{tab.formatEntryHeader(entry) || 'Live'}}</td>
           <td ng-repeat="col in tab.schema.columns track by col.key"
               ng-class="{'imnid-tab-cell-alert': entry.alerts[col.key]}"
               title="{{entry.alerts[col.key] || ''}}">
@@ -994,7 +1377,7 @@ def render_generic_tabular_html_template() -> str:
               {{entry.display[col.key]}}
             </span>
           </td>
-          <td>
+          <td ng-if="!tab.isEmbedded">
             <button type="button" class="imnid-tab-btn" style="padding:2px 7px;font-size:11px;" ng-click="tab.openEntryModal(entry)">
               Edit
             </button>
@@ -1002,6 +1385,7 @@ def render_generic_tabular_html_template() -> str:
         </tr>
       </tbody>
     </table>
+  </div>
   </div>
 
   <!-- Add / Edit Entry Modal -->
@@ -1098,6 +1482,7 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
     ver = template_version or datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     tpl_json = json.dumps(render_generic_tabular_html_template(), ensure_ascii=False)
     css_json = json.dumps(NATIVE_TABULAR_OBS_CSS, ensure_ascii=False)
+    inline_runtime_js = render_obs_inline_runtime_js()
     return f"""{TABULAR_CONTROL_START_MARKER}
 ;(function () {{
     'use strict';
@@ -1107,13 +1492,20 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
     var IMNID_NATIVE_TABULAR_OBS_CSS = {css_json};
 
     // Inject crisp horizontal-scroll styling once for Bahmni native Observations isTabular tables
-    if (typeof document !== 'undefined' && document.head && !document.getElementById('imnid-tabular-obs-css')) {{
-        var st = document.createElement('style');
-        st.id = 'imnid-tabular-obs-css';
-        st.type = 'text/css';
-        st.appendChild(document.createTextNode(IMNID_NATIVE_TABULAR_OBS_CSS));
-        document.head.appendChild(st);
+    if (typeof document !== 'undefined' && document.head) {{
+        var existingSt = document.getElementById('imnid-tabular-obs-css');
+        if (existingSt) {{
+            existingSt.textContent = IMNID_NATIVE_TABULAR_OBS_CSS;
+        }} else {{
+            var st = document.createElement('style');
+            st.id = 'imnid-tabular-obs-css';
+            st.type = 'text/css';
+            st.appendChild(document.createTextNode(IMNID_NATIVE_TABULAR_OBS_CSS));
+            document.head.appendChild(st);
+        }}
     }}
+
+    {inline_runtime_js}
 
     function normStr(s) {{
         return String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -1306,6 +1698,7 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
             }});
             entries.push({{
                 uid: node.uuid || ('row_' + entries.length),
+                origIndex: entries.length,
                 obsUuid: node.uuid || null,
                 encounterUuid: (node.encounter && node.encounter.uuid) || encUuid || null,
                 obsDatetime: tsRaw || node.obsDatetime || '',
@@ -1368,7 +1761,12 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
         }}
 
         (obsList || []).forEach(function (o) {{ visitNode(o, null); }});
-        entries.sort(function (a, b) {{ return (a.obsTimeMs || 0) - (b.obsTimeMs || 0); }});
+        entries.sort(function (a, b) {{
+            var am = a.obsTimeMs || Number.MAX_SAFE_INTEGER;
+            var bm = b.obsTimeMs || Number.MAX_SAFE_INTEGER;
+            if (am !== bm) return am - bm;
+            return (a.origIndex || 0) - (b.origIndex || 0);
+        }});
 
         return {{
             headerValues: headerValues,
@@ -1378,13 +1776,41 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
         }};
     }}
 
-    if (typeof globalThis !== 'undefined') {{
-        globalThis.__IMNID_TABULAR_ENGINE__ = {{
+    var _g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : null);
+    if (_g) {{
+        _g.__IMNID_TABULAR_ENGINE__ = {{
             version: IMNID_TABULAR_VERSION,
             evaluateColumnAlert: evaluateColumnAlert,
             formatDisplayVal: formatDisplayVal,
-            parseObsTreeToTabularData: parseObsTreeToTabularData
+            parseObsTreeToTabularData: parseObsTreeToTabularData,
+            convertLiveObs: _g.__IMNID_CONVERT_LIVE_OBS__
         }};
+    }}
+
+    // Register any tabular schemas persisted in window.__IMNID_TABULAR_SCHEMA_MAP__
+    function registerPersistedTabularSchemas() {{
+        if (!_g || !_g.__IMNID_REGISTER_OBS_TABLE__) return;
+        var smap = _g.__IMNID_TABULAR_SCHEMA_MAP__ || {{}};
+        Object.keys(smap).forEach(function (k) {{
+            var sc = smap[k];
+            if (!sc || typeof sc !== 'object') return;
+            var nms = [];
+            if (sc.formName) nms.push(sc.formName);
+            if (sc.title) nms.push(sc.title);
+            var uids = [];
+            if (sc.formUuid) uids.push(sc.formUuid);
+            _g.__IMNID_REGISTER_OBS_TABLE__({{
+                kind: 'tabular',
+                title: sc.title || sc.formName || 'Tabular Form',
+                names: nms,
+                uuids: uids,
+                tableSchema: sc
+            }});
+        }});
+    }}
+    registerPersistedTabularSchemas();
+    if (_g && _g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__) {{
+        _g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__();
     }}
 
     if (typeof angular === 'undefined') return;
@@ -1396,19 +1822,28 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
         mod = angular.module('bahmni.common.displaycontrol.custom', []);
     }}
 
-    mod.directive('imnidTabularForm', ['$http', '$q', '$window', '$location', function ($http, $q, $window, $location) {{
+    mod.directive('imnidTabularForm', ['$http', '$q', '$window', '$location', '$rootScope', '$timeout', '$interval', function ($http, $q, $window, $location, $rootScope, $timeout, $interval) {{
         return {{
             restrict: 'E',
             scope: {{
                 patient: '=?',
                 config: '=?',
-                visitUuid: '=?'
+                visitUuid: '=?',
+                liveRootObs: '=?',
+                liveObsList: '=?',
+                formElement: '=?',
+                onAddSection: '&?',
+                onFocusSection: '&?'
             }},
             template: IMNID_TABULAR_TEMPLATE_HTML,
             link: function (scope) {{
                 var cfg = scope.config || (scope.$parent && scope.$parent.config) ||
                     (scope.$parent && scope.$parent.section && scope.$parent.section.config) || {{}};
                 var schema = angular.copy(cfg.tableSchema || {{ title: cfg.title || 'Tabular Form', columns: [], headerFields: [] }});
+                var isEmbedded = cfg.embedMode === 'observations';
+                var savedServerObs = [];
+                var lastLiveFingerprint = '';
+                var syncTimer = null;
 
                 // Group columns by section (preserving order)
                 var colGroups = [];
@@ -1426,6 +1861,8 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
                     schema: schema,
                     columnGroups: colGroups,
                     orientation: schema.defaultOrientation || 'rows',
+                    isEmbedded: isEmbedded,
+                    collapsed: false,
                     loading: false,
                     saving: false,
                     statusMessage: '',
@@ -1569,16 +2006,84 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
                                 }});
                             }});
                         }});
-                        var parsed = parseObsTreeToTabularData(combined, schema);
-                        ctrl.headerValues = parsed.headerValues;
-                        ctrl.headerDisplay = parsed.headerDisplay;
-                        ctrl.headerObsUuids = parsed.headerObsUuids;
-                        ctrl.entries = parsed.entries;
+                        savedServerObs = combined;
+                        applyCombinedObs(true);
                     }}, function (err) {{
-                        ctrl.errorMessage = 'Failed to load observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
+                        if (!isEmbedded) {{
+                            ctrl.errorMessage = 'Failed to load observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
+                        }} else {{
+                            applyCombinedObs(true);
+                        }}
                     }}).finally(function () {{
                         ctrl.loading = false;
                     }});
+                }};
+
+                function applyCombinedObs(force) {{
+                    var combined = [];
+                    var liveConverted = null;
+                    var liveUuids = {{}};
+                    if (isEmbedded && scope.liveRootObs && _g && _g.__IMNID_CONVERT_LIVE_OBS__) {{
+                        liveConverted = _g.__IMNID_CONVERT_LIVE_OBS__(scope.liveRootObs);
+                        if (liveConverted && _g.__IMNID_COLLECT_OBS_UUIDS__) {{
+                            _g.__IMNID_COLLECT_OBS_UUIDS__(liveConverted, liveUuids);
+                        }}
+                    }}
+                    (savedServerObs || []).forEach(function (so) {{
+                        if (!so) return;
+                        var su = so.uuid ? String(so.uuid).trim().toLowerCase() : '';
+                        if (su && liveUuids[su]) return;
+                        if (Array.isArray(so.groupMembers) && so.groupMembers.length) {{
+                            var filteredGms = so.groupMembers.filter(function (gm) {{
+                                var gmu = gm && gm.uuid ? String(gm.uuid).trim().toLowerCase() : '';
+                                return !(gmu && liveUuids[gmu]);
+                            }});
+                            if (filteredGms.length !== so.groupMembers.length) {{
+                                if (filteredGms.length === 0) return;
+                                var copySo = angular.extend({{}}, so, {{ groupMembers: filteredGms }});
+                                combined.push(copySo);
+                                return;
+                            }}
+                        }}
+                        combined.push(so);
+                    }});
+                    if (liveConverted) combined.push(liveConverted);
+
+                    var parsed = parseObsTreeToTabularData(combined, schema);
+                    var fp = '';
+                    try {{
+                        fp = JSON.stringify({{ h: parsed.headerDisplay, e: parsed.entries.map(function (x) {{ return [x.obsDatetime, x.display]; }}) }});
+                    }} catch (e) {{
+                        fp = String(Date.now());
+                    }}
+                    if (!force && fp === lastLiveFingerprint) return;
+                    lastLiveFingerprint = fp;
+                    ctrl.patientName = getPatientDisplay();
+                    ctrl.headerValues = parsed.headerValues;
+                    ctrl.headerDisplay = parsed.headerDisplay;
+                    ctrl.headerObsUuids = parsed.headerObsUuids;
+                    ctrl.entries = parsed.entries;
+                }}
+
+                function scheduleLiveSync() {{
+                    if (!isEmbedded) return;
+                    if (syncTimer) $timeout.cancel(syncTimer);
+                    syncTimer = $timeout(function () {{
+                        syncTimer = null;
+                        applyCombinedObs(false);
+                    }}, 110);
+                }}
+
+                ctrl.triggerAddSection = function () {{
+                    if (scope.onAddSection) scope.onAddSection();
+                }};
+
+                ctrl.handleEntryClick = function (entry, idx) {{
+                    if (isEmbedded) {{
+                        if (scope.onFocusSection) scope.onFocusSection({{ idx: idx }});
+                        return;
+                    }}
+                    ctrl.openEntryModal(entry);
                 }};
 
                 ctrl.openEntryModal = function (entry) {{
@@ -1845,6 +2350,32 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
                 ctrl.printChart = function () {{ $window.print(); }};
 
                 scope.tab = ctrl;
+                if (isEmbedded) {{
+                    applyCombinedObs(true);
+                    var unsubObs = $rootScope.$on('event:observationUpdated-' + (schema.formName || ''), scheduleLiveSync);
+                    var unsubAdd = $rootScope.$on('event:addMore', scheduleLiveSync);
+                    var unwatchLive = scope.$watch('liveRootObs', function () {{ scheduleLiveSync(); }});
+                    var domEl = scope.formElement && scope.formElement[0];
+                    var domHandler = function () {{ scheduleLiveSync(); }};
+                    if (domEl && domEl.addEventListener) {{
+                        domEl.addEventListener('input', domHandler, true);
+                        domEl.addEventListener('change', domHandler, true);
+                        domEl.addEventListener('click', domHandler, true);
+                    }}
+                    var pollId = $interval(function () {{ applyCombinedObs(false); }}, 450);
+                    scope.$on('$destroy', function () {{
+                        if (syncTimer) $timeout.cancel(syncTimer);
+                        if (unsubObs) unsubObs();
+                        if (unsubAdd) unsubAdd();
+                        if (unwatchLive) unwatchLive();
+                        if (pollId) $interval.cancel(pollId);
+                        if (domEl && domEl.removeEventListener) {{
+                            domEl.removeEventListener('input', domHandler, true);
+                            domEl.removeEventListener('change', domHandler, true);
+                            domEl.removeEventListener('click', domHandler, true);
+                        }}
+                    }});
+                }}
                 ctrl.reload();
             }}
         }};
@@ -1854,28 +2385,114 @@ def render_generic_tabular_control_block(template_version: Optional[str] = None)
 """
 
 
+def _extract_existing_tabular_schemas(js_text: str) -> Dict[str, Dict[str, Any]]:
+    """Extract persisted generic tabular schemas from `IMNID_TABULAR_SCHEMAS_START..END`."""
+    if not js_text:
+        return {}
+    pat = re.compile(
+        re.escape(TABULAR_SCHEMAS_START_MARKER) + r"(.*?)" + re.escape(TABULAR_SCHEMAS_END_MARKER),
+        re.S,
+    )
+    m = pat.search(js_text)
+    if not m:
+        return {}
+    body = m.group(1)
+    jm = re.search(r"var\s+schemas\s*=\s*(\{.*?\});", body, re.S)
+    if not jm:
+        return {}
+    try:
+        parsed = json.loads(jm.group(1))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def render_tabular_schemas_block(schemas_map: Dict[str, Dict[str, Any]]) -> str:
+    """Render marker-wrapped schema registry JS block for live embedded Consultation -> Observations tables."""
+    payload = json.dumps(schemas_map, indent=2, ensure_ascii=False)
+    return f"""{TABULAR_SCHEMAS_START_MARKER}
+;(function () {{
+    'use strict';
+    var _g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : null);
+    if (!_g) return;
+    var schemas = {payload};
+    _g.__IMNID_TABULAR_SCHEMA_MAP__ = _g.__IMNID_TABULAR_SCHEMA_MAP__ || {{}};
+    Object.keys(schemas).forEach(function (k) {{
+        var sc = schemas[k];
+        if (!sc || typeof sc !== 'object') return;
+        _g.__IMNID_TABULAR_SCHEMA_MAP__[k] = sc;
+        if (_g.__IMNID_REGISTER_OBS_TABLE__) {{
+            var nms = [];
+            if (sc.formName) nms.push(sc.formName);
+            if (sc.title) nms.push(sc.title);
+            var uids = [];
+            if (sc.formUuid) uids.push(sc.formUuid);
+            _g.__IMNID_REGISTER_OBS_TABLE__({{
+                kind: 'tabular',
+                title: sc.title || sc.formName || 'Tabular Form',
+                names: nms,
+                uuids: uids,
+                tableSchema: sc
+            }});
+        }}
+    }});
+    if (_g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__) {{
+        _g.__IMNID_ENSURE_CONCEPT_SET_DECORATOR__();
+    }}
+}})();
+{TABULAR_SCHEMAS_END_MARKER}
+"""
+
+
 def merge_tabular_custom_control_js(
     existing_js: Optional[str],
     template_version: Optional[str] = None,
+    schemas: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[str, str]:
-    """Idempotently merge the generalized `<imnid-tabular-form>` directive + native table CSS into
-    `customDisplayControl/js/customControl.js`, preserving ALL existing hospital code AND WHO LCG code."""
+    """Idempotently merge the generalized `<imnid-tabular-form>` directive + persisted form schemas +
+    native table CSS into `customDisplayControl/js/customControl.js`, preserving ALL existing hospital
+    code AND WHO LCG code."""
     block = render_generic_tabular_control_block(template_version=template_version)
-    if not existing_js or not existing_js.strip():
-        return "'use strict';\n\n" + block, "CREATED"
+    cleaned = (existing_js or "").lstrip("\ufeff")
 
-    cleaned = existing_js.lstrip("\ufeff")
-    pattern = re.compile(
+    merged_schemas = _extract_existing_tabular_schemas(cleaned)
+    for sc in (schemas or []):
+        if isinstance(sc, dict) and (sc.get("formName") or sc.get("title")):
+            skey = _norm_key(sc.get("formName") or sc.get("title"))
+            if skey:
+                merged_schemas[skey] = copy.deepcopy(sc)
+    schemas_block = render_tabular_schemas_block(merged_schemas) if merged_schemas else ""
+
+    if not cleaned.strip():
+        out = "'use strict';\n\n" + block
+        if schemas_block:
+            out = out.rstrip("\n") + "\n\n" + schemas_block
+        return out, "CREATED"
+
+    ctrl_pat = re.compile(
         re.escape(TABULAR_CONTROL_START_MARKER) + r".*?" + re.escape(TABULAR_CONTROL_END_MARKER) + r"\s*",
         re.S,
     )
-    if pattern.search(cleaned):
-        updated = pattern.sub(lambda _m: block, cleaned, count=1)
-        if not updated.endswith("\n"):
-            updated += "\n"
-        return updated, "UPDATED"
+    if ctrl_pat.search(cleaned):
+        updated = ctrl_pat.sub(lambda _m: block, cleaned, count=1)
+        action = "UPDATED"
+    else:
+        updated = cleaned.rstrip("\n") + "\n\n" + block
+        action = "ADDED"
 
-    return cleaned.rstrip("\n") + "\n\n" + block, "ADDED"
+    if schemas_block:
+        sc_pat = re.compile(
+            re.escape(TABULAR_SCHEMAS_START_MARKER) + r".*?" + re.escape(TABULAR_SCHEMAS_END_MARKER) + r"\s*",
+            re.S,
+        )
+        if sc_pat.search(updated):
+            updated = sc_pat.sub(lambda _m: schemas_block, updated, count=1)
+        else:
+            updated = updated.rstrip("\n") + "\n\n" + schemas_block
+
+    if not updated.endswith("\n"):
+        updated += "\n"
+    return updated, action
 
 
 # ---------------------------------------------------------------------------

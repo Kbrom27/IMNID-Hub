@@ -513,6 +513,269 @@ console.log(JSON.stringify({
         self.assertFalse(pub2["published"])
         self.assertIn("not installed", pub2["reason"])
 
+    def test_live_consultation_obs_conversion_and_decorator_node_vm(self):
+        """Verify live Bahmni 0.93 Consultation -> Observations conversion (ObservationNode,
+        TabularObservations + hidden duplicate siblings, coded shortName answers, partial
+        unsaved rows without time, empty/voided rows) AND single conceptSetDirective decorator."""
+        from backend.modules.concepts import bahmni_tabular_builder as TB
+
+        cmap = LCG.resolve_lcg_concept_map()
+        js_lcg, _ = LCG.merge_custom_control_js(None, cmap, template_version="20261214_obs")
+        schema_a = {
+            "title": "APH Chart",
+            "formName": "APH CHART",
+            "formUuid": "aaaa-1111",
+            "rowSetName": "APH CHART Section",
+            "rowSetUuid": "aaaa-2222",
+            "timeColumnKey": "obs_time",
+            "defaultOrientation": "rows",
+            "headerFields": [],
+            "columns": [
+                {"key": "obs_time", "name": "Obs Time", "shortName": "Time", "uuid": "aaaa-3333", "datatype": "Datetime"},
+                {"key": "bp_sys", "name": "Systolic BP", "shortName": "SBP", "uuid": "aaaa-4444", "datatype": "Numeric", "hiNormal": 139, "lowNormal": 80},
+            ],
+        }
+        schema_b = {
+            "title": "Preeclampsia Chart",
+            "formName": "PREECLAMPSIA CHART",
+            "formUuid": "bbbb-1111",
+            "rowSetName": "PREECLAMPSIA CHART Section",
+            "rowSetUuid": "bbbb-2222",
+            "timeColumnKey": "obs_time",
+            "defaultOrientation": "rows",
+            "headerFields": [],
+            "columns": [
+                {"key": "obs_time", "name": "Obs Time", "shortName": "Time", "uuid": "bbbb-3333", "datatype": "Datetime"},
+            ],
+        }
+        # Merge schema A, then merge schema B -> BOTH must persist in customControl.js!
+        js_both, _ = TB.merge_tabular_custom_control_js(js_lcg, template_version="20261214_obs", schemas=[schema_a])
+        js_both, _ = TB.merge_tabular_custom_control_js(js_both, template_version="20261214_obs", schemas=[schema_b])
+
+        with tempfile.TemporaryDirectory() as td:
+            js_path = Path(td) / "customControl.js"
+            js_path.write_text(js_both, encoding="utf-8")
+            chk = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(chk.returncode, 0, msg=f"Node --check failed: {chk.stderr}")
+
+            node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+// Mock AngularJS modules to confirm conceptSetDirective decorator installs ONCE
+const decorated = [];
+const directives = [];
+const modules = {};
+const angularMock = {
+  copy: (x) => JSON.parse(JSON.stringify(x)),
+  extend: Object.assign,
+  module: (name) => {
+    if (!modules[name]) {
+      modules[name] = {
+        directive: (dname, fn) => { directives.push(name + ':' + dname); return modules[name]; },
+        config: (arr) => {
+          const fn = arr[arr.length - 1];
+          fn({ decorator: (t, darr) => { decorated.push(name + ':' + t); } });
+          return modules[name];
+        }
+      };
+    }
+    return modules[name];
+  }
+};
+
+const ctx = { globalThis: {}, window: {}, angular: angularMock };
+ctx.globalThis = ctx;
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+
+const lcgEng = ctx.__IMNID_LCG_ENGINE__;
+const conv = ctx.__IMNID_CONVERT_LIVE_OBS__;
+const c = lcgEng.concepts;
+
+// Simulate a live Bahmni 0.93 rootObservation with:
+// - ObservationNode (FHR baseline)
+// - TabularObservations + hidden raw duplicate sibling (Supportive Care)
+// - Coded shortName values (Supine, Posterior, Active first stage)
+// - Hour 2 partial live row WITHOUT Time filled yet (FHR=175 -> alert, must stay AFTER Hour 1)
+// - Empty untouched Hour 3 (must be ignored)
+// - Voided Hour 4 (must be ignored)
+const suppRaw = {
+  hidden: true,
+  concept: { uuid: c.sec_supportive.uuid, name: c.sec_supportive.name },
+  groupMembers: [
+    { concept: { uuid: c.companion.uuid, name: c.companion.name }, value: { shortName: 'Yes', displayString: 'Yes' } },
+    { concept: { uuid: c.posture.uuid, name: c.posture.name }, value: { shortName: 'Supine', displayString: 'Supine' } }
+  ]
+};
+const liveRoot = {
+  uuid: 'live-root-1',
+  concept: { uuid: c.root_form.uuid, name: c.root_form.name },
+  groupMembers: [
+    { concept: { uuid: c.parity.uuid, name: c.parity.name }, value: 3 },
+    { concept: { uuid: c.labour_onset.uuid, name: c.labour_onset.name }, value: '2026-12-14 00:53:00' },
+    {
+      concept: { uuid: c.obs_group.uuid, name: c.obs_group.name },
+      groupMembers: [
+        { concept: { uuid: c.obs_time.uuid, name: c.obs_time.name }, value: '2026-12-14 00:53:00' },
+        { concept: { uuid: c.stage_of_labour.uuid, name: c.stage_of_labour.name }, value: { shortName: 'Active first stage' } },
+        suppRaw,
+        { isTabularObs: true, rows: [{ obsGroup: suppRaw }] },
+        {
+          concept: { uuid: c.sec_baby.uuid, name: c.sec_baby.name },
+          groupMembers: [
+            { isObservationNode: true, concept: { uuid: c.fhr_baseline.uuid, name: c.fhr_baseline.name }, primaryObs: { concept: { uuid: c.fhr_baseline.uuid, name: c.fhr_baseline.name }, value: 120 } },
+            { concept: { uuid: c.fetal_position.uuid, name: c.fetal_position.name }, value: { shortName: 'Posterior' } }
+          ]
+        },
+        {
+          concept: { uuid: c.sec_progress.uuid, name: c.sec_progress.name },
+          groupMembers: [
+            { concept: { uuid: c.cervix.uuid, name: c.cervix.name }, value: 6 },
+            { concept: { uuid: c.descent.uuid, name: c.descent.name }, value: 4 }
+          ]
+        }
+      ]
+    },
+    {
+      concept: { uuid: c.obs_group.uuid, name: c.obs_group.name },
+      groupMembers: [
+        { concept: { uuid: c.obs_time.uuid, name: c.obs_time.name }, value: null },
+        {
+          concept: { uuid: c.sec_baby.uuid, name: c.sec_baby.name },
+          groupMembers: [
+            { isObservationNode: true, concept: { uuid: c.fhr_baseline.uuid, name: c.fhr_baseline.name }, primaryObs: { concept: { uuid: c.fhr_baseline.uuid, name: c.fhr_baseline.name }, value: 175 } }
+          ]
+        }
+      ]
+    },
+    {
+      concept: { uuid: c.obs_group.uuid, name: c.obs_group.name },
+      groupMembers: [
+        { concept: { uuid: c.obs_time.uuid, name: c.obs_time.name }, value: '' }
+      ]
+    },
+    {
+      voided: true,
+      concept: { uuid: c.obs_group.uuid, name: c.obs_group.name },
+      groupMembers: [
+        { concept: { uuid: c.fhr_baseline.uuid, name: c.fhr_baseline.name }, value: 99 }
+      ]
+    }
+  ]
+};
+
+const converted = conv(liveRoot);
+const parsed = lcgEng.parseObsTreeToLcgData([converted], c);
+console.log(JSON.stringify({
+  registryKinds: (ctx.__IMNID_OBS_TABLE_REGISTRY__ || []).map(x => x.kind + ':' + x.title),
+  decorated: decorated,
+  parity: parsed.header.parity,
+  entryCount: parsed.entries.length,
+  hr1Posture: parsed.entries[0].display.posture,
+  hr1Fhr: parsed.entries[0].display.fhr_baseline,
+  hr1Pos: parsed.entries[0].display.fetal_position,
+  hr1Cervix: parsed.entries[0].values.cervix,
+  hr1Alerts: Object.keys(parsed.entries[0].alerts).sort(),
+  hr2Fhr: parsed.entries[1].display.fhr_baseline,
+  hr2Alerts: Object.keys(parsed.entries[1].alerts).sort()
+}));
+"""
+            run = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, msg=f"Node live obs test failed: {run.stderr}")
+            out = json.loads(run.stdout.strip())
+            self.assertEqual(out["decorated"], ["bahmni.common.conceptSet:conceptSetDirective"])
+            self.assertIn("lcg:WHO Labour Care Guide", out["registryKinds"])
+            self.assertIn("tabular:APH Chart", out["registryKinds"])
+            self.assertIn("tabular:Preeclampsia Chart", out["registryKinds"])
+            self.assertEqual(out["parity"], 3)
+            self.assertEqual(out["entryCount"], 2)  # Hour 1 + partial Hour 2; empty Hour 3 & voided Hour 4 excluded!
+            self.assertEqual(out["hr1Posture"], "SP")
+            self.assertEqual(out["hr1Fhr"], "120")
+            self.assertEqual(out["hr1Pos"], "P")
+            self.assertEqual(out["hr1Cervix"], 6)
+            self.assertEqual(out["hr1Alerts"], ["fetal_position", "posture"])
+            self.assertEqual(out["hr2Fhr"], "175")
+            self.assertEqual(out["hr2Alerts"], ["fhr_baseline"])
+
+    def test_observations_only_placement_keeps_dashboard_clean_and_cleans_stale_tabs(self):
+        from backend.modules.concepts import bahmni_tabular_importer as TI
+
+        lcg_dir = Path("/home/kbrom/Documents/WHO_LCG_Bahmni/LCG")
+        if not lcg_dir.is_dir():
+            self.skipTest("LCG sample directory not present")
+
+        existing_app = json.dumps({"id": "bahmni.clinical", "config": {"conceptSetUI": {}}})
+        fresh_dash = json.dumps({"general": {"translationKey": "DASHBOARD_TAB_GENERAL_KEY", "sections": {}}})
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Fresh VM with dashboard_tab_placement="observations": NO external tab added to dashboard.json
+            res1 = TI.run_tabular_import(
+                folder=str(lcg_dir),
+                out_dir=str(Path(td) / "fresh"),
+                apply=False,
+                config_only=False,
+                table_widget_mode="interactive_html",
+                dashboard_tab_placement="observations",
+                existing_app_text=existing_app,
+                existing_dashboard_text=fresh_dash,
+            )
+            self.assertEqual(res1.exit_code, 0)
+            self.assertIsNone(res1.merged_dashboard_path)
+            self.assertTrue(res1.merged_app_path and os.path.isfile(res1.merged_app_path))
+            self.assertTrue(res1.lcg_custom_js_path and os.path.isfile(res1.lcg_custom_js_path))
+
+            # 2. Existing VM that previously had external whoLabourCareGuide tab: switching to "observations" cleans it!
+            stale_dash = json.dumps({
+                "general": {"translationKey": "DASHBOARD_TAB_GENERAL_KEY", "sections": {}},
+                "whoLabourCareGuide": {
+                    "dashboardName": "WHO Labour Care Guide",
+                    "displayByDefault": True,
+                    "sections": {
+                        "labourCareGuideInteractive": {"type": "custom", "title": "WHO Labour Care Guide"}
+                    },
+                },
+            })
+            res2 = TI.run_tabular_import(
+                folder=str(lcg_dir),
+                out_dir=str(Path(td) / "clean_stale"),
+                apply=False,
+                config_only=True,
+                table_widget_mode="interactive_html",
+                dashboard_tab_placement="observations",
+                existing_app_text=existing_app,
+                existing_dashboard_text=stale_dash,
+            )
+            self.assertEqual(res2.exit_code, 0)
+            self.assertTrue(res2.merged_dashboard_path and os.path.isfile(res2.merged_dashboard_path))
+            cleaned = json.loads(Path(res2.merged_dashboard_path).read_text(encoding="utf-8"))
+            self.assertNotIn("whoLabourCareGuide", cleaned)
+            self.assertIn("general", cleaned)
+
+    def test_rest_request_attaches_ssl_context_for_http_redirects_when_insecure(self):
+        """Ensure http:// URLs that redirect to https:// self-signed servers still receive an unverified SSLContext."""
+        from backend.modules.concepts import bahmni_tabular_builder as TB
+
+        captured = {}
+
+        class _FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return b'{"results": []}'
+
+        def fake_urlopen(req, timeout=20, context=None):
+            captured["context"] = context
+            return _FakeResp()
+
+        with patch.object(TB.urllib.request, "urlopen", side_effect=fake_urlopen):
+            st, data, err = TB._rest_request_json("http://172.16.75.128/openmrs/ws/rest/v1/form", "u", "p", insecure=True)
+        self.assertEqual(st, 200)
+        self.assertEqual(err, "")
+        self.assertIsNotNone(captured["context"])
+
 
 if __name__ == "__main__":
     unittest.main()

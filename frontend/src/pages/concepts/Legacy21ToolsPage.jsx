@@ -160,7 +160,7 @@ const Legacy21ToolsPage = () => {
     cm17_add_to_obs_templates: true,
     cm17_auto_allow_decimal: true,
     cm17_table_widget_mode: 'interactive_html',
-    cm17_dashboard_tab_placement: 'dedicated',
+    cm17_dashboard_tab_placement: 'observations',
     cm17_dedicated_tab_title: '',
     cm17_enable_native_tabular_obs: true,
     cm17_publish_forms2: true,
@@ -790,7 +790,7 @@ const Legacy21ToolsPage = () => {
         add_to_obs_templates: Boolean(inputs.cm17_add_to_obs_templates),
         auto_allow_decimal: Boolean(inputs.cm17_auto_allow_decimal),
         table_widget_mode: inputs.cm17_table_widget_mode || 'interactive_html',
-        dashboard_tab_placement: inputs.cm17_dashboard_tab_placement || 'dedicated',
+        dashboard_tab_placement: inputs.cm17_dashboard_tab_placement || 'observations',
         dedicated_tab_title: inputs.cm17_dedicated_tab_title?.trim() || null,
         enable_native_tabular_obs: Boolean(inputs.cm17_enable_native_tabular_obs),
         publish_forms2: Boolean(inputs.cm17_publish_forms2),
@@ -2416,22 +2416,23 @@ const Legacy21ToolsPage = () => {
                       </select>
                       {(inputs.cm17_table_widget_mode === 'interactive_html' || inputs.cm17_table_widget_mode === 'interactive_both') && (
                         <p className="text-[11px] text-teal-700 dark:text-teal-300">
-                          Deploys interactive HTML/JS table grid (WHO LCG or generic tabular chart) via <code>customDisplayControl</code>, enables visible Patient Dashboard tab, and builds Forms 2.0 bundles in <code>config/forms2/</code>.
+                          Embeds a live auto-updating table (WHO LCG or generic tabular chart) directly inside <strong>Consultation &rarr; Observations</strong> when opening the form, updates live as values are entered, and builds Forms 2.0 bundles in <code>config/forms2/</code>.
                         </p>
                       )}
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Dashboard Tab Placement
+                        Table Placement
                       </label>
                       <select
                         value={inputs.cm17_dashboard_tab_placement}
                         onChange={(e) => handleInputChange('cm17_dashboard_tab_placement', e.target.value)}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
-                        <option value="dedicated">Dedicated Full-Page Tab (Recommended)</option>
-                        <option value="general">Default General Dashboard Tab</option>
-                        <option value="both">Both General &amp; Dedicated Tabs</option>
+                        <option value="observations">Inside Consultation &rarr; Observations Only (Recommended)</option>
+                        <option value="dedicated">Dedicated Patient Dashboard Tab (+ Live in Observations)</option>
+                        <option value="general">General Patient Dashboard Tab (+ Live in Observations)</option>
+                        <option value="both">Both Dashboard Tabs (+ Live in Observations)</option>
                       </select>
                     </div>
                   </div>

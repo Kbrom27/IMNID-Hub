@@ -307,7 +307,8 @@ def derive_bahmni_config_urls(base_url: str) -> List[str]:
 
 
 def _http_get_text(url: str, timeout: int = 15, insecure: bool = True) -> Tuple[Optional[str], Optional[str]]:
-    ctx = ssl._create_unverified_context() if (insecure and url.lower().startswith("https://")) else None
+    # Always pass unverified SSL context when insecure=True so HTTP -> HTTPS redirects also succeed on self-signed certs
+    ctx = ssl._create_unverified_context() if insecure else None
     req = urllib.request.Request(
         url,
         headers={
