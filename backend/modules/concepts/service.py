@@ -2703,6 +2703,8 @@ def run_legacy21_tabular_import_worker(
     table_widget_mode: str = "primary",
     dashboard_tab_placement: str = "general",
     dedicated_tab_title: Optional[str] = None,
+    enable_native_tabular_obs: bool = True,
+    publish_forms2: bool = True,
     deploy_configs_ssh: bool = True,
     delay_ms: int = 200,
     batch_size: int = 100,
@@ -2978,6 +2980,8 @@ def run_legacy21_tabular_import_worker(
                 table_widget_mode=table_widget_mode or "primary",
                 dashboard_tab_placement=dashboard_tab_placement or "general",
                 dedicated_tab_title=dedicated_tab_title,
+                enable_native_tabular_obs=enable_native_tabular_obs,
+                publish_forms2=publish_forms2,
                 delay_ms=delay_ms,
                 batch_size=batch_size,
                 max_latency_ms=max_latency_ms,
@@ -3052,17 +3056,20 @@ def run_legacy21_tabular_import_worker(
                         ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
                         _append_summary_line(job_dest_dir / "summary.txt", f"NOTE (Docker): {dep['persistence_warning']}")
 
-                    # Deploy Interactive WHO LCG customDisplayControl files (views/ + js/) if generated
+                    # Deploy Interactive Tabular / WHO LCG customDisplayControl files (views/ + js/) if generated
                     cdc_files_to_deploy: Dict[str, str] = {}
                     if t_res.lcg_html_path and os.path.isfile(t_res.lcg_html_path):
                         cdc_files_to_deploy["views/whoLabourCareGuide.html"] = t_res.lcg_html_path
-                    if t_res.lcg_custom_js_path and os.path.isfile(t_res.lcg_custom_js_path):
-                        cdc_files_to_deploy["js/customControl.js"] = t_res.lcg_custom_js_path
+                    if getattr(t_res, "tabular_html_path", None) and os.path.isfile(t_res.tabular_html_path):
+                        cdc_files_to_deploy["views/imnidTabularForm.html"] = t_res.tabular_html_path
+                    eff_cdc_js = getattr(t_res, "custom_control_js_path", None) or t_res.lcg_custom_js_path
+                    if eff_cdc_js and os.path.isfile(eff_cdc_js):
+                        cdc_files_to_deploy["js/customControl.js"] = eff_cdc_js
                     if cdc_files_to_deploy:
                         ctx.update_progress(
                             95,
                             100,
-                            f"Deploying Interactive WHO LCG customDisplayControl to {eff_ssh_host} ({platform_label})...",
+                            f"Deploying Interactive Tabular customDisplayControl to {eff_ssh_host} ({platform_label})...",
                         )
                         cdc_dep = deploy_custom_display_control_via_ssh(
                             host=eff_ssh_host,
@@ -3077,10 +3084,17 @@ def run_legacy21_tabular_import_worker(
                         )
                         ctx.artifacts["custom_control_deployment"] = cdc_dep
                         dep["deployed_files"] = list(dep.get("deployed_files") or []) + list(cdc_dep.get("deployed_files") or [])
+                        if cdc_dep.get("http_custom_control_status"):
+                            dep["http_custom_control_status"] = cdc_dep["http_custom_control_status"]
                         cdc_line = (
                             f"SSH customDisplayControl deploy [{platform_label}] succeeded on "
                             f"{cdc_dep['host']}:{cdc_dep['remote_custom_dir']} ({', '.join(cdc_dep['deployed_files'])}) "
                             f"| backup: {cdc_dep.get('remote_backup_dir') or 'n/a'}"
+                            + (
+                                f" | HTTP customControl.js={cdc_dep['http_custom_control_status']}"
+                                if cdc_dep.get("http_custom_control_status")
+                                else ""
+                            )
                         )
                         ctx.log(cdc_line)
                         _append_summary_line(job_dest_dir / "summary.txt", cdc_line)
@@ -3155,6 +3169,9 @@ def run_legacy21_tabular_import_worker(
             ctx.log(f"Saved {len(all_output_files)} artifact(s) + ZIP to destination directory: {user_out_path}")
 
         ctx.set_result_file(str(zip_path))
+
+        if getattr(t_res, "forms2_publish_results", None):
+            ctx.artifacts["forms2_publish_results"] = t_res.forms2_publish_results
 
         summary_path = job_dest_dir / "summary.txt"
         if summary_path.is_file():

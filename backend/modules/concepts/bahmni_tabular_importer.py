@@ -38,6 +38,7 @@ import datetime
 import json
 import os
 import re
+import uuid as uuidlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -140,17 +141,17 @@ def extract_dashboard_sections(
         for block in selected_blocks:
             if _is_dashboard_section_dict(block):
                 sec_key = _slugify_key(str(block.get("title") or "tabularForm"))
-                out[sec_key] = copy.deepcopy(block)
+                out[sec_key] = _normalize_dashboard_section(copy.deepcopy(block))
             else:
                 for sk, sv in block.items():
                     if not str(sk).startswith("_") and _is_dashboard_section_dict(sv):
-                        out[str(sk)] = copy.deepcopy(sv)
+                        out[str(sk)] = _normalize_dashboard_section(copy.deepcopy(sv))
         return out
 
     # Pattern 2: Direct sections dict (or wrapped in {"sections": {...}})
     if isinstance(raw_dashboard.get("sections"), dict):
         direct_from_sections = {
-            str(sk): copy.deepcopy(sv)
+            str(sk): _normalize_dashboard_section(copy.deepcopy(sv))
             for sk, sv in raw_dashboard["sections"].items()
             if not str(sk).startswith("_") and _is_dashboard_section_dict(sv)
         }
@@ -162,7 +163,7 @@ def extract_dashboard_sections(
         if str(k).startswith("_"):
             continue
         if _is_dashboard_section_dict(v):
-            direct[str(k)] = copy.deepcopy(v)
+            direct[str(k)] = _normalize_dashboard_section(copy.deepcopy(v))
     if direct:
         return direct
 
@@ -178,8 +179,46 @@ def extract_dashboard_sections(
             if _is_dashboard_section_dict(sv):
                 stype = str(sv.get("type") or "").lower()
                 if stype in ("obstobsflowsheet", "obstoobsflowsheet", "flowsheet", "observationgraph"):
-                    extracted[str(sk)] = copy.deepcopy(sv)
+                    extracted[str(sk)] = _normalize_dashboard_section(copy.deepcopy(sv))
     return extracted
+
+
+def _normalize_dashboard_section(sec: Dict[str, Any]) -> Dict[str, Any]:
+    """Fix known Bahmni 0.93 schema incompatibilities on extracted/synthesized flowsheet sections.
+
+    - `flowSheet` (`pivotTable.js`) ONLY accepts `groupBy: "encounters"` or `"visits"`;
+      legacy `"obstime"` causes backend 400/broken headers.
+    - `obsToObsFlowSheet` defaults `isEditable: true` and ensures `displayType: "Full-Page"`.
+    """
+    stype = str(sec.get("type") or "").strip()
+    stype_low = stype.lower()
+    if stype_low == "flowsheet":
+        sec.setdefault("displayType", "Full-Page")
+        for cfg_k in ("dashboardConfig", "expandedViewConfig"):
+            cfg = sec.get(cfg_k)
+            if isinstance(cfg, dict):
+                gb = str(cfg.get("groupBy") or "").strip().lower()
+                if not gb or gb not in ("encounters", "visits"):
+                    cfg["groupBy"] = "encounters"
+    elif stype_low == "obstoobsflowsheet":
+        sec.setdefault("displayType", "Full-Page")
+        dcfg = sec.get("dashboardConfig")
+        if isinstance(dcfg, dict):
+            dcfg.setdefault("isEditable", True)
+            if isinstance(dcfg.get("conceptNames"), list) and dcfg.get("groupByConcept"):
+                gb_norm = bci.norm(str(dcfg["groupByConcept"]))
+                dcfg["conceptNames"] = [
+                    cn for cn in dcfg["conceptNames"]
+                    if not (isinstance(cn, str) and bci.norm(cn) == gb_norm)
+                ]
+        ecfg = sec.get("expandedViewConfig")
+        if isinstance(ecfg, dict) and isinstance(dcfg, dict):
+            if "pivotOn" in dcfg and "pivotOn" not in ecfg:
+                ecfg["pivotOn"] = dcfg["pivotOn"]
+            ecfg.setdefault("isEditable", True)
+            if "conceptNames" not in ecfg and isinstance(dcfg.get("conceptNames"), list):
+                ecfg["conceptNames"] = list(dcfg["conceptNames"])
+    return sec
 
 
 def discover_package_configs(folder_root: Path) -> PackageConfigs:
@@ -296,19 +335,102 @@ def _collect_leaf_concepts_in_order(rec: bci.Rec, plan: bci.Plan, visited: Optio
     return leaves
 
 
+_TABULAR_WRAP_NS = uuidlib.UUID("c4b18290-6d2f-4e3a-9d12-3f7a8b4c9e02")
+
+
+def ensure_tabular_row_sets(rows: List[bci.Row]) -> List[str]:
+    """Ensure every top-level 1-level flat tabular form in `rows` has an inner repeating
+    `<Form> Section` ConvSet so Bahmni 0.93's native `isTabular: true` (`mapTabularObs`)
+    can render it as an HTML table inside Consultation -> Observations.
+
+    - Leaves multi-level forms (such as WHO LCG -> LCG Observation, Induction -> Monitoring
+      Parameters, PROM chart -> PROM, or any form already wrapped by CM-13 into `<Form> Section`)
+      100% untouched.
+    - Isolated to CM-17 (does not modify `bahmni_concept_importer.py`).
+    """
+    set_rows = [r for r in rows if r.kind == "set" and not r.error]
+    if not set_rows:
+        return []
+
+    set_names_norm = {bci.norm(r.name) for r in set_rows if r.name}
+    referenced_as_child: Set[str] = set()
+    for sr in set_rows:
+        sr_norm = bci.norm(sr.name)
+        for ref in sr.refs:
+            rn = bci.norm(ref)
+            if rn and rn != sr_norm and rn in set_names_norm:
+                referenced_as_child.add(rn)
+
+    wrapped_names: List[str] = []
+    # Map norm_name -> last index in `rows`
+    set_indices_by_norm: Dict[str, List[int]] = collections.defaultdict(list)
+    for idx, r in enumerate(rows):
+        if r.kind == "set" and not r.error and r.name:
+            set_indices_by_norm[bci.norm(r.name)].append(idx)
+
+    insertions: List[Tuple[int, bci.Row]] = []
+    for norm_name, idxs in set_indices_by_norm.items():
+        if norm_name in referenced_as_child:
+            continue
+        # Only wrap when this top-level set has NO child set rows
+        if len(idxs) > 1:
+            # Duplicate-named set (e.g. kick chart -> kick chart): already multi-level
+            continue
+        form_idx = idxs[0]
+        form_row = rows[form_idx]
+        if not form_row.refs:
+            continue
+        has_child_set = any(bci.norm(ref) in set_names_norm and bci.norm(ref) != norm_name for ref in form_row.refs)
+        if has_child_set:
+            continue
+
+        sec_name = f"{form_row.name} Section"
+        sec_norm = bci.norm(sec_name)
+        if sec_norm in set_names_norm:
+            continue
+
+        sec_uuid = str(uuidlib.uuid5(_TABULAR_WRAP_NS, f"{form_row.uuid or form_row.name}::section"))
+        sec_row = bci.Row(
+            kind="set",
+            folder=form_row.folder,
+            file=form_row.file,
+            rownum=form_row.rownum,
+            order=form_row.order,
+            uuid=sec_uuid,
+            name=sec_name,
+            description=form_row.description,
+            cls=form_row.cls or "ConvSet",
+            short=(form_row.short or form_row.name),
+            dtype="N/A",
+            refs=list(form_row.refs),
+            is_repeatable_wrapper=True,
+        )
+        form_row.refs = [sec_name]
+        insertions.append((form_idx, sec_row))
+        set_names_norm.add(sec_norm)
+        wrapped_names.append(sec_name)
+
+    # Insert inner Section rows right before their outer form rows so topological order is preserved
+    for offset, (idx, sec_row) in enumerate(sorted(insertions, key=lambda pair: pair[0])):
+        rows.insert(idx + offset, sec_row)
+
+    return wrapped_names
+
+
 def _find_repeating_obs_set(form_rec: bci.Rec, plan: bci.Plan) -> Optional[bci.Rec]:
     """Identify the repeating observation child set inside a top-level form (if any)."""
+    form_c = plan.canon(form_rec)
     child_sets: List[bci.Rec] = []
-    for f in form_rec.final_refs:
+    for f in form_c.final_refs:
         if f.rec is not None:
             ch = plan.canon(f.rec)
-            if ch.kind == "set":
+            if ch.kind == "set" and ch.rid != form_c.rid:
                 child_sets.append(ch)
     if not child_sets:
         return None
-    # Prefer a child set whose name hints observation/entry/record OR which contains a Datetime concept
+    # Prefer a child set whose name hints section/observation/monitoring/entry/record OR which contains a Datetime/Date concept
     for ch in child_sets:
-        if any(k in ch.final_name.lower() for k in ("observation", "monitoring", "record", "entry", "followup", "follow up")):
+        if any(k in ch.final_name.lower() for k in ("section", "observation", "monitoring", "record", "entry", "followup", "follow up", "row")):
             return ch
     for ch in child_sets:
         leaves = _collect_leaf_concepts_in_order(ch, plan)
@@ -322,9 +444,10 @@ def synthesize_tabular_configs_from_plan(
     need_ui: bool,
     need_dashboard: bool,
     table_widget_mode: str = "primary",
+    enable_native_tabular_obs: bool = True,
 ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
-    """Auto-generate Bahmni `conceptSetUI` (`allowAddMore`) and `obsToObsFlowSheet`/`flowSheet` table widgets
-    from imported top-level forms whenever the uploaded package does not include `config/` snippets."""
+    """Auto-generate Bahmni `conceptSetUI` (`isTabular` + `allowAddMore` + compact cell `dropdown`)
+    and `obsToObsFlowSheet`/`flowSheet` table widgets from imported top-level forms."""
     synth_ui: Dict[str, Any] = {}
     synth_dash: Dict[str, Dict[str, Any]] = {}
 
@@ -366,53 +489,68 @@ def synthesize_tabular_configs_from_plan(
                 leaf_names.append(lf.final_name)
 
         if need_ui:
-            synth_ui[target_set.final_name] = {"allowAddMore": True}
+            is_child_set = (rep_set is not None and rep_set.rid != form_rec.rid)
+            if enable_native_tabular_obs and is_child_set:
+                synth_ui[target_set.final_name] = {"isTabular": True, "allowAddMore": True}
+            else:
+                synth_ui[target_set.final_name] = {"allowAddMore": True}
             if group_by_concept:
                 synth_ui[group_by_concept] = {"required": True}
+            # Compact dropdowns for Coded concepts inside tabular rows so cells fit cleanly
+            if enable_native_tabular_obs and is_child_set:
+                for lf in leaves:
+                    if lf.dtype == "Coded" and lf.final_name and lf.final_name not in synth_ui:
+                        synth_ui[lf.final_name] = {"dropdown": True}
 
         if need_dashboard and leaf_names:
             title = form_rec.row.short or form_rec.final_name
             base_key = _slugify_key(title)
             if mode in ("primary", "both") and group_by_concept:
-                synth_dash[f"{base_key}Table"] = {
+                synth_dash[f"{base_key}Table"] = _normalize_dashboard_section({
                     "title": title,
                     "type": "obsToObsFlowSheet",
                     "displayType": "Full-Page",
                     "displayOrder": 3 + idx,
                     "dashboardConfig": {
-                        "numberOfVisits": 1,
+                        "numberOfVisits": 5,
                         "initialCount": 12,
                         "latestCount": 12,
                         "pivotOn": "column",
+                        "isEditable": True,
                         "templateName": form_rec.final_name,
                         "groupByConcept": group_by_concept,
                         "conceptNames": leaf_names,
                     },
                     "expandedViewConfig": {
+                        "numberOfVisits": 10,
+                        "pivotOn": "column",
+                        "isEditable": True,
                         "templateName": form_rec.final_name,
                         "groupByConcept": group_by_concept,
+                        "conceptNames": leaf_names,
                     },
-                }
+                })
             if mode in ("fallback", "both") or not group_by_concept:
-                synth_dash[f"{base_key}FlowSheet"] = {
+                synth_dash[f"{base_key}FlowSheet"] = _normalize_dashboard_section({
                     "title": f"{title} (flowsheet)" if mode == "both" and group_by_concept else title,
                     "type": "flowSheet",
+                    "displayType": "Full-Page",
                     "displayOrder": 4 + idx,
                     "dashboardConfig": {
-                        "numberOfVisits": "1",
+                        "numberOfVisits": "5",
                         "latestCount": "12",
-                        "groupBy": "obstime",
-                        "rowHeading": "Observation time",
+                        "groupBy": "encounters",
+                        "rowHeading": "Encounter",
                         "obsConcepts": leaf_names,
                     },
                     "expandedViewConfig": {
-                        "numberOfVisits": "1",
-                        "latestCount": "12",
-                        "groupBy": "obstime",
-                        "rowHeading": "Observation time",
+                        "numberOfVisits": "10",
+                        "latestCount": "20",
+                        "groupBy": "encounters",
+                        "rowHeading": "Encounter",
                         "obsConcepts": leaf_names,
                     },
-                }
+                })
 
     return synth_ui, synth_dash
 
@@ -573,7 +711,7 @@ def merge_dashboard_json(
     unchanged = 0
     tabs_touched: List[str] = []
 
-    def _apply_to_tab(tab_key: str, ensure_title: Optional[str] = None) -> None:
+    def _apply_to_tab(tab_key: str, ensure_title: Optional[str] = None, make_visible_by_default: bool = False) -> None:
         nonlocal added, updated, unchanged
         if tab_key not in dash_data or not isinstance(dash_data.get(tab_key), dict):
             max_order = max(
@@ -586,13 +724,17 @@ def merge_dashboard_json(
             )
             title = ensure_title or tab_key
             dash_data[tab_key] = {
+                "dashboardName": title,
                 "translationKey": title,
                 "title": title,
+                "displayByDefault": True if make_visible_by_default else True,
                 "displayOrder": max_order + 1,
                 "maxRecentlyViewedPatients": 10,
                 "sections": {},
             }
         tab_obj = dash_data[tab_key]
+        if make_visible_by_default and not tab_obj.get("displayByDefault"):
+            tab_obj["displayByDefault"] = True
         sections = tab_obj.setdefault("sections", {})
         if not isinstance(sections, dict):
             raise ValueError(f"dashboard.json tab '{tab_key}.sections' is not a JSON object.")
@@ -643,7 +785,7 @@ def merge_dashboard_json(
         # Avoid colliding with default tab when placement == "both"
         if placement == "both" and eff_key == _find_default_dashboard_tab_key(dash_data):
             eff_key = f"{eff_key}Tab"
-        _apply_to_tab(eff_key, ensure_title=eff_title)
+        _apply_to_tab(eff_key, ensure_title=eff_title, make_visible_by_default=True)
 
     out_text = json.dumps(dash_data, indent=4, ensure_ascii=False) + "\n"
     json.loads(out_text)  # strict re-validation
@@ -684,8 +826,13 @@ class TabularImportResult:
     lcg_html_path: Optional[str] = None
     lcg_custom_js_path: Optional[str] = None
     lcg_custom_js_backup_path: Optional[str] = None
+    tabular_html_path: Optional[str] = None
+    custom_control_js_path: Optional[str] = None
     forms2_json_path: Optional[str] = None
     forms2_translations_path: Optional[str] = None
+    forms2_import_paths: List[str] = field(default_factory=list)
+    forms2_publish_results: List[Dict[str, Any]] = field(default_factory=list)
+    wrapped_row_sets: List[str] = field(default_factory=list)
     merge_report_path: Optional[str] = None
     summary_path: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
@@ -706,6 +853,8 @@ def run_tabular_import(
     table_widget_mode: str = "primary",
     dashboard_tab_placement: str = "general",
     dedicated_tab_title: Optional[str] = None,
+    enable_native_tabular_obs: bool = True,
+    publish_forms2: bool = True,
     delay_ms: int = 200,
     batch_size: int = 100,
     batch_pause_s: float = 5.0,
@@ -790,6 +939,14 @@ def run_tabular_import(
             if not rows:
                 raise ValueError(
                     "No concepts.csv or concept_sets.csv files were found inside the uploaded ZIP/folder."
+                )
+
+            wrapped = ensure_tabular_row_sets(rows)
+            if wrapped:
+                res.wrapped_row_sets = wrapped
+                _log(
+                    f"  Auto-wrapped {len(wrapped)} flat tabular form(s) into inner repeating row set(s) "
+                    f"for native Bahmni table entry: {', '.join(wrapped)}"
                 )
 
             if auto_allow_decimal:
@@ -903,49 +1060,76 @@ def run_tabular_import(
     )
 
     from backend.modules.concepts.bahmni_lcg_builder import (
+        LCG_CONCEPT_DEFAULTS,
         build_lcg_custom_dashboard_section,
+        build_lcg_forms2_import_bundle,
         build_lcg_forms2_json,
         is_lcg_package,
         merge_custom_control_js,
         render_lcg_html_template,
         resolve_lcg_concept_map,
     )
+    from backend.modules.concepts.bahmni_tabular_builder import (
+        build_generic_forms2_bundle,
+        build_generic_tabular_dashboard_section,
+        build_generic_tabular_schema_from_live_tree,
+        build_generic_tabular_schema_from_plan,
+        fetch_live_concept_uuid_map,
+        fetch_live_form_tree,
+        merge_tabular_custom_control_js,
+        publish_forms2_to_bahmni,
+        render_generic_tabular_html_template,
+        sanitize_forms2_name,
+    )
 
-    # Detect whether this package is WHO LCG (works in BOTH Full Import and Config-Only modes)
+    # Detect structure in BOTH Full Import and Config-Only modes (build lightweight offline struct_plan if config_only)
     pkg_concept_names: List[str] = list(pkg_cfgs.concept_set_ui.keys())
-    if plan is None:
+    struct_plan: Optional[bci.Plan] = plan
+    if struct_plan is None:
         try:
             scan_notes: List[Dict[str, str]] = []
             scanned_rows = bci.scan_folder(str(folder_path), scan_notes)
-            pkg_concept_names.extend(r.name for r in scanned_rows if getattr(r, "name", None))
+            if scanned_rows:
+                ensure_tabular_row_sets(scanned_rows)
+                if auto_allow_decimal:
+                    infer_decimal_numerics(scanned_rows)
+                pkg_concept_names.extend(r.name for r in scanned_rows if getattr(r, "name", None))
+                prev_s2 = bci.SAY_HOOK
+                bci.SAY_HOOK = None
+                try:
+                    struct_plan = bci.Plan(scanned_rows, bci.ServerExport(), bci.LiveReads(None, 0), False, set())
+                finally:
+                    bci.SAY_HOOK = prev_s2
         except Exception:
-            pass
-    lcg_detected = is_lcg_package(plan=plan, concept_names=pkg_concept_names)
+            struct_plan = None
+
+    lcg_detected = is_lcg_package(plan=struct_plan, concept_names=pkg_concept_names)
 
     dashboard_sections: Dict[str, Dict[str, Any]] = {}
-    if not want_interactive_html or mode_norm == "interactive_both" or not lcg_detected:
+    if not want_interactive_html or mode_norm == "interactive_both":
         if pkg_cfgs.dashboard_raw:
             dashboard_sections = extract_dashboard_sections(pkg_cfgs.dashboard_raw, std_widget_mode)
 
     concept_set_ui: Dict[str, Any] = dict(pkg_cfgs.concept_set_ui)
 
-    if plan is not None and (not concept_set_ui or (not dashboard_sections and (not want_interactive_html or not lcg_detected))):
+    if struct_plan is not None and (not concept_set_ui or (not dashboard_sections and (not want_interactive_html or mode_norm == "interactive_both"))):
         synth_ui, synth_dash = synthesize_tabular_configs_from_plan(
-            plan,
+            struct_plan,
             need_ui=not concept_set_ui,
-            need_dashboard=not dashboard_sections and (not want_interactive_html or not lcg_detected),
+            need_dashboard=not dashboard_sections and (not want_interactive_html or mode_norm == "interactive_both"),
             table_widget_mode=std_widget_mode,
+            enable_native_tabular_obs=enable_native_tabular_obs,
         )
         if not concept_set_ui and synth_ui:
             concept_set_ui = synth_ui
             pkg_cfgs.synthesized_ui = True
-            _log(f"Auto-synthesized conceptSetUI ({len(concept_set_ui)} entries) from imported form structure.")
+            _log(f"Auto-synthesized conceptSetUI ({len(concept_set_ui)} entries) from form structure.")
         if not dashboard_sections and synth_dash:
             dashboard_sections = synth_dash
             pkg_cfgs.synthesized_dashboard = True
             _log(
                 f"Auto-synthesized {len(dashboard_sections)} dashboard table section(s) "
-                f"({', '.join(dashboard_sections.keys())}) from imported form structure."
+                f"({', '.join(dashboard_sections.keys())}) from form structure."
             )
 
     rename_map = build_plan_rename_map(plan)
@@ -958,30 +1142,103 @@ def run_tabular_import(
         else {}
     )
 
-    # 3b. Generate Interactive WHO LCG HTML/JS Custom Display Control + Native Forms 2.0 JSON
+    # Upgrade child repeating sets in conceptSetUI with Bahmni 0.93's native `isTabular: true`
+    # (+ compact `dropdown: true` on coded cells) even when using legacy package snippets like LCG
+    if enable_native_tabular_obs and struct_plan is not None:
+        child_rep_names: Set[str] = set()
+        tabular_coded_leaves: List[str] = []
+        seen_fids: Set[int] = set()
+        for r in struct_plan.recs:
+            if not r.is_form:
+                continue
+            fc = struct_plan.canon(r)
+            if fc.rid in seen_fids or fc.kind != "set":
+                continue
+            seen_fids.add(fc.rid)
+            rep_s = _find_repeating_obs_set(fc, struct_plan)
+            if rep_s is not None and rep_s.rid != fc.rid:
+                final_rep = rename_map.get(bci.norm(rep_s.final_name), rep_s.final_name)
+                child_rep_names.add(final_rep)
+                for lf in _collect_leaf_concepts_in_order(rep_s, struct_plan):
+                    if lf.dtype == "Coded" and lf.final_name:
+                        tabular_coded_leaves.append(rename_map.get(bci.norm(lf.final_name), lf.final_name))
+
+        for rep_nm in child_rep_names:
+            cur_cfg = adapted_ui.get(rep_nm)
+            if isinstance(cur_cfg, dict):
+                cur_cfg["isTabular"] = True
+                cur_cfg.setdefault("allowAddMore", True)
+            else:
+                adapted_ui[rep_nm] = {"isTabular": True, "allowAddMore": True}
+        for coded_nm in tabular_coded_leaves:
+            cur_c = adapted_ui.get(coded_nm)
+            if cur_c is None:
+                adapted_ui[coded_nm] = {"dropdown": True}
+            elif isinstance(cur_c, dict) and not any(
+                cur_c.get(flag) for flag in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
+            ):
+                cur_c["dropdown"] = True
+
+    # 3b. Generate Interactive HTML/JS Custom Display Control + Valid Forms 2.0 Bundles (for BOTH WHO LCG & ALL Other Tabular Forms!)
+    cdc_dir = os.path.join(config_dir, "customDisplayControl")
+    cdc_views_dir = os.path.join(cdc_dir, "views")
+    cdc_js_dir = os.path.join(cdc_dir, "js")
+    forms2_dir = os.path.join(config_dir, "forms2")
+    running_cdc_js = existing_custom_control_js
+
+    def _backup_existing_cdc_once() -> None:
+        if existing_custom_control_js is not None and not res.lcg_custom_js_backup_path:
+            os.makedirs(backup_dir, exist_ok=True)
+            b_cdc = os.path.join(backup_dir, "customControl.js")
+            _atomic_write_text(b_cdc, existing_custom_control_js)
+            res.lcg_custom_js_backup_path = b_cdc
+
     lcg_concept_map: Optional[Dict[str, Dict[str, str]]] = None
     if lcg_detected:
-        lcg_concept_map = resolve_lcg_concept_map(plan=plan, rename_map=rename_map)
+        live_lcg_uuids: Dict[str, Tuple[str, str]] = {}
+        if url:
+            try:
+                root_nm = rename_map.get(bci.norm(LCG_CONCEPT_DEFAULTS["root_form"]["name"]), LCG_CONCEPT_DEFAULTS["root_form"]["name"])
+                live_lcg_uuids = fetch_live_concept_uuid_map(
+                    url,
+                    user or "",
+                    password or "",
+                    [m["name"] for m in LCG_CONCEPT_DEFAULTS.values()],
+                    root_form_name=root_nm,
+                    insecure=insecure,
+                )
+                if live_lcg_uuids:
+                    _log(f"Resolved {len(live_lcg_uuids)} live OpenMRS concept UUID(s) for WHO Labour Care Guide.")
+            except Exception as lu_exc:  # noqa: BLE001
+                _log(f"NOTE: Could not resolve live LCG UUIDs ({lu_exc}); using package/plan UUIDs + runtime fallback.")
 
-        # Always generate Forms 2.0 (Form Builder) multi-column JSON for LCG packages
-        forms2_dir = os.path.join(config_dir, "forms2")
+        lcg_concept_map = resolve_lcg_concept_map(plan=plan or struct_plan, rename_map=rename_map, live_uuid_map=live_lcg_uuids)
+
+        # Generate valid Bahmni Forms 2.0 JSON (both inner schema & Form Builder import envelope)
         os.makedirs(forms2_dir, exist_ok=True)
         f2_json, f2_trans = build_lcg_forms2_json(lcg_concept_map)
+        f2_envelope, _, _ = build_lcg_forms2_import_bundle(lcg_concept_map)
         f2_path = os.path.join(forms2_dir, "WHO_Labour_Care_Guide_Form2.json")
+        f2_imp_path = os.path.join(forms2_dir, "WHO_Labour_Care_Guide_Form2_Import.json")
         f2_tr_path = os.path.join(forms2_dir, "WHO_Labour_Care_Guide_translations_en.json")
         _atomic_write_text(f2_path, json.dumps(f2_json, indent=2, ensure_ascii=False) + "\n")
+        _atomic_write_text(f2_imp_path, json.dumps(f2_envelope, indent=2, ensure_ascii=False) + "\n")
         _atomic_write_text(f2_tr_path, json.dumps(f2_trans, indent=2, ensure_ascii=False) + "\n")
         res.forms2_json_path = f2_path
         res.forms2_translations_path = f2_tr_path
+        res.forms2_import_paths.append(f2_imp_path)
         _log(
-            "Generated Bahmni Forms 2.0 JSON (config/forms2/WHO_Labour_Care_Guide_Form2.json) "
-            "— ready for import in /implementer-interface Form Builder."
+            "Generated Bahmni Forms 2.0 bundle (config/forms2/WHO_Labour_Care_Guide_Form2_Import.json) "
+            "— directly importable in /implementer-interface Form Builder."
         )
 
+        if apply and publish_forms2 and url and res.exit_code != 2:
+            pub = publish_forms2_to_bahmni(url, user or "", password or "", f2_envelope, insecure=insecure, log_fn=_log)
+            res.forms2_publish_results.append(pub)
+            if not pub.get("published") and pub.get("reason"):
+                _log(f"NOTE (Forms 2.0 auto-publish): {pub['reason']}")
+
         if want_interactive_html:
-            cdc_dir = os.path.join(config_dir, "customDisplayControl")
-            cdc_views_dir = os.path.join(cdc_dir, "views")
-            cdc_js_dir = os.path.join(cdc_dir, "js")
             os.makedirs(cdc_views_dir, exist_ok=True)
             os.makedirs(cdc_js_dir, exist_ok=True)
 
@@ -989,22 +1246,19 @@ def run_tabular_import(
             _atomic_write_text(html_path, render_lcg_html_template())
             res.lcg_html_path = html_path
 
-            if existing_custom_control_js is not None:
-                os.makedirs(backup_dir, exist_ok=True)
-                b_cdc = os.path.join(backup_dir, "customControl.js")
-                _atomic_write_text(b_cdc, existing_custom_control_js)
-                res.lcg_custom_js_backup_path = b_cdc
-
-            merged_cdc_js, cdc_action = merge_custom_control_js(existing_custom_control_js, lcg_concept_map)
+            _backup_existing_cdc_once()
+            merged_cdc_js, cdc_action = merge_custom_control_js(running_cdc_js, lcg_concept_map)
+            running_cdc_js = merged_cdc_js
             js_path = os.path.join(cdc_js_dir, "customControl.js")
             _atomic_write_text(js_path, merged_cdc_js)
             js_err = validate_js_syntax(js_path)
             if js_err:
                 raise ValueError(f"Generated customControl.js failed JS syntax validation: {js_err}")
             res.lcg_custom_js_path = js_path
+            res.custom_control_js_path = js_path
             _log(
                 f"Prepared Interactive WHO LCG Custom Display Control "
-                f"(views/whoLabourCareGuide.html + js/customControl.js [{cdc_action}])."
+                f"(embedded template + views/whoLabourCareGuide.html + js/customControl.js [{cdc_action}])."
             )
 
             custom_sec = build_lcg_custom_dashboard_section(
@@ -1016,11 +1270,150 @@ def run_tabular_import(
             combined_dash = dict(custom_sec)
             combined_dash.update(adapted_dashboard)
             adapted_dashboard = combined_dash
-    elif want_interactive_html:
-        res.warnings.append(
-            "Interactive WHO LCG HTML mode was selected, but package is not WHO LCG; "
-            "fell back to standard obsToObsFlowSheet dashboard table."
-        )
+    else:
+        # Generalized Tabular Form pipeline for ALL other tabular forms (Preeclampsia, APH, DM, TOLAC, CPAP, etc.)
+        generic_schemas: List[Dict[str, Any]] = []
+        if struct_plan is not None:
+            req_names = {k for k, v in adapted_ui.items() if isinstance(v, dict) and v.get("required")}
+            seen_gids: Set[int] = set()
+            for r in struct_plan.recs:
+                if not r.is_form:
+                    continue
+                fc = struct_plan.canon(r)
+                if fc.rid in seen_gids or fc.kind != "set" or fc.action not in ("CREATE", "CREATE_RENAMED", "REUSE"):
+                    continue
+                seen_gids.add(fc.rid)
+                rep_s = _find_repeating_obs_set(fc, struct_plan) or fc
+                final_form_name = rename_map.get(bci.norm(fc.final_name), fc.final_name)
+
+                schema: Optional[Dict[str, Any]] = None
+                if config_only and url:
+                    try:
+                        live_tree = fetch_live_form_tree(url, user or "", password or "", final_form_name, insecure=insecure)
+                        if live_tree:
+                            schema = build_generic_tabular_schema_from_live_tree(
+                                live_tree,
+                                preferred_row_set_name=rename_map.get(bci.norm(rep_s.final_name), rep_s.final_name),
+                                required_names=req_names,
+                            )
+                            _log(
+                                f"Resolved live OpenMRS hierarchy for '{final_form_name}' "
+                                f"(row set='{schema.get('rowSetName')}', {len(schema.get('columns') or [])} columns)."
+                            )
+                    except Exception as lt_exc:  # noqa: BLE001
+                        _log(f"NOTE: Could not fetch live hierarchy for '{final_form_name}' ({lt_exc}); using package CSV schema.")
+
+                if schema is None:
+                    live_uuids: Dict[str, Tuple[str, str]] = {}
+                    if url:
+                        try:
+                            leaf_nms = [lf.final_name for lf in _collect_leaf_concepts_in_order(fc, struct_plan) if lf.final_name]
+                            live_uuids = fetch_live_concept_uuid_map(
+                                url,
+                                user or "",
+                                password or "",
+                                [final_form_name, rep_s.final_name] + leaf_nms,
+                                root_form_name=final_form_name,
+                                insecure=insecure,
+                            )
+                        except Exception:
+                            live_uuids = {}
+                    schema = build_generic_tabular_schema_from_plan(
+                        fc,
+                        rep_s,
+                        struct_plan,
+                        required_names=req_names,
+                        live_uuid_map=live_uuids,
+                    )
+
+                if schema and (schema.get("columns") or []):
+                    generic_schemas.append(schema)
+                    # Ensure conceptSetUI targets the exact live row set name when resolved from OpenMRS
+                    live_row_nm = str(schema.get("rowSetName") or "").strip()
+                    live_form_nm = str(schema.get("formName") or "").strip()
+                    if enable_native_tabular_obs and live_row_nm and bci.norm(live_row_nm) != bci.norm(live_form_nm):
+                        cur_r = adapted_ui.get(live_row_nm)
+                        if isinstance(cur_r, dict):
+                            cur_r["isTabular"] = True
+                            cur_r.setdefault("allowAddMore", True)
+                        else:
+                            adapted_ui[live_row_nm] = {"isTabular": True, "allowAddMore": True}
+                        for col in (schema.get("columns") or []):
+                            if col.get("datatype") == "Coded" and col.get("name"):
+                                cname = str(col["name"])
+                                cur_cc = adapted_ui.get(cname)
+                                if cur_cc is None:
+                                    adapted_ui[cname] = {"dropdown": True}
+                                elif isinstance(cur_cc, dict) and not any(
+                                    cur_cc.get(fl) for fl in ("multiSelect", "autocomplete", "buttonSelect", "dropdown")
+                                ):
+                                    cur_cc["dropdown"] = True
+
+        if generic_schemas:
+            os.makedirs(forms2_dir, exist_ok=True)
+            for sc_idx, schema in enumerate(generic_schemas):
+                safe_fname = re.sub(r"[^A-Za-z0-9]+", "_", sanitize_forms2_name(schema.get("title") or schema.get("formName") or f"Tabular_{sc_idx + 1}")).strip("_") or f"Tabular_{sc_idx + 1}"
+                f2_env, f2_inner, f2_tr = build_generic_forms2_bundle(schema)
+                f2_imp_p = os.path.join(forms2_dir, f"{safe_fname}_Form2_Import.json")
+                f2_tr_p = os.path.join(forms2_dir, f"{safe_fname}_translations_en.json")
+                _atomic_write_text(f2_imp_p, json.dumps(f2_env, indent=2, ensure_ascii=False) + "\n")
+                _atomic_write_text(f2_tr_p, json.dumps(f2_tr, indent=2, ensure_ascii=False) + "\n")
+                res.forms2_import_paths.append(f2_imp_p)
+                if not res.forms2_json_path:
+                    res.forms2_json_path = f2_imp_p
+                    res.forms2_translations_path = f2_tr_p
+                _log(f"Generated Bahmni Forms 2.0 bundle (config/forms2/{safe_fname}_Form2_Import.json).")
+
+                if apply and publish_forms2 and url and res.exit_code != 2:
+                    pub = publish_forms2_to_bahmni(url, user or "", password or "", f2_env, insecure=insecure, log_fn=_log)
+                    res.forms2_publish_results.append(pub)
+                    if not pub.get("published") and pub.get("reason"):
+                        _log(f"NOTE (Forms 2.0 auto-publish for {schema.get('formName')}): {pub['reason']}")
+
+        if want_interactive_html and generic_schemas:
+            os.makedirs(cdc_views_dir, exist_ok=True)
+            os.makedirs(cdc_js_dir, exist_ok=True)
+
+            tab_html_path = os.path.join(cdc_views_dir, "imnidTabularForm.html")
+            _atomic_write_text(tab_html_path, render_generic_tabular_html_template())
+            res.tabular_html_path = tab_html_path
+
+            _backup_existing_cdc_once()
+            merged_cdc_js, cdc_action = merge_tabular_custom_control_js(running_cdc_js)
+            running_cdc_js = merged_cdc_js
+            js_path = os.path.join(cdc_js_dir, "customControl.js")
+            _atomic_write_text(js_path, merged_cdc_js)
+            js_err = validate_js_syntax(js_path)
+            if js_err:
+                raise ValueError(f"Generated customControl.js failed JS syntax validation: {js_err}")
+            res.custom_control_js_path = js_path
+            _log(
+                f"Prepared Interactive Tabular Custom Display Control for {len(generic_schemas)} form(s) "
+                f"(embedded template + views/imnidTabularForm.html + js/customControl.js [{cdc_action}])."
+            )
+
+            interactive_secs: Dict[str, Dict[str, Any]] = {}
+            for sc_idx, schema in enumerate(generic_schemas):
+                sec_title = (
+                    (dedicated_tab_title or "").strip()
+                    if (len(generic_schemas) == 1 and (dedicated_tab_title or "").strip())
+                    else str(schema.get("title") or schema.get("formName") or "Tabular Form")
+                )
+                sec_dict = build_generic_tabular_dashboard_section(
+                    schema,
+                    title=sec_title,
+                    display_order=3 + sc_idx,
+                )
+                interactive_secs.update(sec_dict)
+
+            combined_dash = dict(interactive_secs)
+            combined_dash.update(adapted_dashboard)
+            adapted_dashboard = combined_dash
+        elif want_interactive_html and not generic_schemas:
+            res.warnings.append(
+                "Interactive HTML table mode was selected, but no tabular form structure was detected in the package; "
+                "kept standard dashboard snippet if present."
+            )
 
     if adapted_ui:
         ui_out = os.path.join(config_dir, "conceptSetUI.json")
@@ -1260,11 +1653,20 @@ def run_tabular_import(
             "  Interactive WHO LCG Custom Display Control: config/customDisplayControl/views/whoLabourCareGuide.html "
             "+ config/customDisplayControl/js/customControl.js"
         )
-    if res.forms2_json_path:
+    if res.tabular_html_path and res.custom_control_js_path:
         summary_lines.append(
-            "  Bahmni Forms 2.0 (Form Builder) JSON: config/forms2/WHO_Labour_Care_Guide_Form2.json "
-            "(importable via /implementer-interface)"
+            "  Interactive Tabular Form Custom Display Control: config/customDisplayControl/views/imnidTabularForm.html "
+            "+ config/customDisplayControl/js/customControl.js"
         )
+    if res.forms2_import_paths:
+        summary_lines.append(
+            f"  Bahmni Forms 2.0 (Form Builder) Import Bundle(s): "
+            f"{', '.join(os.path.basename(p) for p in res.forms2_import_paths)}"
+        )
+    if res.forms2_publish_results:
+        for pr in res.forms2_publish_results:
+            st_lbl = "PUBLISHED" if pr.get("published") else f"LOCAL ONLY ({pr.get('reason', 'not published')})"
+            summary_lines.append(f"  Forms 2.0 Publish [{pr.get('form_name', 'form')}]: {st_lbl}")
 
     if res.warnings:
         summary_lines.append("")

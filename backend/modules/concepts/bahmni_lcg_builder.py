@@ -143,6 +143,11 @@ def is_lcg_package(
     normed = {_norm_key(n) for n in names}
     markers = {
         "lcg who labour care guide",
+        "lcg who labor care guide",
+        "who labour care guide",
+        "who labor care guide",
+        "labour care guide",
+        "labor care guide",
         "lcg observation",
         "lcg fhr baseline",
         "lcg cervix dilatation",
@@ -154,6 +159,7 @@ def is_lcg_package(
 def resolve_lcg_concept_map(
     plan: Any = None,
     rename_map: Optional[Dict[str, str]] = None,
+    live_uuid_map: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> Dict[str, Dict[str, str]]:
     """Build exact server-adapted `{key: {name, uuid}}` map for the WHO LCG HTML control & Forms 2.0 JSON."""
     by_orig_norm: Dict[str, Tuple[str, str]] = {}
@@ -167,6 +173,7 @@ def resolve_lcg_concept_map(
                     by_orig_norm[_norm_key(nm)] = (str(final_name), str(final_uuid))
 
     rm_norm = {_norm_key(k): v for k, v in (rename_map or {}).items()}
+    live_norm = {_norm_key(k): v for k, v in (live_uuid_map or {}).items()}
 
     resolved: Dict[str, Dict[str, str]] = {}
     for key, default_meta in LCG_CONCEPT_DEFAULTS.items():
@@ -175,9 +182,16 @@ def resolve_lcg_concept_map(
         nk = _norm_key(orig_name)
         if nk in by_orig_norm:
             fname, fuuid = by_orig_norm[nk]
-            resolved[key] = {"name": fname or orig_name, "uuid": fuuid or orig_uuid}
+            live_hit = live_norm.get(_norm_key(fname)) or live_norm.get(nk)
+            eff_uuid = (live_hit[1] if live_hit and live_hit[1] else "") or fuuid or orig_uuid
+            resolved[key] = {"name": fname or orig_name, "uuid": eff_uuid}
         elif nk in rm_norm:
-            resolved[key] = {"name": rm_norm[nk], "uuid": orig_uuid}
+            fname = rm_norm[nk]
+            live_hit = live_norm.get(_norm_key(fname)) or live_norm.get(nk)
+            eff_uuid = (live_hit[1] if live_hit and live_hit[1] else "") or orig_uuid
+            resolved[key] = {"name": fname, "uuid": eff_uuid}
+        elif nk in live_norm and live_norm[nk][1]:
+            resolved[key] = {"name": live_norm[nk][0] or orig_name, "uuid": live_norm[nk][1]}
         else:
             resolved[key] = {"name": orig_name, "uuid": orig_uuid}
     return resolved
@@ -200,7 +214,7 @@ def build_lcg_custom_dashboard_section(
             "displayOrder": display_order,
             "config": {
                 "title": title,
-                "template": "<who-labour-care-guide></who-labour-care-guide>",
+                "template": "<who-labour-care-guide patient='patient' config='config' visit-uuid='visitUuid'></who-labour-care-guide>",
                 "conceptMap": copy.deepcopy(concept_map),
             },
         }
@@ -1079,14 +1093,29 @@ def render_lcg_custom_control_block(
     template_version: Optional[str] = None,
 ) -> str:
     """Return the self-contained, marker-wrapped AngularJS directive JS block for `customControl.js`."""
+    from backend.modules.concepts.bahmni_tabular_builder import NATIVE_TABULAR_OBS_CSS
+
     ver = template_version or datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     cmap_json = json.dumps(concept_map, indent=2, ensure_ascii=False)
+    tpl_json = json.dumps(render_lcg_html_template(), ensure_ascii=False)
+    obs_css_json = json.dumps(NATIVE_TABULAR_OBS_CSS, ensure_ascii=False)
     return f"""{LCG_CONTROL_START_MARKER}
 ;(function () {{
     'use strict';
 
     var IMNID_LCG_CONCEPTS = {cmap_json};
     var IMNID_LCG_TEMPLATE_URL = '/bahmni_config/openmrs/apps/customDisplayControl/views/whoLabourCareGuide.html?v={ver}';
+    var IMNID_LCG_TEMPLATE_HTML = {tpl_json};
+    var IMNID_LCG_OBS_TABLE_CSS = {obs_css_json};
+
+    // Inject crisp horizontal-scroll styling once for Bahmni native Observations isTabular tables
+    if (typeof document !== 'undefined' && document.head && !document.getElementById('imnid-tabular-obs-css')) {{
+        var stEl = document.createElement('style');
+        stEl.id = 'imnid-tabular-obs-css';
+        stEl.type = 'text/css';
+        stEl.appendChild(document.createTextNode(IMNID_LCG_OBS_TABLE_CSS));
+        document.head.appendChild(stEl);
+    }}
 
     var SHORT_CODES = {{
         ans_yes: 'Y',
@@ -1274,7 +1303,7 @@ def render_lcg_custom_control_block(
         if (!val) return null;
         var dt = new Date(val);
         if (isNaN(dt.getTime())) return null;
-        return dt.toISOString();
+        return dt.toISOString().replace('Z', '+0000');
     }}
 
     function parseObsTreeToLcgData(obsList, cmap) {{
@@ -1393,12 +1422,17 @@ def render_lcg_custom_control_block(
     mod.directive('whoLabourCareGuide', ['$http', '$q', '$window', '$location', function ($http, $q, $window, $location) {{
         return {{
             restrict: 'E',
-            scope: true,
-            templateUrl: IMNID_LCG_TEMPLATE_URL,
+            scope: {{
+                patient: '=?',
+                config: '=?',
+                visitUuid: '=?'
+            }},
+            template: IMNID_LCG_TEMPLATE_HTML,
             link: function (scope) {{
-                var activeConceptMap = (scope.config && scope.config.conceptMap) ||
-                    (scope.section && scope.section.config && scope.section.config.conceptMap) ||
-                    IMNID_LCG_CONCEPTS;
+                var rawCfg = scope.config || (scope.$parent && scope.$parent.config) ||
+                    (scope.$parent && scope.$parent.section && scope.$parent.section.config) || {{}};
+                var activeConceptMap = angular.copy(rawCfg.conceptMap || IMNID_LCG_CONCEPTS);
+                var liveConceptsSynced = false;
 
                 var ctrl = {{
                     loading: false,
@@ -1546,7 +1580,36 @@ def render_lcg_custom_control_block(
                     return Boolean(a[key]);
                 }};
 
-                ctrl.reload = function () {{
+                function syncLiveConceptUuids() {{
+                    if (liveConceptsSynced) return $q.when(false);
+                    liveConceptsSynced = true;
+                    var rootName = (activeConceptMap.root_form && activeConceptMap.root_form.name) || 'LCG WHO Labour Care Guide';
+                    var treeRep = 'custom:(uuid,display,name:(name),names:(name,conceptNameType),answers:(uuid,display,name:(name),names:(name,conceptNameType)),setMembers:(uuid,display,name:(name),names:(name,conceptNameType),answers:(uuid,display,name:(name),names:(name,conceptNameType)),setMembers:(uuid,display,name:(name),names:(name,conceptNameType),answers:(uuid,display,name:(name),names:(name,conceptNameType)),setMembers:(uuid,display,name:(name),names:(name,conceptNameType),answers:(uuid,display,name:(name),names:(name,conceptNameType))))))';
+                    return $http.get('/openmrs/ws/rest/v1/concept', {{ params: {{ q: rootName, v: treeRep }} }}).then(function (res) {{
+                        var list = (res && res.data && res.data.results) || [];
+                        var byName = {{}};
+                        function walk(n) {{
+                            if (!n || typeof n !== 'object') return;
+                            var nm = (n.name && n.name.name) || n.display || '';
+                            if (nm && n.uuid) byName[normStr(nm)] = n.uuid;
+                            (n.names || []).forEach(function (x) {{ if (x && x.name && n.uuid) byName[normStr(x.name)] = n.uuid; }});
+                            (n.answers || []).forEach(walk);
+                            (n.setMembers || []).forEach(walk);
+                        }}
+                        list.forEach(walk);
+                        var changed = false;
+                        Object.keys(activeConceptMap).forEach(function (k) {{
+                            var item = activeConceptMap[k];
+                            if (item && item.name && byName[normStr(item.name)] && byName[normStr(item.name)] !== item.uuid) {{
+                                item.uuid = byName[normStr(item.name)];
+                                changed = true;
+                            }}
+                        }});
+                        return changed;
+                    }}, function () {{ return false; }});
+                }}
+
+                ctrl.reload = function (retried) {{
                     var patUuid = getPatientUuid();
                     ctrl.patientName = getPatientDisplay();
                     if (!patUuid) {{
@@ -1559,11 +1622,24 @@ def render_lcg_custom_control_block(
                     var rootUuid = activeConceptMap.root_form && activeConceptMap.root_form.uuid;
                     var obsGroupUuid = activeConceptMap.obs_group && activeConceptMap.obs_group.uuid;
                     var customRep = 'custom:(uuid,obsDatetime,voided,concept:(uuid,display,name:(name)),value,encounter:(uuid,encounterDatetime),groupMembers:(uuid,obsDatetime,voided,concept:(uuid,display,name:(name)),value,groupMembers:(uuid,obsDatetime,voided,concept:(uuid,display,name:(name)),value,groupMembers:(uuid,obsDatetime,voided,concept:(uuid,display,name:(name)),value))))';
-                    var reqs = [
-                        $http.get('/openmrs/ws/rest/v1/obs', {{ params: {{ patient: patUuid, concept: rootUuid, v: customRep }} }})
-                    ];
+                    var reqs = [];
+                    if (rootUuid) {{
+                        reqs.push($http.get('/openmrs/ws/rest/v1/obs', {{ params: {{ patient: patUuid, concept: rootUuid, v: customRep }} }}));
+                    }}
                     if (obsGroupUuid) {{
                         reqs.push($http.get('/openmrs/ws/rest/v1/obs', {{ params: {{ patient: patUuid, concept: obsGroupUuid, v: customRep }} }}));
+                    }}
+                    if (!reqs.length) {{
+                        if (!retried) {{
+                            syncLiveConceptUuids().then(function (ok) {{
+                                if (ok) ctrl.reload(true);
+                                else {{ ctrl.loading = false; rebuildSlots(); }}
+                            }});
+                            return;
+                        }}
+                        ctrl.loading = false;
+                        rebuildSlots();
+                        return;
                     }}
                     $q.all(reqs).then(function (responses) {{
                         var combined = [];
@@ -1585,7 +1661,23 @@ def render_lcg_custom_control_block(
                         ctrl.rootEncounterUuid = parsed.rootEncounterUuid;
                         ctrl.rootObsUuid = parsed.rootObsUuid;
                         rebuildSlots();
+                        if (!retried && combined.length === 0) {{
+                            syncLiveConceptUuids().then(function (changed) {{
+                                if (changed) ctrl.reload(true);
+                            }});
+                        }}
                     }}, function (err) {{
+                        if (!retried) {{
+                            syncLiveConceptUuids().then(function (changed) {{
+                                if (changed) {{
+                                    ctrl.reload(true);
+                                }} else {{
+                                    ctrl.errorMessage = 'Failed to load Labour Care Guide observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
+                                    rebuildSlots();
+                                }}
+                            }});
+                            return;
+                        }}
                         ctrl.errorMessage = 'Failed to load Labour Care Guide observations: ' + ((err && err.data && err.data.error && err.data.error.message) || (err && err.statusText) || 'HTTP error');
                         rebuildSlots();
                     }}).finally(function () {{
@@ -1637,7 +1729,7 @@ def render_lcg_custom_control_block(
                 function resolveEncounterContext(patUuid) {{
                     return $q.all([
                         $http.get('/openmrs/ws/rest/v1/session'),
-                        $http.get('/openmrs/ws/rest/v1/encountertype', {{ params: {{ q: 'Consultation' }} }}),
+                        $http.get('/openmrs/ws/rest/v1/encountertype'),
                         $http.get('/openmrs/ws/rest/v1/visit', {{ params: {{ patient: patUuid, includeInactive: false, v: 'custom:(uuid,location:(uuid),encounters:(uuid,encounterType:(uuid,display)))' }} }})
                     ]).then(function (res) {{
                         var sess = (res[0] && res[0].data) || {{}};
@@ -1646,10 +1738,32 @@ def render_lcg_custom_control_block(
                         var activeVisit = vList[0] || null;
                         var locUuid = (sess.sessionLocation && sess.sessionLocation.uuid) ||
                             (activeVisit && activeVisit.location && activeVisit.location.uuid) || null;
-                        var etUuid = (etList[0] && etList[0].uuid) || null;
-                        var existingEncUuid = ctrl.rootEncounterUuid || null;
-                        if (!existingEncUuid && activeVisit && activeVisit.encounters && activeVisit.encounters.length) {{
-                            existingEncUuid = activeVisit.encounters[0].uuid;
+                        var etUuid = null;
+                        for (var i = 0; i < etList.length; i++) {{
+                            if (/consultation/i.test(etList[i].display || etList[i].name || '')) {{
+                                etUuid = etList[i].uuid;
+                                break;
+                            }}
+                        }}
+                        if (!etUuid && etList.length) etUuid = etList[0].uuid;
+                        var existingEncUuid = null;
+                        if (activeVisit && activeVisit.encounters && activeVisit.encounters.length) {{
+                            for (var j = 0; j < activeVisit.encounters.length; j++) {{
+                                if (ctrl.rootEncounterUuid && activeVisit.encounters[j].uuid === ctrl.rootEncounterUuid) {{
+                                    existingEncUuid = ctrl.rootEncounterUuid;
+                                    break;
+                                }}
+                            }}
+                            if (!existingEncUuid) {{
+                                for (var k = 0; k < activeVisit.encounters.length; k++) {{
+                                    var enc = activeVisit.encounters[k];
+                                    if (enc.encounterType && enc.encounterType.uuid === etUuid) {{
+                                        existingEncUuid = enc.uuid;
+                                        break;
+                                    }}
+                                }}
+                            }}
+                            if (!existingEncUuid) existingEncUuid = activeVisit.encounters[0].uuid;
                         }}
                         return {{
                             visitUuid: getVisitUuid() || (activeVisit && activeVisit.uuid) || null,
@@ -1694,7 +1808,7 @@ def render_lcg_custom_control_block(
                 ctrl.saveEntry = function () {{
                     var patUuid = getPatientUuid();
                     if (!patUuid) return;
-                    var obsDt = fromLocalInputToOpenmrs(ctrl.draft.obs_time_input) || new Date().toISOString();
+                    var obsDt = fromLocalInputToOpenmrs(ctrl.draft.obs_time_input) || new Date().toISOString().replace('Z', '+0000');
 
                     var supportive = makeSectionGroup(patUuid, obsDt, 'sec_supportive', [
                         makeLeafObs(patUuid, obsDt, 'companion', ctrl.draft.companion, true),
@@ -1802,7 +1916,7 @@ def render_lcg_custom_control_block(
                 ctrl.saveHeader = function () {{
                     var patUuid = getPatientUuid();
                     if (!patUuid) return;
-                    var obsDt = new Date().toISOString();
+                    var obsDt = new Date().toISOString().replace('Z', '+0000');
                     var headerObs = [
                         makeLeafObs(patUuid, obsDt, 'parity', ctrl.headerDraft.parity, false),
                         makeLeafObs(patUuid, obsDt, 'labour_onset', fromLocalInputToOpenmrs(ctrl.headerDraft.labour_onset_input), false),
@@ -1946,10 +2060,11 @@ def build_lcg_forms2_json(
         tk = _tkey(label, cid)
         translations_en[tk] = label
         c = concept_map[key]
+        eff_dt = "DateTime" if datatype == "Datetime" else datatype
         concept_obj: Dict[str, Any] = {
             "name": c["name"],
             "uuid": c["uuid"],
-            "datatype": datatype,
+            "datatype": eff_dt,
             "conceptClass": "Misc",
             "answers": [ans_obj(ak, albl) for ak, albl in (answers or [])],
             "properties": {"allowDecimal": bool(allow_decimal)},
@@ -2152,6 +2267,7 @@ def build_lcg_forms2_json(
         "name": form_name,
         "uuid": form_uuid,
         "version": "1",
+        "formDefVersion": 2.0,
         "defaultLocale": "en",
         "controls": [root_group],
         "translations": {"en": translations_en},
@@ -2163,3 +2279,18 @@ def build_lcg_forms2_json(
         }
     }
     return form_json, translations_bundle
+
+
+def build_lcg_forms2_import_bundle(
+    concept_map: Dict[str, Dict[str, str]],
+    form_name: str = "WHO Labour Care Guide Tabular",
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """Build the exact Bahmni `/implementer-interface` Form Builder import envelope (`{formJson, translations}`)
+    for WHO Labour Care Guide, ready for both 1-click REST publish and manual Form Builder import."""
+    from backend.modules.concepts.bahmni_tabular_builder import sanitize_forms2_name, wrap_forms2_import_envelope
+
+    safe_name = sanitize_forms2_name(form_name)
+    inner_json, _ = build_lcg_forms2_json(concept_map, form_name=safe_name)
+    labels_en = dict((inner_json.get("translations") or {}).get("en") or {})
+    envelope, trans_bundle = wrap_forms2_import_envelope(inner_json, labels_en)
+    return envelope, inner_json, trans_bundle

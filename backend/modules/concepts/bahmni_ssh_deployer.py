@@ -5010,15 +5010,20 @@ def deploy_custom_display_control_via_ssh(
                 if not cdc_dir:
                     raise RuntimeError(f"Could not derive customDisplayControl dir from {tgt['host_dir']}")
                 qcdc = shlex.quote(cdc_dir)
+                qhdir = shlex.quote(tgt["host_dir"])
                 use_sudo = (not tgt["is_root"]) and (not tgt["can_write_direct"])
                 used_sudo = use_sudo
-                cmds = [f"mkdir -p {qcdc}/js {qcdc}/views {qbdir}/js {qbdir}/views"]
+                cmds = [
+                    f"mkdir -p {qcdc}/js {qcdc}/views {qbdir}/js {qbdir}/views",
+                    f"chmod 0755 {qcdc} {qcdc}/js {qcdc}/views 2>/dev/null || true",
+                ]
                 for rel, tmp_p in staged_linux.items():
                     qrel = shlex.quote(rel)
                     qtmp = shlex.quote(tmp_p)
                     cmds.append(
                         f"if [ -f {qcdc}/{qrel} ]; then cp -a {qcdc}/{qrel} {qbdir}/{qrel} 2>/dev/null || true; fi; "
                         f"cat {qtmp} > {qcdc}/{qrel} && chmod 0644 {qcdc}/{qrel} 2>/dev/null || true; "
+                        f"(chown --reference={qhdir} {qcdc}/{qrel} 2>/dev/null || true); "
                         f"rm -f {qtmp}"
                     )
                 rc_d, out_d, err_d = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
@@ -5034,7 +5039,10 @@ def deploy_custom_display_control_via_ssh(
                 qcdc = shlex.quote(cdc_dir)
                 use_sudo = bool(tgt["use_sudo_docker"])
                 used_sudo = use_sudo
-                cmds = [f"docker exec -u 0 {qc} mkdir -p {qcdc}/js {qcdc}/views"]
+                cmds = [
+                    f"docker exec -u 0 {qc} mkdir -p {qcdc}/js {qcdc}/views",
+                    f"(docker exec -u 0 {qc} chmod 0755 {qcdc} {qcdc}/js {qcdc}/views 2>/dev/null || true)",
+                ]
                 for rel, tmp_p in staged_linux.items():
                     qtmp = shlex.quote(tmp_p)
                     cmds.append(
@@ -5050,6 +5058,19 @@ def deploy_custom_display_control_via_ssh(
                 effective_dir = f"docker:{cname}:{cdc_dir}"
 
             flushed_caches = _flush_docker_proxy_caches(cli, tgt.get("containers_seen") or [], bool(tgt.get("use_sudo_docker")))
+            http_cdc = ""
+            if verify_base_url:
+                try:
+                    p_u = urllib.parse.urlparse(verify_base_url)
+                    scheme = p_u.scheme or "https"
+                    netloc = p_u.netloc or clean_host
+                    cdc_url = f"{scheme}://{netloc}/bahmni_config/openmrs/apps/customDisplayControl/js/customControl.js"
+                    _, out_v, _ = cli.exec(
+                        f"curl -sk -o /dev/null -w '%{{http_code}}' --max-time 8 {shlex.quote(cdc_url)} 2>/dev/null || true"
+                    )
+                    http_cdc = (out_v or "").strip()[:10]
+                except Exception:
+                    http_cdc = ""
             return {
                 "ok": True,
                 "deployment_type": "docker",
@@ -5059,6 +5080,7 @@ def deploy_custom_display_control_via_ssh(
                 "deployed_files": deployed_rels,
                 "used_sudo": used_sudo,
                 "proxy_cache_flushed": flushed_caches,
+                "http_custom_control_status": http_cdc,
             }
 
         # CentOS Bare-Metal
@@ -5078,13 +5100,18 @@ def deploy_custom_display_control_via_ssh(
         use_sudo = (kv_p.get("UID_NUM") != "0") and (kv_p.get("CAN_WRITE") != "1")
         used_sudo = use_sudo
 
-        cmds = [f"mkdir -p {qcdc}/js {qcdc}/views {qbdir}/js {qbdir}/views"]
+        cmds = [
+            f"mkdir -p {qcdc}/js {qcdc}/views {qbdir}/js {qbdir}/views",
+            f"chmod 0755 {qcdc} {qcdc}/js {qcdc}/views 2>/dev/null || true",
+            f"(chown --reference={qdir} {qcdc} {qcdc}/js {qcdc}/views 2>/dev/null || true)",
+        ]
         for rel, tmp_p in staged_linux.items():
             qrel = shlex.quote(rel)
             qtmp = shlex.quote(tmp_p)
             cmds.append(
                 f"if [ -f {qcdc}/{qrel} ]; then cp -a {qcdc}/{qrel} {qbdir}/{qrel} 2>/dev/null || true; fi; "
                 f"cat {qtmp} > {qcdc}/{qrel} && chmod 0644 {qcdc}/{qrel} 2>/dev/null || true; "
+                f"(chown --reference={qdir} {qcdc}/{qrel} 2>/dev/null || true); "
                 f"rm -f {qtmp}"
             )
         cmds.append(f"command -v restorecon >/dev/null 2>&1 && restorecon -RF {qcdc} 2>/dev/null || true")
@@ -5092,6 +5119,20 @@ def deploy_custom_display_control_via_ssh(
         rc_d, out_d, err_d = cli.exec_privileged("; ".join(cmds), use_sudo=use_sudo)
         if rc_d != 0:
             raise RuntimeError(f"CentOS customDisplayControl deploy failed (exit {rc_d}): {(err_d or out_d).strip()}")
+
+        http_cdc = ""
+        if verify_base_url:
+            try:
+                p_u = urllib.parse.urlparse(verify_base_url)
+                scheme = p_u.scheme or "https"
+                netloc = p_u.netloc or clean_host
+                cdc_url = f"{scheme}://{netloc}/bahmni_config/openmrs/apps/customDisplayControl/js/customControl.js"
+                _, out_v, _ = cli.exec(
+                    f"curl -sk -o /dev/null -w '%{{http_code}}' --max-time 8 {shlex.quote(cdc_url)} 2>/dev/null || true"
+                )
+                http_cdc = (out_v or "").strip()[:10]
+            except Exception:
+                http_cdc = ""
 
         return {
             "ok": True,
@@ -5101,4 +5142,5 @@ def deploy_custom_display_control_via_ssh(
             "remote_backup_dir": remote_backup_dir,
             "deployed_files": deployed_rels,
             "used_sudo": used_sudo,
+            "http_custom_control_status": http_cdc,
         }

@@ -186,17 +186,19 @@ class BahmniTabularImporterTests(unittest.TestCase):
             ui = merged_app["config"]["conceptSetUI"]
             self.assertIn("Vitals", ui)
             self.assertIn("Existing Hospital Concept", ui)
-            self.assertEqual(ui["LCG Observation"], {"allowAddMore": True})
+            self.assertEqual(ui["LCG Observation"], {"allowAddMore": True, "isTabular": True})
             self.assertEqual(ui["LCG Pulse"], {"required": True})
+            self.assertEqual(ui["LCG Companion"], {"dropdown": True})
             self.assertNotIn("conceptSetUI", ui)
             self.assertNotIn("Delivery summary", ui)
 
-            # Verify merged dashboard.json placed table in BOTH general and dedicated tab while preserving vitals & trends
+            # Verify merged dashboard.json placed table in BOTH general and dedicated tab (visible by default!)
             merged_dash = json.loads(Path(res.merged_dashboard_path).read_text(encoding="utf-8"))
             self.assertIn("vitals", merged_dash["general"]["sections"])
             self.assertIn("labourCareGuideTable", merged_dash["general"]["sections"])
             self.assertIn("trends", merged_dash)
             self.assertIn("whoLabourCareGuide", merged_dash)
+            self.assertTrue(merged_dash["whoLabourCareGuide"].get("displayByDefault"))
             self.assertIn("labourCareGuideTable", merged_dash["whoLabourCareGuide"]["sections"])
             self.assertEqual(
                 merged_dash["whoLabourCareGuide"]["sections"]["labourCareGuideTable"]["dashboardConfig"]["pivotOn"],
@@ -256,8 +258,9 @@ class BahmniTabularImporterTests(unittest.TestCase):
 
             self.assertEqual(res.exit_code, 0)
             merged_app = json.loads(Path(res.merged_app_path).read_text(encoding="utf-8"))
-            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Observation"], {"allowAddMore": True})
+            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Observation"], {"isTabular": True, "allowAddMore": True})
             self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Time of observation"], {"required": True})
+            self.assertEqual(merged_app["config"]["conceptSetUI"]["LCG Companion"], {"dropdown": True})
 
             merged_dash = json.loads(Path(res.merged_dashboard_path).read_text(encoding="utf-8"))
             sections = merged_dash["general"]["sections"]
@@ -305,7 +308,9 @@ class BahmniTabularImporterTests(unittest.TestCase):
             self.assertFalse((out_dir / "import_plan.csv").exists())
             merged_dash = json.loads(Path(res.merged_dashboard_path).read_text(encoding="utf-8"))
             self.assertIn("partographTable", merged_dash)
-            self.assertIn("labourCareGuideFlowSheet", merged_dash["partographTable"]["sections"])
+            self.assertTrue(merged_dash["partographTable"].get("displayByDefault"))
+            fs = merged_dash["partographTable"]["sections"]["labourCareGuideFlowSheet"]
+            self.assertEqual(fs["dashboardConfig"]["groupBy"], "encounters")
 
     def test_deploy_clinical_files_validates_filenames_and_json(self):
         with tempfile.TemporaryDirectory() as td:

@@ -193,10 +193,22 @@ console.log(JSON.stringify({
 
             merged_dash = json.loads(Path(res1.merged_dashboard_path).read_text(encoding="utf-8"))
             self.assertIn("whoLabourCareGuide", merged_dash)
+            self.assertTrue(merged_dash["whoLabourCareGuide"].get("displayByDefault"))
             lcg_sec = merged_dash["whoLabourCareGuide"]["sections"]["labourCareGuideInteractive"]
             self.assertEqual(lcg_sec["type"], "custom")
-            self.assertEqual(lcg_sec["config"]["template"], "<who-labour-care-guide></who-labour-care-guide>")
+            self.assertIn("<who-labour-care-guide", lcg_sec["config"]["template"])
+            self.assertIn("patient='patient'", lcg_sec["config"]["template"])
             self.assertEqual(lcg_sec["config"]["conceptMap"]["urine_acetone"]["uuid"], "89abf10f-7ef9-5bbb-bd84-72d385c6c9a4")
+            # Native Observations table enabled on LCG Observation + valid Form Builder import envelope created
+            merged_app1 = json.loads(Path(res1.merged_app_path).read_text(encoding="utf-8"))
+            self.assertTrue(merged_app1["config"]["conceptSetUI"]["LCG Observation"].get("isTabular"))
+            self.assertTrue(merged_app1["config"]["conceptSetUI"]["LCG Observation"].get("allowAddMore"))
+            self.assertTrue(res1.forms2_import_paths and os.path.isfile(res1.forms2_import_paths[0]))
+            f2_env = json.loads(Path(res1.forms2_import_paths[0]).read_text(encoding="utf-8"))
+            self.assertIn("formJson", f2_env)
+            self.assertIn("translations", f2_env)
+            inner_val = json.loads(f2_env["formJson"]["resources"][0]["value"])
+            self.assertEqual(inner_val["formDefVersion"], 2.0)
 
             # 2. Config-Only mode (for servers where LCG concepts were already imported!)
             out2 = Path(td) / "out_cfg_only"
@@ -288,6 +300,201 @@ console.log(JSON.stringify({
                 else:
                     self.assertEqual(dep["remote_custom_dir"], "/opt/emr/config/openmrs/apps/customDisplayControl")
                     self.assertEqual(dep["proxy_cache_flushed"], ["bahmni-proxy"])
+                self.assertTrue(any("chmod 0755" in s for s, _ in privs))
+
+    def test_generic_tabular_form_interactive_html_native_isTabular_forms2_and_node_engine(self):
+        from backend.modules.concepts import bahmni_tabular_builder as TB
+
+        existing_app = json.dumps({"id": "bahmni.clinical", "config": {"conceptSetUI": {"Vitals": {"required": True}}}})
+        existing_dash = json.dumps({"general": {"title": "General", "displayByDefault": True, "displayOrder": 0, "sections": {}}})
+        # Pre-existing customControl.js that ALREADY has both a hospital control AND WHO LCG!
+        existing_cdc, _ = LCG.merge_custom_control_js(
+            "'use strict';\n// Hospital custom directive\n",
+            LCG.resolve_lcg_concept_map(),
+            template_version="v_lcg",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / "FluidChart"
+            pkg.mkdir(parents=True)
+            # 1-level flat custom tabular form (NO config/ folder and NOT in CM-13's 23 IMNID names!)
+            (pkg / "concepts.csv").write_text(
+                "uuid,name,description,class,shortname,reference-term-source,reference-term-code,"
+                "reference-term-relationship,datatype,units,High Normal,Low Normal,answer.1,answer.2\n"
+                "33333333-3333-5333-8333-333333333301,Route Oral,FB,Misc,Oral,,,,N/A,,,,,\n"
+                "33333333-3333-5333-8333-333333333302,Route IV,FB,Misc,IV,,,,N/A,,,,,\n"
+                "33333333-3333-5333-8333-333333333303,FB Observation Time,FB,Misc,Time,,,,Datetime,,,,,\n"
+                "33333333-3333-5333-8333-333333333304,FB Intake ml,FB,Misc,Intake,,,,Numeric,mL,2500,500,,\n"
+                "33333333-3333-5333-8333-333333333305,FB Output ml,FB,Misc,Output,,,,Numeric,mL,2000,300,,\n"
+                "33333333-3333-5333-8333-333333333306,FB Route,FB,Misc,Route,,,,Coded,,,,Route Oral,Route IV\n",
+                encoding="utf-8",
+            )
+            (pkg / "concept_sets.csv").write_text(
+                "uuid,name,description,class,shortname,reference-term-source,reference-term-code,"
+                "reference-term-relationship,child.1,child.2,child.3,child.4\n"
+                "44444444-4444-5444-8444-444444444401,Fluid Balance Chart,FB,ConvSet,Fluid Balance Chart,,,,"
+                "FB Observation Time,FB Intake ml,FB Output ml,FB Route\n",
+                encoding="utf-8",
+            )
+
+            out_dir = Path(td) / "out_generic"
+            res = TI.run_tabular_import(
+                folder=str(pkg),
+                out_dir=str(out_dir),
+                apply=False,
+                config_only=False,
+                table_widget_mode="interactive_html",
+                dashboard_tab_placement="dedicated",
+                existing_app_text=existing_app,
+                existing_dashboard_text=existing_dash,
+                existing_custom_control_js=existing_cdc,
+            )
+            self.assertEqual(res.exit_code, 0)
+            # 1. Auto-wrapped flat form into inner repeating Section set
+            self.assertEqual(res.wrapped_row_sets, ["Fluid Balance Chart Section"])
+
+            # 2. app.json enables native Bahmni isTabular + allowAddMore + compact dropdown for coded cell
+            merged_app = json.loads(Path(res.merged_app_path).read_text(encoding="utf-8"))
+            ui = merged_app["config"]["conceptSetUI"]
+            self.assertEqual(ui["Fluid Balance Chart Section"], {"isTabular": True, "allowAddMore": True})
+            self.assertEqual(ui["FB Route"], {"dropdown": True})
+
+            # 3. dashboard.json creates VISIBLE dedicated tab (displayByDefault: true) with <imnid-tabular-form>
+            merged_dash = json.loads(Path(res.merged_dashboard_path).read_text(encoding="utf-8"))
+            self.assertIn("fluidBalanceChart", merged_dash)
+            self.assertTrue(merged_dash["fluidBalanceChart"]["displayByDefault"])
+            sec = merged_dash["fluidBalanceChart"]["sections"]["fluidBalanceChartInteractive"]
+            self.assertEqual(sec["type"], "custom")
+            self.assertIn("<imnid-tabular-form", sec["config"]["template"])
+            schema = sec["config"]["tableSchema"]
+            self.assertEqual(schema["formName"], "Fluid Balance Chart")
+            self.assertEqual(schema["rowSetName"], "Fluid Balance Chart Section")
+            self.assertEqual(len(schema["columns"]), 4)
+
+            # 4. customControl.js preserves Hospital + WHO LCG + adds <imnid-tabular-form> cleanly & passes Node.js VM test
+            self.assertTrue(res.tabular_html_path and os.path.isfile(res.tabular_html_path))
+            self.assertTrue(res.custom_control_js_path and os.path.isfile(res.custom_control_js_path))
+            cdc_txt = Path(res.custom_control_js_path).read_text(encoding="utf-8")
+            self.assertIn("Hospital custom directive", cdc_txt)
+            self.assertIn(LCG.LCG_CONTROL_START_MARKER, cdc_txt)
+            self.assertIn(TB.TABULAR_CONTROL_START_MARKER, cdc_txt)
+
+            chk = subprocess.run(["node", "--check", res.custom_control_js_path], capture_output=True, text=True, timeout=15)
+            self.assertEqual(chk.returncode, 0, msg=f"Node --check failed: {chk.stderr}")
+
+            schema_file = Path(td) / "schema.json"
+            schema_file.write_text(json.dumps(schema), encoding="utf-8")
+            node_driver = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const schema = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ctx = { globalThis: {} };
+ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+const eng = ctx.__IMNID_TABULAR_ENGINE__;
+const byName = Object.fromEntries(schema.columns.map(c => [c.name, c]));
+const obsTree = [
+  {
+    uuid: 'root-obs-1',
+    concept: { uuid: schema.formUuid, name: { name: schema.formName } },
+    groupMembers: [
+      {
+        uuid: 'row-obs-1',
+        obsDatetime: '2026-12-13T08:00:00.000+0000',
+        concept: { uuid: schema.rowSetUuid, name: { name: schema.rowSetName } },
+        groupMembers: [
+          { concept: { uuid: byName['FB Observation Time'].uuid, name: { name: 'FB Observation Time' } }, value: '2026-12-13T08:00:00.000+0000' },
+          { concept: { uuid: byName['FB Intake ml'].uuid, name: { name: 'FB Intake ml' } }, value: 3200 },
+          { concept: { uuid: byName['FB Output ml'].uuid, name: { name: 'FB Output ml' } }, value: 200 },
+          { concept: { uuid: byName['FB Route'].uuid, name: { name: 'FB Route' } }, value: { uuid: '33333333-3333-5333-8333-333333333302', display: 'Route IV' } }
+        ]
+      }
+    ]
+  }
+];
+const parsed = eng.parseObsTreeToTabularData(obsTree, schema);
+console.log(JSON.stringify({
+  count: parsed.entries.length,
+  intakeDisp: parsed.entries[0].display[byName['FB Intake ml'].key],
+  routeDisp: parsed.entries[0].display[byName['FB Route'].key],
+  alertKeys: Object.keys(parsed.entries[0].alerts).sort()
+}));
+"""
+            run = subprocess.run(["node", "-e", node_driver, res.custom_control_js_path, str(schema_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, msg=f"Node execution failed: {run.stderr}")
+            out = json.loads(run.stdout.strip())
+            self.assertEqual(out["count"], 1)
+            self.assertEqual(out["intakeDisp"], "3200")
+            self.assertEqual(out["routeDisp"], "IV")
+            self.assertEqual(len(out["alertKeys"]), 2)  # Intake > 2500 and Output < 300
+
+            # 5. Valid Forms 2.0 import envelope generated for non-LCG form too!
+            self.assertTrue(res.forms2_import_paths and os.path.isfile(res.forms2_import_paths[0]))
+            f2_env = json.loads(Path(res.forms2_import_paths[0]).read_text(encoding="utf-8"))
+            self.assertIn("formJson", f2_env)
+            inner = json.loads(f2_env["formJson"]["resources"][0]["value"])
+            self.assertEqual(inner["formDefVersion"], 2.0)
+
+            # 6. Config-Only mode ALSO works for non-LCG package with NO config/ folder!
+            out_co = Path(td) / "out_generic_config_only"
+            res_co = TI.run_tabular_import(
+                folder=str(pkg),
+                out_dir=str(out_co),
+                apply=False,
+                config_only=True,
+                table_widget_mode="interactive_html",
+                dashboard_tab_placement="dedicated",
+                existing_app_text=existing_app,
+                existing_dashboard_text=existing_dash,
+                existing_custom_control_js=existing_cdc,
+            )
+            self.assertEqual(res_co.exit_code, 0)
+            self.assertTrue(res_co.merged_app_path and os.path.isfile(res_co.merged_app_path))
+            self.assertTrue(res_co.merged_dashboard_path and os.path.isfile(res_co.merged_dashboard_path))
+            self.assertTrue(res_co.custom_control_js_path and os.path.isfile(res_co.custom_control_js_path))
+
+    def test_forms2_auto_publish_success_and_graceful_404(self):
+        from backend.modules.concepts import bahmni_tabular_builder as TB
+
+        cmap = LCG.resolve_lcg_concept_map()
+        env, _, _ = LCG.build_lcg_forms2_import_bundle(cmap)
+
+        # Case 1: Bahmni server WITH Form Builder (/bahmniie) -> publishes cleanly
+        calls = []
+        def fake_req(url, user, pw, *, method="GET", payload=None, timeout=20, insecure=True):
+            calls.append((method, url))
+            if method == "GET" and "/form?" in url:
+                return 200, {"results": []}, ""
+            if method == "POST" and url.endswith("/form"):
+                return 201, {"uuid": "form-uuid-123", "version": "1"}, ""
+            if method == "POST" and url.endswith("/bahmniie/form/save"):
+                return 200, {"form": {"uuid": "form-uuid-123", "version": "1"}}, ""
+            if method == "POST" and url.endswith("/bahmniie/form/saveTranslation"):
+                return 200, {}, ""
+            if method == "POST" and "/bahmniie/form/publish?" in url:
+                return 200, {}, ""
+            return 404, None, "HTTP 404"
+
+        with patch.object(TB, "_rest_request_json", side_effect=fake_req):
+            pub = TB.publish_forms2_to_bahmni("https://172.16.75.128/openmrs", "superman", "Admin123", env)
+        self.assertTrue(pub["published"])
+        self.assertEqual(pub["form_uuid"], "form-uuid-123")
+        self.assertTrue(any("/bahmniie/form/publish?formUuid=form-uuid-123" in u for _, u in calls))
+
+        # Case 2: Bahmni server WITHOUT /bahmniie -> graceful non-fatal return
+        def fake_req_404(url, user, pw, *, method="GET", payload=None, timeout=20, insecure=True):
+            if method == "GET" and "/form?" in url:
+                return 200, {"results": []}, ""
+            if method == "POST" and url.endswith("/form"):
+                return 201, {"uuid": "form-uuid-404", "version": "1"}, ""
+            return 404, None, "HTTP 404: Not Found"
+
+        with patch.object(TB, "_rest_request_json", side_effect=fake_req_404):
+            pub2 = TB.publish_forms2_to_bahmni("https://172.16.75.128/openmrs", "superman", "Admin123", env)
+        self.assertFalse(pub2["published"])
+        self.assertIn("not installed", pub2["reason"])
 
 
 if __name__ == "__main__":

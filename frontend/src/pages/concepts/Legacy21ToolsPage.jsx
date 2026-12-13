@@ -162,6 +162,8 @@ const Legacy21ToolsPage = () => {
     cm17_table_widget_mode: 'interactive_html',
     cm17_dashboard_tab_placement: 'dedicated',
     cm17_dedicated_tab_title: '',
+    cm17_enable_native_tabular_obs: true,
+    cm17_publish_forms2: true,
     cm17_deploy_configs_ssh: true,
     cm17_delay_ms: 200,
     cm17_batch_size: 100,
@@ -787,9 +789,11 @@ const Legacy21ToolsPage = () => {
         output_dir: inputs.cm17_output_dir || null,
         add_to_obs_templates: Boolean(inputs.cm17_add_to_obs_templates),
         auto_allow_decimal: Boolean(inputs.cm17_auto_allow_decimal),
-        table_widget_mode: inputs.cm17_table_widget_mode || 'primary',
-        dashboard_tab_placement: inputs.cm17_dashboard_tab_placement || 'general',
+        table_widget_mode: inputs.cm17_table_widget_mode || 'interactive_html',
+        dashboard_tab_placement: inputs.cm17_dashboard_tab_placement || 'dedicated',
         dedicated_tab_title: inputs.cm17_dedicated_tab_title?.trim() || null,
+        enable_native_tabular_obs: Boolean(inputs.cm17_enable_native_tabular_obs),
+        publish_forms2: Boolean(inputs.cm17_publish_forms2),
         deploy_configs_ssh: Boolean(inputs.cm17_deploy_configs_ssh),
         docker_container:
           isDockerMode(inputs.cm17_deployment_type)
@@ -2404,15 +2408,15 @@ const Legacy21ToolsPage = () => {
                         onChange={(e) => handleInputChange('cm17_table_widget_mode', e.target.value)}
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
-                        <option value="interactive_html">Interactive WHO LCG Grid + Forms 2.0 (Recommended)</option>
-                        <option value="interactive_both">Interactive LCG Grid + obsToObsFlowSheet + Forms 2.0</option>
+                        <option value="interactive_html">Interactive Table Grid / WHO LCG + Forms 2.0 (Recommended)</option>
+                        <option value="interactive_both">Interactive Table Grid + obsToObsFlowSheet + Forms 2.0</option>
                         <option value="primary">Standard obsToObsFlowSheet + Forms 2.0</option>
-                        <option value="fallback">Fallback flowSheet (By ObsTime)</option>
+                        <option value="fallback">Fallback flowSheet (By Encounters)</option>
                         <option value="both">Both Standard Widgets (obsToObsFlowSheet + flowSheet)</option>
                       </select>
                       {(inputs.cm17_table_widget_mode === 'interactive_html' || inputs.cm17_table_widget_mode === 'interactive_both') && (
                         <p className="text-[11px] text-teal-700 dark:text-teal-300">
-                          Deploys interactive WHO LCG HTML/JS grid (<code>customDisplayControl</code>) and bundles a Forms 2.0 JSON in <code>config/forms2/</code>.
+                          Deploys interactive HTML/JS table grid (WHO LCG or generic tabular chart) via <code>customDisplayControl</code>, enables visible Patient Dashboard tab, and builds Forms 2.0 bundles in <code>config/forms2/</code>.
                         </p>
                       )}
                     </div>
@@ -2469,9 +2473,25 @@ const Legacy21ToolsPage = () => {
                       onChange={(e) => handleInputChange('cm17_auto_allow_decimal', e.target.checked)}
                     />
                     <OptionCard
+                      id="cm17-native-tabular-obs"
+                      title="Native Observations Table"
+                      description="Sets isTabular + allowAddMore in app.json for table entry in Observations"
+                      tooltip="Renders repeating rows as an HTML table inside Consultation → Observations and uses compact dropdowns for coded cells."
+                      checked={Boolean(inputs.cm17_enable_native_tabular_obs)}
+                      onChange={(e) => handleInputChange('cm17_enable_native_tabular_obs', e.target.checked)}
+                    />
+                    <OptionCard
+                      id="cm17-publish-forms2"
+                      title="Auto-Publish Forms 2.0"
+                      description="Publishes Form Builder JSON on Live Apply when Form Builder is installed"
+                      tooltip="Safely skips without failing if the server does not have Bahmni Form Builder (/implementer-interface)."
+                      checked={Boolean(inputs.cm17_publish_forms2)}
+                      onChange={(e) => handleInputChange('cm17_publish_forms2', e.target.checked)}
+                    />
+                    <OptionCard
                       id="cm17-deploy-configs-ssh"
                       title="Deploy Configs via SSH"
-                      description="Backs up and deploys app.json, dashboard.json & formConditions.js"
+                      description="Backs up & deploys app.json, dashboard.json & customDisplayControl"
                       tooltip="When disabled, merged files are still saved inside the local output ZIP."
                       badge={sshReady || isCm17LocalWindowsDocker ? 'Target Ready' : 'Not Configured'}
                       badgeVariant={sshReady || isCm17LocalWindowsDocker ? 'primary' : 'warning'}
@@ -2620,6 +2640,10 @@ const Legacy21ToolsPage = () => {
                       }${
                         jobState.artifacts.ssh_deployment.http_fc_status
                           ? `, formConditions.js=${jobState.artifacts.ssh_deployment.http_fc_status}`
+                          : ''
+                      }${
+                        jobState.artifacts.ssh_deployment.http_custom_control_status
+                          ? `, customControl.js=${jobState.artifacts.ssh_deployment.http_custom_control_status}`
                           : ''
                       }.`
                     : ''}{' '}

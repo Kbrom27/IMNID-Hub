@@ -1288,9 +1288,11 @@ class Legacy21TabularImportRequest(BaseModel):
     strict_set_check: bool = False
     add_to_obs_templates: bool = True
     auto_allow_decimal: bool = True
-    table_widget_mode: str = "primary"  # 'primary' | 'fallback' | 'both'
-    dashboard_tab_placement: str = "general"  # 'general' | 'dedicated' | 'both'
+    table_widget_mode: str = "interactive_html"  # 'interactive_html' | 'interactive_both' | 'primary' | 'fallback' | 'both'
+    dashboard_tab_placement: str = "dedicated"  # 'general' | 'dedicated' | 'both'
     dedicated_tab_title: Optional[str] = None
+    enable_native_tabular_obs: bool = True
+    publish_forms2: bool = True
     deploy_configs_ssh: bool = True
     delay_ms: int = 200
     batch_size: int = 100
@@ -1331,9 +1333,11 @@ async def legacy21_tabular_import(
         strict_set_check=req.strict_set_check,
         add_to_obs_templates=req.add_to_obs_templates,
         auto_allow_decimal=req.auto_allow_decimal,
-        table_widget_mode=req.table_widget_mode or "primary",
-        dashboard_tab_placement=req.dashboard_tab_placement or "general",
+        table_widget_mode=req.table_widget_mode or "interactive_html",
+        dashboard_tab_placement=req.dashboard_tab_placement or "dedicated",
         dedicated_tab_title=req.dedicated_tab_title,
+        enable_native_tabular_obs=req.enable_native_tabular_obs,
+        publish_forms2=req.publish_forms2,
         deploy_configs_ssh=req.deploy_configs_ssh,
         delay_ms=req.delay_ms if req.delay_ms is not None else 200,
         batch_size=req.batch_size or 100,
