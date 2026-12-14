@@ -245,16 +245,35 @@ console.log(JSON.stringify({
             self.assertTrue(out["fbHasRowsTable"] and out["fbHasFlowTable"])
 
     def test_index_html_script_injection_is_idempotent(self):
-        raw = "<!doctype html><html><head><title>O3</title></head><body><div id='root'></div></body></html>"
+        raw = (
+            '<!doctype html><html><head><title>OpenMRS</title></head>'
+            '<body><div id="root"></div><script>initializeSpa({ apiUrl: "/openmrs", spaPath: "/openmrs/spa" });</script></body></html>'
+        )
         out1, act1 = O3B.inject_o3_index_html_script(raw, version="111")
         self.assertEqual(act1, "INJECTED")
-        self.assertIn("imnid-tabular-o3.js?v=111", out1)
+        self.assertIn('src="/openmrs/spa/imnid-tabular-o3.js?v=111"', out1)
         self.assertLess(out1.index("imnid-tabular-o3.js"), out1.index("</body>"))
 
         out2, act2 = O3B.inject_o3_index_html_script(out1, version="222")
         self.assertEqual(act2, "UPDATED")
         self.assertEqual(out2.count("imnid-tabular-o3.js"), 1)
-        self.assertIn("imnid-tabular-o3.js?v=222", out2)
+        self.assertIn('src="/openmrs/spa/imnid-tabular-o3.js?v=222"', out2)
+
+    def test_o3_container_ranking_prefers_openmrs_frontend_over_unrelated_nginx(self):
+        ranked = O3I._rank_o3_containers(
+            [
+                "electronics_pos-nginx-1",
+                "electronics_pos-web-1",
+                "openmrs-production-db-1",
+                "openmrs-production-backend-1",
+                "openmrs-production-gateway-1",
+                "openmrs-production-frontend-1",
+            ],
+            preferred_container=None,
+        )
+        self.assertEqual(ranked[0], "openmrs-production-frontend-1")
+        self.assertTrue(O3I._looks_like_o3_index_html('<script>initializeSpa({spaPath:"/openmrs/spa"})</script>'))
+        self.assertFalse(O3I._looks_like_o3_index_html("<html><body>POS App</body></html>"))
 
     def test_e2e_mocked_o3_rest_import_from_bahmni_csv_and_o3_json(self):
         """Verify CM-18 imports concepts, ConvSets, O3 Form JSON, clobdata, publish=True, and live JS."""
@@ -441,6 +460,15 @@ console.log(JSON.stringify({
                     return self._send_json(200, {"results": [{"uuid": "et-lcg-1", "display": "Consultation"}]})
                 if path.endswith("/ws/rest/v1/conceptclass"):
                     return self._send_json(200, {"results": [{"uuid": "cc-1", "name": "Misc"}, {"uuid": "cc-2", "name": "ConvSet"}]})
+                if path.endswith("/ws/rest/v1/conceptdatatype"):
+                    return self._send_json(200, {"results": [
+                        {"uuid": "8d4a4488-c2cc-11de-8d13-0010c6dffd0f", "display": "Numeric", "name": "Numeric"},
+                        {"uuid": "8d4a48b6-c2cc-11de-8d13-0010c6dffd0f", "display": "Coded", "name": "Coded"},
+                        {"uuid": "8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f", "display": "Text", "name": "Text"},
+                        {"uuid": "8d4a4c94-c2cc-11de-8d13-0010c6dffd0f", "display": "N/A", "name": "N/A"},
+                        {"uuid": "8d4a505e-c2cc-11de-8d13-0010c6dffd0f", "display": "Date", "name": "Date"},
+                        {"uuid": "8d4a5af4-c2cc-11de-8d13-0010c6dffd0f", "display": "Datetime", "name": "Datetime"},
+                    ]})
                 if "/ws/rest/v1/concept/" in path:
                     uid = path.rsplit("/ws/rest/v1/concept/", 1)[1].strip("/")
                     c = state["concepts"].get(uid)
@@ -475,6 +503,12 @@ console.log(JSON.stringify({
                     return self._send_json(201, {"uuid": cid})
                 data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
                 if path.endswith("/ws/rest/v1/concept"):
+                    # Enforce real OpenMRS REST ConceptNumeric rule: numeric attributes require NUMERIC_UUID!
+                    has_numeric_fields = any(
+                        k in data for k in ("units", "hiNormal", "lowNormal", "allowDecimal", "hiAbsolute", "lowAbsolute")
+                    )
+                    if has_numeric_fields and data.get("datatype") != "8d4a4488-c2cc-11de-8d13-0010c6dffd0f":
+                        return self._send_json(400, {"error": {"message": "[units on class org.openmrs.Concept => getPropertyDescriptor is null]"}})
                     seq["n"] += 1
                     uid = data.get("uuid") or f"11111111-1111-4111-8111-{seq['n']:012d}"
                     rec = {
@@ -482,6 +516,10 @@ console.log(JSON.stringify({
                         "names": data.get("names") or [],
                         "datatype": data.get("datatype"),
                         "conceptClass": data.get("conceptClass"),
+                        "units": data.get("units"),
+                        "hiNormal": data.get("hiNormal"),
+                        "lowNormal": data.get("lowNormal"),
+                        "allowDecimal": data.get("allowDecimal"),
                         "answers": [],
                         "setMembers": [],
                         "retired": False,
@@ -497,8 +535,14 @@ console.log(JSON.stringify({
                     if not rec:
                         return self._send_json(404, {"error": {"message": "Not found"}})
                     if "answers" in data:
+                        for a in data["answers"]:
+                            if a not in state["concepts"]:
+                                return self._send_json(400, {"error": {"message": "Answer concept not found"}})
                         rec["answers"] = [{"uuid": a} for a in data["answers"]]
                     if "setMembers" in data:
+                        for m in data["setMembers"]:
+                            if m not in state["concepts"]:
+                                return self._send_json(400, {"error": {"message": "[setMembers on class org.openmrs.Concept => cs.concept is null]"}})
                         rec["set"] = True
                         rec["setMembers"] = [{"uuid": m} for m in data["setMembers"]]
                     return self._send_json(200, rec)

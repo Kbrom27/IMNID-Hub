@@ -3237,11 +3237,13 @@ def run_openmrs3_tabular_import_worker(
     from backend.modules.concepts.openmrs3_tabular_importer import (
         deploy_o3_spa_live_table_via_ssh,
         fetch_o3_spa_files_via_ssh,
+        is_local_docker_target,
         run_o3_tabular_import,
     )
     from backend.modules.concepts.bahmni_ssh_deployer import (
         is_local_windows_docker,
         normalize_deployment_type,
+        parse_ssh_host,
         parse_ssh_target,
     )
 
@@ -3314,31 +3316,47 @@ def run_openmrs3_tabular_import_worker(
             shutil.copy2(src_path, single_dir / src_path.name)
             folder_candidate = single_dir
 
-        # 3. Resolve optional SSH / Docker SPA deployment settings
+        # 3. Resolve optional local Docker / SSH SPA deployment settings
+        # Never inherit a stale remote Bahmni SSH IP when OpenMRS 3 runs on localhost or a different host.
         saved_ssh_conn = get_server_connection("bahmni_ssh")
         eff_ssh_host = ""
         eff_ssh_port = int(ssh_port or 22)
         eff_ssh_user = (ssh_user or "").strip()
         eff_ssh_password = ssh_password or ""
         saved_ssh_url = (saved_ssh_conn.get("base_url") or "") if saved_ssh_conn else ""
-        deploy_mode = normalize_deployment_type(deployment_type, ssh_url=ssh_host or saved_ssh_url)
+        o3_url_host = parse_ssh_host(base_url or "").lower().strip("[]")
+        local_host_set = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
 
         if ssh_host:
             h, p, _ = parse_ssh_target(ssh_host, fallback_url=base_url)
             eff_ssh_host = h
             eff_ssh_port = int(ssh_port or p or 22)
-        elif saved_ssh_conn and saved_ssh_conn.get("base_url"):
-            h, p, _ = parse_ssh_target(saved_ssh_conn["base_url"], fallback_url=base_url)
+        elif o3_url_host in local_host_set:
+            eff_ssh_host = "localhost"
+        elif o3_url_host:
+            saved_h, saved_p, _ = parse_ssh_target(saved_ssh_url, fallback_url="") if saved_ssh_url else ("", 22, "")
+            if saved_h and saved_h.lower().strip("[]") == o3_url_host:
+                eff_ssh_host = saved_h
+                eff_ssh_port = int(ssh_port or saved_p or 22)
+            else:
+                eff_ssh_host = o3_url_host
+        elif saved_ssh_url:
+            h, p, _ = parse_ssh_target(saved_ssh_url, fallback_url=base_url)
             eff_ssh_host = h
             eff_ssh_port = int(ssh_port or p or 22)
+
+        deploy_mode = normalize_deployment_type(deployment_type, ssh_url=ssh_host or (saved_ssh_url if eff_ssh_host != "localhost" else ""))
         if saved_ssh_conn:
             if not eff_ssh_user:
                 eff_ssh_user = (saved_ssh_conn.get("username") or "").strip()
             if not eff_ssh_password:
                 eff_ssh_password = saved_ssh_conn.get("secret") or ""
 
-        local_win = is_local_windows_docker(eff_ssh_host or "localhost", deploy_mode)
-        ssh_ready = bool(local_win or (eff_ssh_host and eff_ssh_user and eff_ssh_password))
+        local_docker = (
+            is_local_windows_docker(eff_ssh_host or "localhost", deploy_mode)
+            or is_local_docker_target(eff_ssh_host or "localhost", deploy_mode)
+        )
+        ssh_ready = bool(local_docker or (eff_ssh_host and eff_ssh_user and eff_ssh_password))
 
         existing_live_js: Optional[str] = None
         if deploy_spa_ssh and ssh_ready:

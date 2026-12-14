@@ -85,6 +85,33 @@ _O3_DOCKER_CONTAINER_HINTS: Tuple[str, ...] = (
     "openmrs",
 )
 
+# Standard OpenMRS ConceptDatatype UUIDs (OpenMRS 1.6 through 3.x).
+# Passing the UUID (especially NUMERIC_UUID) ensures OpenMRS REST `ConceptResource.newDelegate()`
+# instantiates `org.openmrs.ConceptNumeric` instead of plain `org.openmrs.Concept`, allowing
+# `units`, `allowDecimal`, `hiNormal`, `lowNormal`, etc. on POST /ws/rest/v1/concept.
+_DEFAULT_CONCEPT_DATATYPE_UUIDS: Dict[str, str] = {
+    "numeric": "8d4a4488-c2cc-11de-8d13-0010c6dffd0f",
+    "coded": "8d4a48b6-c2cc-11de-8d13-0010c6dffd0f",
+    "text": "8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f",
+    "n/a": "8d4a4c94-c2cc-11de-8d13-0010c6dffd0f",
+    "date": "8d4a505e-c2cc-11de-8d13-0010c6dffd0f",
+    "time": "8d4a591e-c2cc-11de-8d13-0010c6dffd0f",
+    "datetime": "8d4a5af4-c2cc-11de-8d13-0010c6dffd0f",
+    "boolean": "8d4a5cca-c2cc-11de-8d13-0010c6dffd0f",
+    "complex": "8d4a6242-c2cc-11de-8d13-0010c6dffd0f",
+}
+
+_NUMERIC_ATTR_KEYS: Tuple[str, ...] = (
+    "units",
+    "allowDecimal",
+    "lowAbsolute",
+    "hiAbsolute",
+    "lowNormal",
+    "hiNormal",
+    "lowCritical",
+    "hiCritical",
+)
+
 
 @dataclass
 class O3TabularImportResult:
@@ -239,6 +266,7 @@ def _import_or_resolve_o3_concepts(
     Returns `(live_uuid_map_by_name, plan_rows, stats)`.
     """
     live_uuids: Dict[str, str] = {}
+    confirmed_uuids: Dict[str, str] = {}  # normalized name -> UUID confirmed on live server
     plan_rows: List[List[str]] = []
     stats = {"create": 0, "reuse": 0, "created": 0, "reused": 0, "failed": 0}
 
@@ -250,11 +278,32 @@ def _import_or_resolve_o3_concepts(
             live_uuids[nm] = uid
 
     server_classes: Dict[str, dict] = {}
+    datatype_uuids: Dict[str, str] = dict(_DEFAULT_CONCEPT_DATATYPE_UUIDS)
     if client is not None and apply and not config_only:
         try:
             server_classes = client.get_concept_classes()
         except Exception as exc:
             log_fn(f"WARNING: Could not fetch concept classes ({error_detail(exc)}); will use package class names.")
+        try:
+            r_dt = client.session.get(
+                client._url("/ws/rest/v1/conceptdatatype"),
+                params={"v": "default"},
+                timeout=20,
+            )
+            if r_dt.status_code == 200:
+                for dt_obj in (r_dt.json().get("results") or []):
+                    if isinstance(dt_obj, dict) and dt_obj.get("uuid"):
+                        dt_name = str(dt_obj.get("display") or dt_obj.get("name") or "").strip().lower()
+                        if dt_name:
+                            datatype_uuids[dt_name] = str(dt_obj["uuid"])
+        except Exception:
+            pass
+
+    def _resolve_datatype(raw_dtype: str) -> str:
+        d = (raw_dtype or "N/A").strip() or "N/A"
+        if re.match(r"^[0-9a-fA-F-]{36}$", d):
+            return d
+        return datatype_uuids.get(d.lower(), d)
 
     def _resolve_class(raw_cls: str) -> str:
         c = (raw_cls or "Misc").strip() or "Misc"
@@ -288,6 +337,7 @@ def _import_or_resolve_o3_concepts(
         existing_uid = _find_existing_concept_uuid(client, nm, pkg_uid) if client is not None else None
         if existing_uid:
             live_uuids[nm] = existing_uid
+            confirmed_uuids[_norm(nm)] = existing_uid
             stats["reuse"] += 1
             stats["reused"] += 1
             plan_rows.append(["concept", nm, dtype, ccls, "REUSE", existing_uid, "Existing concept reused"])
@@ -299,9 +349,39 @@ def _import_or_resolve_o3_concepts(
             return
 
         try:
-            created = client.create_concept(entry, _resolve_class(ccls))
+            resolved_cls = _resolve_class(ccls)
+            entry_to_create = dict(entry)
+            entry_to_create["datatype"] = _resolve_datatype(dtype)
+            is_numeric = dtype.strip().lower() == "numeric"
+            numeric_extras = {
+                k: entry[k] for k in _NUMERIC_ATTR_KEYS if k in entry and entry[k] is not None
+            } if is_numeric else {}
+
+            try:
+                created = client.create_concept(entry_to_create, resolved_cls)
+            except Exception as first_exc:
+                # Fallback for older OpenMRS REST builds that reject ConceptNumeric fields on initial POST:
+                # create the ConceptNumeric with datatype UUID first, then POST numeric attributes to /concept/{uuid}.
+                if is_numeric and numeric_extras:
+                    base_entry = {k: v for k, v in entry_to_create.items() if k not in _NUMERIC_ATTR_KEYS}
+                    created = client.create_concept(base_entry, resolved_cls)
+                    new_uid_tmp = str(created["uuid"])
+                    try:
+                        r_num = client.session.post(
+                            client._url(f"/ws/rest/v1/concept/{new_uid_tmp}"),
+                            data=json.dumps(numeric_extras),
+                            timeout=30,
+                        )
+                        if r_num.status_code >= 400:
+                            log_fn(f"  WARNING setting numeric properties on '{nm}': HTTP {r_num.status_code}")
+                    except Exception as num_exc:
+                        log_fn(f"  WARNING setting numeric properties on '{nm}': {error_detail(num_exc)}")
+                else:
+                    raise first_exc
+
             new_uid = str(created["uuid"])
             live_uuids[nm] = new_uid
+            confirmed_uuids[_norm(nm)] = new_uid
             stats["create"] += 1
             stats["created"] += 1
             plan_rows.append(["concept", nm, dtype, ccls, "CREATED", new_uid, "Created on OpenMRS 3"])
@@ -316,21 +396,20 @@ def _import_or_resolve_o3_concepts(
     for c in coded:
         _handle_concept(c, True)
 
-    # Link coded answers on newly created coded concepts
+    # Link coded answers on confirmed live coded concepts (only using confirmed server answer UUIDs)
     if client is not None and apply and not config_only:
-        live_norm = {_norm(k): v for k, v in live_uuids.items()}
         for c in coded:
             if cancel_fn and cancel_fn():
                 break
             nm = str(c.get("fully_specified_name") or c.get("name") or "").strip()
-            cuid = live_norm.get(_norm(nm))
+            cuid = confirmed_uuids.get(_norm(nm))
             raw_answers = c.get("answers") or []
             if not cuid or not raw_answers:
                 continue
             ans_uuids: List[str] = []
             for a in raw_answers:
                 anm = str(a.get("fully_specified_name") or a.get("name") or "") if isinstance(a, dict) else str(a)
-                auid = live_norm.get(_norm(anm)) or (a.get("uuid") if isinstance(a, dict) else None)
+                auid = confirmed_uuids.get(_norm(anm))
                 if auid and auid not in ans_uuids:
                     ans_uuids.append(str(auid))
             if ans_uuids:
@@ -352,12 +431,14 @@ def _import_or_resolve_o3_concepts(
         pkg_uid = str(s.get("uuid") or "").strip()
         ccls = str(s.get("concept_class") or s.get("conceptClass") or "ConvSet")
         raw_members = s.get("set_members") or []
-        member_uuids = [live_norm[_norm(m)] for m in raw_members if _norm(m) in live_norm]
+        member_lookup = confirmed_uuids if (client is not None and apply and not config_only) else live_norm
+        member_uuids = [member_lookup[_norm(m)] for m in raw_members if _norm(m) in member_lookup]
 
         existing_uid = _find_existing_concept_uuid(client, nm, pkg_uid) if client is not None else None
         if existing_uid:
             live_uuids[nm] = existing_uid
             live_norm[_norm(nm)] = existing_uid
+            confirmed_uuids[_norm(nm)] = existing_uid
             stats["reuse"] += 1
             stats["reused"] += 1
             if client is not None and apply and not config_only and member_uuids:
@@ -383,7 +464,7 @@ def _import_or_resolve_o3_concepts(
 
         try:
             s_entry = dict(s)
-            s_entry["datatype"] = "N/A"
+            s_entry["datatype"] = _resolve_datatype("N/A")
             created = client.create_concept(s_entry, _resolve_class(ccls))
             new_uid = str(created["uuid"])
             if member_uuids:
@@ -393,6 +474,7 @@ def _import_or_resolve_o3_concepts(
                     log_fn(f"  WARNING linking set members for '{nm}': {error_detail(mem_exc)}")
             live_uuids[nm] = new_uid
             live_norm[_norm(nm)] = new_uid
+            confirmed_uuids[_norm(nm)] = new_uid
             stats["create"] += 1
             stats["created"] += 1
             plan_rows.append(["set", nm, "N/A", ccls, "CREATED", new_uid, f"Created ConvSet ({len(member_uuids)} members)"])
@@ -509,6 +591,55 @@ def import_and_publish_o3_form(
 # ---------------------------------------------------------------------------
 # OpenMRS 3 SPA Live Table SSH / Docker Auto-Discovery & Deployer
 # ---------------------------------------------------------------------------
+_LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1", "host.docker.internal"}
+
+
+def _looks_like_o3_index_html(html: Optional[str]) -> bool:
+    low = (html or "").lower()
+    return any(tok in low for tok in ("initializespa", "/openmrs/spa", "systemjs-importmap", "omrs-workspaces-container", "openmrs-routes"))
+
+
+def _rank_o3_containers(containers: Sequence[str], preferred_container: Optional[str]) -> List[str]:
+    pref = (preferred_container or "").strip()
+
+    def _score(name: str) -> Tuple[int, str]:
+        low = name.lower()
+        if pref and name == pref:
+            return (0, low)
+        has_o3 = ("openmrs" in low) or ("o3" in low)
+        has_fe = ("frontend" in low) or ("spa" in low)
+        if has_o3 and has_fe:
+            return (1, low)
+        if has_fe:
+            return (2, low)
+        if has_o3 and "db" not in low and "backend" not in low:
+            return (3, low)
+        if any(h in low for h in ("gateway", "proxy", "nginx")):
+            return (4, low)
+        if has_o3:
+            return (5, low)
+        return (6, low)
+
+    return sorted(list(containers), key=_score)
+
+
+def is_local_docker_target(host: Optional[str], deployment_type: Optional[str] = "docker") -> bool:
+    """Return True when targeting OpenMRS 3 Docker on the SAME machine (Linux or Windows) and `docker ps` works locally."""
+    from backend.modules.concepts.bahmni_ssh_deployer import normalize_deployment_type, parse_ssh_host
+
+    mode = normalize_deployment_type(deployment_type)
+    if mode not in ("docker", "windows_docker"):
+        return False
+    clean_host = parse_ssh_host(host or "").lower().strip("[]")
+    if clean_host not in _LOCAL_HOSTS:
+        return False
+    try:
+        chk = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, timeout=8)
+        return chk.returncode == 0
+    except Exception:
+        return False
+
+
 def _ssh_exec(cli: Any, cmd: str, *, use_sudo: bool = False) -> Tuple[int, str, str]:
     if use_sudo and hasattr(cli, "exec_privileged"):
         return cli.exec_privileged(cmd, use_sudo=True)
@@ -530,24 +661,22 @@ def _detect_o3_spa_in_docker(
     if rc != 0 or not out.strip():
         return None, None, False
     containers = [ln.strip() for ln in out.splitlines() if ln.strip()]
-    if preferred_container and preferred_container in containers:
-        ordered = [preferred_container] + [c for c in containers if c != preferred_container]
-    else:
-        ordered = sorted(
-            containers,
-            key=lambda c: (
-                0 if any(h in c.lower() for h in _O3_DOCKER_CONTAINER_HINTS) else 1,
-                c.lower(),
-            ),
-        )
+    ordered = _rank_o3_containers(containers, preferred_container)
     cand_dirs = ([preferred_dir.rstrip("/")] if preferred_dir and preferred_dir not in ("/auto", "auto") else []) + list(O3_SPA_CANDIDATE_DIRS)
+    fallback_hit: Optional[Tuple[str, str]] = None
     for cname in ordered:
         q_c = shlex.quote(cname)
         for d in cand_dirs:
             q_d = shlex.quote(f"{d}/index.html")
             rc2, _, _ = _ssh_exec(cli, f"docker exec {q_c} test -f {q_d} 2>/dev/null", use_sudo=use_sudo)
             if rc2 == 0:
-                return cname, d, use_sudo
+                if preferred_container and cname == preferred_container:
+                    return cname, d, use_sudo
+                rc_h, html_txt, _ = _ssh_exec(cli, f"docker exec {q_c} cat {q_d} 2>/dev/null", use_sudo=use_sudo)
+                if rc_h == 0 and _looks_like_o3_index_html(html_txt):
+                    return cname, d, use_sudo
+                if fallback_hit is None:
+                    fallback_hit = (cname, d)
         # Fallback fast find inside likely O3 frontend container
         if any(h in cname.lower() for h in ("frontend", "spa", "nginx", "gateway")):
             rc3, fout, _ = _ssh_exec(
@@ -559,7 +688,14 @@ def _detect_o3_spa_in_docker(
                 for line in fout.splitlines():
                     p = line.strip()
                     if p.endswith("/index.html"):
-                        return cname, p[:-len("/index.html")], use_sudo
+                        d_found = p[:-len("/index.html")]
+                        rc_h, html_txt, _ = _ssh_exec(cli, f"docker exec {q_c} cat {shlex.quote(p)} 2>/dev/null", use_sudo=use_sudo)
+                        if rc_h == 0 and _looks_like_o3_index_html(html_txt):
+                            return cname, d_found, use_sudo
+                        if fallback_hit is None:
+                            fallback_hit = (cname, d_found)
+    if fallback_hit is not None:
+        return fallback_hit[0], fallback_hit[1], use_sudo
     return None, None, use_sudo
 
 
@@ -590,8 +726,8 @@ def fetch_o3_spa_files_via_ssh(
     )
 
     mode = normalize_deployment_type(deployment_type)
-    if is_local_windows_docker(host, mode):
-        return _fetch_o3_spa_local_windows_docker(docker_container, spa_dir)
+    if is_local_windows_docker(host, mode) or is_local_docker_target(host, mode):
+        return _fetch_o3_spa_local_docker(docker_container, spa_dir, mode=mode)
 
     with _SSHClient(host, username, password, port=port) as cli:
         container: Optional[str] = None
@@ -622,36 +758,52 @@ def fetch_o3_spa_files_via_ssh(
             "deployment_type": mode,
             "docker_container": container,
             "use_sudo_docker": use_sudo_docker,
+            "local_docker": False,
             "spa_dir": resolved_dir,
             "index_html": _read("index.html"),
             "live_table_js": _read("imnid-tabular-o3.js"),
         }
 
 
-def _fetch_o3_spa_local_windows_docker(docker_container: Optional[str], spa_dir: Optional[str]) -> Dict[str, Any]:
+def _fetch_o3_spa_local_docker(
+    docker_container: Optional[str],
+    spa_dir: Optional[str],
+    *,
+    mode: str = "docker",
+) -> Dict[str, Any]:
+    """Discover and read OpenMRS 3 SPA `index.html` directly via local `docker exec` (Linux & Windows)."""
     proc = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15)
     containers = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    ordered = (
-        [docker_container] + [c for c in containers if c != docker_container]
-        if docker_container and docker_container in containers
-        else sorted(containers, key=lambda c: (0 if any(h in c.lower() for h in _O3_DOCKER_CONTAINER_HINTS) else 1, c.lower()))
-    )
+    ordered = _rank_o3_containers(containers, docker_container)
     cand_dirs = ([spa_dir.rstrip("/")] if spa_dir and spa_dir not in ("/auto", "auto") else []) + list(O3_SPA_CANDIDATE_DIRS)
+    fallback_res: Optional[Dict[str, Any]] = None
     for cname in ordered:
         for d in cand_dirs:
             chk = subprocess.run(["docker", "exec", cname, "test", "-f", f"{d}/index.html"], capture_output=True, timeout=10)
             if chk.returncode == 0:
                 idx = subprocess.run(["docker", "exec", cname, "cat", f"{d}/index.html"], capture_output=True, text=True, timeout=15)
+                html_txt = idx.stdout if idx.returncode == 0 else None
                 js = subprocess.run(["docker", "exec", cname, "cat", f"{d}/imnid-tabular-o3.js"], capture_output=True, text=True, timeout=15)
-                return {
+                res_obj = {
                     "host": "localhost",
-                    "deployment_type": "windows_docker",
+                    "deployment_type": mode,
                     "docker_container": cname,
+                    "local_docker": True,
                     "spa_dir": d,
-                    "index_html": idx.stdout if idx.returncode == 0 else None,
+                    "index_html": html_txt,
                     "live_table_js": js.stdout if js.returncode == 0 else None,
                 }
-    raise RuntimeError("Could not locate OpenMRS 3 SPA index.html in local Docker Desktop containers.")
+                if (docker_container and cname == docker_container) or _looks_like_o3_index_html(html_txt):
+                    return res_obj
+                if fallback_res is None:
+                    fallback_res = res_obj
+    if fallback_res is not None:
+        return fallback_res
+    raise RuntimeError("Could not locate OpenMRS 3 SPA index.html in local Docker containers.")
+
+
+def _fetch_o3_spa_local_windows_docker(docker_container: Optional[str], spa_dir: Optional[str]) -> Dict[str, Any]:
+    return _fetch_o3_spa_local_docker(docker_container, spa_dir, mode="windows_docker")
 
 
 def deploy_o3_spa_live_table_via_ssh(
@@ -696,26 +848,38 @@ def deploy_o3_spa_live_table_via_ssh(
 
     r_container = fetched.get("docker_container")
     r_use_sudo = bool(fetched.get("use_sudo_docker"))
+    r_local_docker = bool(fetched.get("local_docker")) or is_local_windows_docker(host, mode)
     r_dir = fetched["spa_dir"]
     js_b64 = base64.b64encode(live_table_js_text.encode("utf-8")).decode("ascii")
     html_b64 = base64.b64encode(updated_html.encode("utf-8")).decode("ascii")
     backup_note = f"{r_dir}/index.html.imnid_bak_{ts}"
 
-    if is_local_windows_docker(host, mode):
+    if r_local_docker:
         assert r_container
         subprocess.run(["docker", "exec", r_container, "cp", f"{r_dir}/index.html", backup_note], check=True, timeout=15)
-        subprocess.run(
-            ["docker", "exec", "-i", r_container, "sh", "-c", f"cat > {shlex.quote(r_dir + '/imnid-tabular-o3.js')}"],
-            input=live_table_js_text.encode("utf-8"),
-            check=True,
-            timeout=20,
-        )
-        subprocess.run(
-            ["docker", "exec", "-i", r_container, "sh", "-c", f"cat > {shlex.quote(r_dir + '/index.html')}"],
-            input=updated_html.encode("utf-8"),
-            check=True,
-            timeout=20,
-        )
+        try:
+            subprocess.run(
+                ["docker", "exec", "-i", r_container, "sh", "-c", f"cat > {shlex.quote(r_dir + '/imnid-tabular-o3.js')} && chmod 644 {shlex.quote(r_dir + '/imnid-tabular-o3.js')}"],
+                input=live_table_js_text.encode("utf-8"),
+                check=True,
+                timeout=20,
+            )
+            subprocess.run(
+                ["docker", "exec", "-i", r_container, "sh", "-c", f"cat > {shlex.quote(r_dir + '/index.html')} && chmod 644 {shlex.quote(r_dir + '/index.html')}"],
+                input=updated_html.encode("utf-8"),
+                check=True,
+                timeout=20,
+            )
+            chk_m = subprocess.run(
+                ["docker", "exec", r_container, "grep", "-q", "IMNID_O3_TABULAR_START", f"{r_dir}/index.html"],
+                capture_output=True,
+                timeout=10,
+            )
+            if chk_m.returncode != 0:
+                raise RuntimeError("Post-deploy verification failed: IMNID script marker missing from index.html")
+        except Exception:
+            subprocess.run(["docker", "exec", r_container, "cp", backup_note, f"{r_dir}/index.html"], timeout=15)
+            raise
     else:
         with _SSHClient(host, username, password, port=port) as cli:
             def _run_target(inner_cmd: str) -> Tuple[int, str, str]:
@@ -946,10 +1110,10 @@ def run_o3_tabular_import(
         "If you enabled SSH/Docker Auto-Deploy in CM-18, this is already deployed automatically.\n"
         "For manual installation on an OpenMRS 3 server:\n\n"
         "  1. Copy `o3_live_table/imnid-tabular-o3.js` into your O3 SPA directory next to `index.html`\n"
-        "     (e.g. `/usr/share/nginx/html/openmrs/spa/imnid-tabular-o3.js` inside your O3 frontend container).\n"
+        "     (e.g. `/usr/share/nginx/html/imnid-tabular-o3.js` inside your O3 frontend container).\n"
         "  2. Add these 3 lines directly before `</body>` in `index.html`:\n"
         "       <!-- IMNID_O3_TABULAR_START -->\n"
-        '       <script src="imnid-tabular-o3.js" defer></script>\n'
+        '       <script src="/openmrs/spa/imnid-tabular-o3.js" defer></script>\n'
         "       <!-- IMNID_O3_TABULAR_END -->\n"
         "  3. Hard-refresh OpenMRS 3 (Ctrl+Shift+R) and open the form in Patient Chart -> Forms.\n",
     )

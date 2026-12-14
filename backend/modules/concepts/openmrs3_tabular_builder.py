@@ -1881,7 +1881,7 @@ def render_o3_live_table_engine_block(template_version: Optional[str] = None) ->
     }}
 
     function scanOpenO3Forms() {{
-        var forms = document.querySelectorAll('form.cds--form, form[novalidate]');
+        var forms = document.querySelectorAll('form');
         for (var i = 0; i < forms.length; i++) {{
             if (forms[i].__imnidO3Attached) continue;
             var match = matchFormElement(forms[i]);
@@ -2011,14 +2011,28 @@ def merge_o3_live_table_js(
     return updated, action
 
 
+def _detect_o3_spa_public_path(index_html: str) -> str:
+    """Detect the public SPA base path (e.g. '/openmrs/spa') from OpenMRS 3 index.html."""
+    m = re.search(r"""spaPath\s*:\s*["']([^"']+)["']""", index_html or "")
+    if m and m.group(1).strip():
+        return m.group(1).strip().rstrip("/")
+    m2 = re.search(r"""(?:src|href)\s*=\s*["'](/[^"']+)/(?:openmrs\.[^"']+\.js|importmap\.json|favicon\.ico)["']""", index_html or "", re.I)
+    if m2 and m2.group(1).strip():
+        return m2.group(1).strip().rstrip("/")
+    return "/openmrs/spa"
+
+
 def inject_o3_index_html_script(
     existing_index_html: str,
     *,
-    script_src: str = "imnid-tabular-o3.js",
+    script_src: Optional[str] = None,
     version: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """Idempotently inject marker-wrapped `<script src="imnid-tabular-o3.js?v=...">` into O3 SPA `index.html`."""
+    """Idempotently inject marker-wrapped `<script src="/openmrs/spa/imnid-tabular-o3.js?v=...">` into O3 SPA `index.html`."""
     ver = version or datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    if not script_src:
+        spa_base = _detect_o3_spa_public_path(existing_index_html)
+        script_src = f"{spa_base}/imnid-tabular-o3.js"
     snippet = f'{O3_INDEX_HTML_START}\n    <script src="{script_src}?v={ver}" defer></script>\n    {O3_INDEX_HTML_END}'
 
     pat = re.compile(re.escape(O3_INDEX_HTML_START) + r".*?" + re.escape(O3_INDEX_HTML_END), re.S)
@@ -2081,11 +2095,11 @@ def build_o3_lcg_package_folder_and_zip(
         "  2. Upload LCG_openmrs3_import.zip.\n"
         "  3. Check Live Apply + Auto-Publish O3 Form (+ Deploy Live In-Form Table to O3 SPA via SSH/Docker if SSH is configured).\n"
         "  4. Refresh OpenMRS 3 (Ctrl+Shift+R) and open Patient Chart -> Forms -> WHO Labour Care Guide.\n\n"
-        "Manual O3 SPA Live Table Install (if SSH is not enabled):\n"
-        "  1. Copy o3_live_table/imnid-tabular-o3.js into your OpenMRS 3 SPA folder (next to index.html, e.g. /usr/share/nginx/html/openmrs/spa/).\n"
+        "Manual O3 SPA Live Table Install (if auto-deploy is not enabled):\n"
+        "  1. Copy o3_live_table/imnid-tabular-o3.js into your OpenMRS 3 SPA folder (next to index.html, e.g. /usr/share/nginx/html/).\n"
         "  2. Add before </body> in index.html:\n"
         "       <!-- IMNID_O3_TABULAR_START -->\n"
-        '       <script src="imnid-tabular-o3.js" defer></script>\n'
+        '       <script src="/openmrs/spa/imnid-tabular-o3.js" defer></script>\n'
         "       <!-- IMNID_O3_TABULAR_END -->\n",
         encoding="utf-8",
     )
