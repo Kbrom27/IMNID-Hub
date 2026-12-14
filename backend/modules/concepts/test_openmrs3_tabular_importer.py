@@ -312,10 +312,9 @@ console.log(JSON.stringify({
                 def set_answers(self, cuid, auids):
                     linked_answers[cuid] = auids
                     return {}
-                def create_concept_set(self, entry, cls, members):
-                    uid = entry.get("uuid") or "set-uid"
-                    created_sets[uid] = members
-                    return {"uuid": uid}
+                def set_members(self, cuid, members):
+                    created_sets[cuid] = members
+                    return {}
 
             def fake_create_form(cli, data):
                 uploaded_forms.append(("create", data))
@@ -397,6 +396,213 @@ console.log(JSON.stringify({
         self.assertEqual(dep["html_action"], "INJECTED")
         self.assertIn("imnid-tabular-o3.js", dep["deployed_files"])
         self.assertIn("index.html", dep["deployed_files"])
+
+    def test_worker_e2e_real_openmrs_client_and_http_mock_server(self):
+        """Exercise run_openmrs3_tabular_import_worker end-to-end with real OpenMRSClient over HTTP."""
+        import threading
+        import urllib.parse
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from backend.core.config import settings
+        from backend.core.jobs.engine import JobContext
+        from backend.modules.concepts.service import run_openmrs3_tabular_import_worker
+
+        lcg_zip = Path("/home/kbrom/Documents/WHO_LCG_OpenMRS3/LCG_openmrs3_import.zip")
+        if not lcg_zip.is_file():
+            self.skipTest("LCG_openmrs3_import.zip not present")
+
+        state = {
+            "concepts": {},      # uuid -> dict
+            "by_name": {},       # lower fsn -> uuid
+            "forms": {},         # uuid -> dict
+            "form_resources": {},  # form_uuid -> list[dict]
+            "clobs": {},         # clob_uuid -> str
+        }
+        seq = {"n": 0}
+
+        class MockO3Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send_json(self, code, payload):
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                if path.endswith("/ws/rest/v1/session"):
+                    return self._send_json(200, {"authenticated": True})
+                if path.endswith("/ws/rest/v1/encountertype"):
+                    return self._send_json(200, {"results": [{"uuid": "et-lcg-1", "display": "Consultation"}]})
+                if path.endswith("/ws/rest/v1/conceptclass"):
+                    return self._send_json(200, {"results": [{"uuid": "cc-1", "name": "Misc"}, {"uuid": "cc-2", "name": "ConvSet"}]})
+                if "/ws/rest/v1/concept/" in path:
+                    uid = path.rsplit("/ws/rest/v1/concept/", 1)[1].strip("/")
+                    c = state["concepts"].get(uid)
+                    return self._send_json(200, c) if c else self._send_json(404, {"error": {"message": "Not found"}})
+                if path.endswith("/ws/rest/v1/concept"):
+                    q = (qs.get("q") or [""])[0].strip().lower()
+                    uid = state["by_name"].get(q)
+                    res = [state["concepts"][uid]] if uid and uid in state["concepts"] else []
+                    return self._send_json(200, {"results": res})
+                if "/ws/rest/v1/form/" in path and path.endswith("/resource"):
+                    fuid = path.split("/ws/rest/v1/form/", 1)[1].rsplit("/resource", 1)[0].strip("/")
+                    return self._send_json(200, {"results": list(state["form_resources"].get(fuid, []))})
+                if "/ws/rest/v1/form/" in path:
+                    fuid = path.rsplit("/ws/rest/v1/form/", 1)[1].strip("/")
+                    f = state["forms"].get(fuid)
+                    return self._send_json(200, f) if f else self._send_json(404, {"error": {"message": "Not found"}})
+                if path.endswith("/ws/rest/v1/form"):
+                    q = (qs.get("q") or [""])[0].strip().lower()
+                    res = [f for f in state["forms"].values() if q in f.get("name", "").lower()]
+                    return self._send_json(200, {"results": res})
+                return self._send_json(404, {"error": {"message": f"Unhandled GET {path}"}})
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                length = int(self.headers.get("Content-Length") or 0)
+                body_bytes = self.rfile.read(length)
+                if path.endswith("/ws/rest/v1/clobdata"):
+                    seq["n"] += 1
+                    cid = f"00000000-0000-4000-8000-{seq['n']:012d}"
+                    state["clobs"][cid] = body_bytes.decode("utf-8", errors="replace")
+                    return self._send_json(201, {"uuid": cid})
+                data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+                if path.endswith("/ws/rest/v1/concept"):
+                    seq["n"] += 1
+                    uid = data.get("uuid") or f"11111111-1111-4111-8111-{seq['n']:012d}"
+                    rec = {
+                        "uuid": uid,
+                        "names": data.get("names") or [],
+                        "datatype": data.get("datatype"),
+                        "conceptClass": data.get("conceptClass"),
+                        "answers": [],
+                        "setMembers": [],
+                        "retired": False,
+                    }
+                    state["concepts"][uid] = rec
+                    for n in rec["names"]:
+                        if n.get("conceptNameType") == "FULLY_SPECIFIED":
+                            state["by_name"][n["name"].strip().lower()] = uid
+                    return self._send_json(201, rec)
+                if "/ws/rest/v1/concept/" in path:
+                    uid = path.rsplit("/ws/rest/v1/concept/", 1)[1].strip("/")
+                    rec = state["concepts"].get(uid)
+                    if not rec:
+                        return self._send_json(404, {"error": {"message": "Not found"}})
+                    if "answers" in data:
+                        rec["answers"] = [{"uuid": a} for a in data["answers"]]
+                    if "setMembers" in data:
+                        rec["set"] = True
+                        rec["setMembers"] = [{"uuid": m} for m in data["setMembers"]]
+                    return self._send_json(200, rec)
+                if "/ws/rest/v1/form/" in path and path.endswith("/resource"):
+                    fuid = path.split("/ws/rest/v1/form/", 1)[1].rsplit("/resource", 1)[0].strip("/")
+                    seq["n"] += 1
+                    ruid = f"22222222-2222-4222-8222-{seq['n']:012d}"
+                    item = dict(data, uuid=ruid)
+                    state["form_resources"].setdefault(fuid, []).append(item)
+                    return self._send_json(201, item)
+                if "/ws/rest/v1/form/" in path:
+                    fuid = path.rsplit("/ws/rest/v1/form/", 1)[1].strip("/")
+                    f = state["forms"].setdefault(fuid, {"uuid": fuid})
+                    f.update(data)
+                    return self._send_json(200, f)
+                if path.endswith("/ws/rest/v1/form"):
+                    seq["n"] += 1
+                    fuid = data.get("uuid") or f"33333333-3333-4333-8333-{seq['n']:012d}"
+                    rec = dict(data, uuid=fuid, retired=False)
+                    state["forms"][fuid] = rec
+                    return self._send_json(201, rec)
+                return self._send_json(404, {"error": {"message": f"Unhandled POST {path}"}})
+
+            def do_DELETE(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                if "/ws/rest/v1/form/" in path and "/resource/" in path:
+                    left, ruid = path.rsplit("/resource/", 1)
+                    fuid = left.rsplit("/ws/rest/v1/form/", 1)[1].strip("/")
+                    state["form_resources"][fuid] = [
+                        r for r in state["form_resources"].get(fuid, []) if r.get("uuid") != ruid.strip("/")
+                    ]
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                self._send_json(404, {})
+
+        srv = HTTPServer(("127.0.0.1", 0), MockO3Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                out_dir = Path(td) / "user_out"
+                # Copy ZIP to settings.uploads_dir under a bare filename to test upload resolution too
+                settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+                uploaded_name = f"test_lcg_{port}.zip"
+                uploaded_fp = settings.uploads_dir / uploaded_name
+                uploaded_fp.write_bytes(lcg_zip.read_bytes())
+                try:
+                    # Pass URL with trailing /spa/home to verify URL normalization
+                    base_url_with_spa = f"http://127.0.0.1:{port}/openmrs/spa/home"
+                    ctx1 = JobContext(job_id=f"o3test1_{port}", module="concepts", action="openmrs3_tabular_import")
+                    run_openmrs3_tabular_import_worker(
+                        ctx=ctx1,
+                        folder=uploaded_name,
+                        apply=True,
+                        config_only=False,
+                        publish_form=True,
+                        auto_allow_decimal=True,
+                        base_url=base_url_with_spa,
+                        username="admin",
+                        password="secret",
+                        output_dir=str(out_dir),
+                        deploy_spa_ssh=False,
+                    )
+                    self.assertEqual(ctx1.status, "completed", msg=f"Job 1 failed: {ctx1.message} | errors={ctx1.errors}")
+                    self.assertEqual(len(state["concepts"]), 67)  # 59 concepts + 8 ConvSets!
+                    # Verify ConvSets actually got their members linked via OpenMRSClient.set_members!
+                    obs_set_uid = state["by_name"]["lcg observation"]
+                    self.assertGreaterEqual(len(state["concepts"][obs_set_uid]["setMembers"]), 30)
+                    # Verify form was created, clob uploaded, resource linked, and published=True
+                    self.assertEqual(len(state["forms"]), 1)
+                    form_obj = next(iter(state["forms"].values()))
+                    self.assertTrue(form_obj.get("published"))
+                    self.assertEqual(len(state["form_resources"][form_obj["uuid"]]), 1)
+                    self.assertTrue((out_dir / "forms" / "WHO_Labour_Care_Guide.form.json").is_file())
+                    self.assertTrue((out_dir / "o3_live_table" / "imnid-tabular-o3.js").is_file())
+
+                    # Idempotent 2nd Live Apply: must reuse all 67 concepts/sets with 0 failures and update form cleanly
+                    ctx2 = JobContext(job_id=f"o3test2_{port}", module="concepts", action="openmrs3_tabular_import")
+                    run_openmrs3_tabular_import_worker(
+                        ctx=ctx2,
+                        folder=str(lcg_zip),
+                        apply=True,
+                        config_only=False,
+                        publish_form=True,
+                        auto_allow_decimal=True,
+                        base_url=base_url_with_spa,
+                        username="admin",
+                        password="secret",
+                        output_dir=None,
+                        deploy_spa_ssh=False,
+                    )
+                    self.assertEqual(ctx2.status, "completed", msg=f"Job 2 failed: {ctx2.message} | errors={ctx2.errors}")
+                    self.assertEqual(len(state["concepts"]), 67)
+                    self.assertEqual(len(state["forms"]), 1)
+                    self.assertEqual(len(state["form_resources"][form_obj["uuid"]]), 1)
+                finally:
+                    if uploaded_fp.exists():
+                        uploaded_fp.unlink()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

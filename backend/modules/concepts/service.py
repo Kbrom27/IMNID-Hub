@@ -3255,11 +3255,18 @@ def run_openmrs3_tabular_import_worker(
             conn = get_server_connection("openmrs")
             if conn:
                 if not base_url:
-                    base_url = conn["base_url"]
+                    base_url = conn.get("base_url")
                 if not username:
-                    username = conn["username"]
+                    username = conn.get("username")
                 if not password:
-                    password = conn["secret"]
+                    password = conn.get("secret")
+
+        if base_url:
+            base_url = normalize_container_url(base_url)
+        elif apply:
+            base_url = normalize_container_url(settings.OPENMRS_URL or "")
+            username = username or settings.OPENMRS_USERNAME
+            password = password or settings.OPENMRS_PASSWORD
 
         if apply and (not base_url or not username or not password):
             raise ValueError(
@@ -3270,9 +3277,24 @@ def run_openmrs3_tabular_import_worker(
         # 2. Prepare isolated job output directory & unpack uploaded ZIP if needed
         job_dest_dir = settings.exports_dir / f"openmrs3_tabular_{ctx.job_id}"
         job_dest_dir.mkdir(parents=True, exist_ok=True)
-        user_out_path = _resolve_user_output_dir(output_dir) if output_dir else None
+        user_out_path = _resolve_user_output_dir(output_dir, ctx)
 
-        src_path = resolve_uploaded_file(folder) or Path(folder)
+        raw_folder = str(folder or "").strip()
+        if raw_folder.startswith("[Local Folder]"):
+            clean_name = raw_folder[len("[Local Folder]"):].strip()
+        else:
+            clean_name = raw_folder
+
+        src_path = Path(clean_name)
+        if not src_path.exists():
+            for cand in [
+                settings.uploads_dir / clean_name,
+                settings.exports_dir / clean_name,
+                Path(clean_name).resolve(),
+            ]:
+                if cand.exists():
+                    src_path = cand
+                    break
         if not src_path.exists():
             raise ValueError(f"Package ZIP or folder not found: {folder}")
 
@@ -3309,6 +3331,7 @@ def run_openmrs3_tabular_import_worker(
             h, p, _ = parse_ssh_target(saved_ssh_conn["base_url"], fallback_url=base_url)
             eff_ssh_host = h
             eff_ssh_port = int(ssh_port or p or 22)
+        if saved_ssh_conn:
             if not eff_ssh_user:
                 eff_ssh_user = (saved_ssh_conn.get("username") or "").strip()
             if not eff_ssh_password:

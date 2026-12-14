@@ -28,6 +28,7 @@ Completely isolated from `bahmni_concept_importer.py` (CM-13).
 from __future__ import annotations
 
 import base64
+import copy
 import csv
 import datetime
 import json
@@ -153,6 +154,20 @@ def resolve_o3_encounter_type(
     return str(first.get("uuid") or ""), str(first.get("display") or first.get("name") or "")
 
 
+def _normalize_o3_base_url(raw_url: str) -> str:
+    """Normalize an OpenMRS 3 base URL so REST calls always target `<base>/ws/rest/v1/...`."""
+    cleaned = str(raw_url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    lower = cleaned.lower()
+    for cut in ("/ws/rest/v1", "/spa/", "/spa"):
+        idx = lower.find(cut)
+        if idx != -1:
+            cleaned = cleaned[:idx].rstrip("/")
+            lower = cleaned.lower()
+    return cleaned
+
+
 def _find_existing_concept_uuid(client: OpenMRSClient, name: str, preferred_uuid: Optional[str] = None) -> Optional[str]:
     if preferred_uuid:
         try:
@@ -165,6 +180,25 @@ def _find_existing_concept_uuid(client: OpenMRSClient, name: str, preferred_uuid
         found = client.find_concept_by_name(name)
         if found and found != "AMBIGUOUS":
             return str(found)
+        if found == "AMBIGUOUS":
+            # Avoid duplicate-name creation error: reuse the first non-retired exact match
+            r = client.session.get(
+                client._url("/ws/rest/v1/concept"),
+                params={"q": name, "v": "full"},
+                timeout=30,
+            )
+            if r.status_code == 200:
+                target = name.strip().lower()
+                for c in (r.json().get("results") or []):
+                    if not isinstance(c, dict) or c.get("retired"):
+                        continue
+                    fnames = [
+                        str(n.get("name") or "").strip().lower()
+                        for n in (c.get("names") or [])
+                        if isinstance(n, dict) and n.get("conceptNameType") == "FULLY_SPECIFIED"
+                    ]
+                    if target in fnames and c.get("uuid"):
+                        return str(c["uuid"])
     except Exception:
         pass
     return None
@@ -326,6 +360,19 @@ def _import_or_resolve_o3_concepts(
             live_norm[_norm(nm)] = existing_uid
             stats["reuse"] += 1
             stats["reused"] += 1
+            if client is not None and apply and not config_only and member_uuids:
+                try:
+                    existing_full = client.get_concept(existing_uid)
+                    existing_mems = [
+                        m.get("uuid")
+                        for m in (existing_full.get("setMembers") or [])
+                        if isinstance(m, dict) and m.get("uuid")
+                    ]
+                    merged_mems = list(dict.fromkeys(existing_mems + member_uuids))
+                    if len(merged_mems) > len(existing_mems):
+                        client.set_members(existing_uid, merged_mems)
+                except Exception as exc:
+                    log_fn(f"  WARNING linking set members for existing '{nm}': {error_detail(exc)}")
             plan_rows.append(["set", nm, "N/A", ccls, "REUSE", existing_uid, f"Reused ConvSet ({len(member_uuids)} members)"])
             continue
 
@@ -335,8 +382,15 @@ def _import_or_resolve_o3_concepts(
             continue
 
         try:
-            created = client.create_concept_set(s, _resolve_class(ccls), member_uuids)
+            s_entry = dict(s)
+            s_entry["datatype"] = "N/A"
+            created = client.create_concept(s_entry, _resolve_class(ccls))
             new_uid = str(created["uuid"])
+            if member_uuids:
+                try:
+                    client.set_members(new_uid, member_uuids)
+                except Exception as mem_exc:
+                    log_fn(f"  WARNING linking set members for '{nm}': {error_detail(mem_exc)}")
             live_uuids[nm] = new_uid
             live_norm[_norm(nm)] = new_uid
             stats["create"] += 1
@@ -404,13 +458,30 @@ def import_and_publish_o3_form(
         log_fn(f"  Created O3 form '{form_name}' ({form_uuid}).")
 
     schema_str = json.dumps(schema, indent=2, ensure_ascii=False)
-    clob = upload_clobdata(client, schema_str)
-    clob_uuid = str(clob["uuid"])
+    clob_uuid = ""
+    try:
+        clob = upload_clobdata(client, schema_str)
+        clob_uuid = str(clob["uuid"])
+        value_ref = clob_uuid
+    except Exception as clob_exc:
+        log_fn(f"  WARNING uploading clobdata for '{form_name}' ({error_detail(clob_exc)}); using inline schema payload.")
+        value_ref = schema_str
 
-    existing_resources = get_form_resources(client, form_uuid)
-    for res_item in existing_resources:
-        if res_item.get("name") == RESOURCE_NAME and res_item.get("uuid"):
-            delete_form_resource(client, form_uuid, str(res_item["uuid"]))
+    try:
+        existing_resources = get_form_resources(client, form_uuid)
+        for res_item in existing_resources:
+            r_name = str(res_item.get("name") or "")
+            r_dtype = str(res_item.get("dataType") or "")
+            if (
+                r_name in (RESOURCE_NAME, "jsonSchema", "JSON Schema")
+                or r_dtype == "AmpathJsonSchema"
+            ) and res_item.get("uuid"):
+                try:
+                    delete_form_resource(client, form_uuid, str(res_item["uuid"]))
+                except Exception as del_exc:
+                    log_fn(f"  WARNING removing old schema resource '{r_name}': {error_detail(del_exc)}")
+    except Exception as res_exc:
+        log_fn(f"  WARNING reading existing form resources for '{form_name}': {error_detail(res_exc)}")
 
     create_form_resource(
         client,
@@ -418,7 +489,7 @@ def import_and_publish_o3_form(
         {
             "name": RESOURCE_NAME,
             "dataType": "AmpathJsonSchema",
-            "valueReference": clob_uuid,
+            "valueReference": value_ref,
         },
     )
     if publish:
@@ -438,11 +509,26 @@ def import_and_publish_o3_form(
 # ---------------------------------------------------------------------------
 # OpenMRS 3 SPA Live Table SSH / Docker Auto-Discovery & Deployer
 # ---------------------------------------------------------------------------
-def _detect_o3_spa_in_docker(cli: Any, preferred_container: Optional[str], preferred_dir: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """Locate `(container_name, spa_dir_with_index_html)` inside a Docker host running OpenMRS 3."""
+def _ssh_exec(cli: Any, cmd: str, *, use_sudo: bool = False) -> Tuple[int, str, str]:
+    if use_sudo and hasattr(cli, "exec_privileged"):
+        return cli.exec_privileged(cmd, use_sudo=True)
+    return cli.exec(cmd)
+
+
+def _detect_o3_spa_in_docker(
+    cli: Any,
+    preferred_container: Optional[str],
+    preferred_dir: Optional[str],
+) -> Tuple[Optional[str], Optional[str], bool]:
+    """Locate `(container_name, spa_dir_with_index_html, use_sudo_docker)` inside a Docker host running OpenMRS 3."""
+    use_sudo = False
     rc, out, _ = cli.exec("docker ps --format '{{.Names}}' 2>/dev/null || sudo -n docker ps --format '{{.Names}}' 2>/dev/null")
+    if (rc != 0 or not out.strip()) and hasattr(cli, "exec_privileged"):
+        rc_s, out_s, _ = cli.exec_privileged("docker ps --format '{{.Names}}' 2>/dev/null", use_sudo=True)
+        if rc_s == 0 and out_s.strip():
+            rc, out, use_sudo = rc_s, out_s, True
     if rc != 0 or not out.strip():
-        return None, None
+        return None, None, False
     containers = [ln.strip() for ln in out.splitlines() if ln.strip()]
     if preferred_container and preferred_container in containers:
         ordered = [preferred_container] + [c for c in containers if c != preferred_container]
@@ -459,20 +545,22 @@ def _detect_o3_spa_in_docker(cli: Any, preferred_container: Optional[str], prefe
         q_c = shlex.quote(cname)
         for d in cand_dirs:
             q_d = shlex.quote(f"{d}/index.html")
-            rc2, _, _ = cli.exec(f"docker exec {q_c} test -f {q_d} 2>/dev/null")
+            rc2, _, _ = _ssh_exec(cli, f"docker exec {q_c} test -f {q_d} 2>/dev/null", use_sudo=use_sudo)
             if rc2 == 0:
-                return cname, d
+                return cname, d, use_sudo
         # Fallback fast find inside likely O3 frontend container
         if any(h in cname.lower() for h in ("frontend", "spa", "nginx", "gateway")):
-            rc3, fout, _ = cli.exec(
-                f"docker exec {q_c} sh -c 'find /usr/share/nginx /var/www /opt /app -maxdepth 4 -name index.html 2>/dev/null | head -n 5'"
+            rc3, fout, _ = _ssh_exec(
+                cli,
+                f"docker exec {q_c} sh -c 'find /usr/share/nginx /var/www /opt /app -maxdepth 4 -name index.html 2>/dev/null | head -n 5'",
+                use_sudo=use_sudo,
             )
             if rc3 == 0 and fout.strip():
                 for line in fout.splitlines():
                     p = line.strip()
                     if p.endswith("/index.html"):
-                        return cname, p[:-len("/index.html")]
-    return None, None
+                        return cname, p[:-len("/index.html")], use_sudo
+    return None, None, use_sudo
 
 
 def _detect_o3_spa_bare_metal(cli: Any, preferred_dir: Optional[str]) -> Optional[str]:
@@ -508,8 +596,9 @@ def fetch_o3_spa_files_via_ssh(
     with _SSHClient(host, username, password, port=port) as cli:
         container: Optional[str] = None
         resolved_dir: Optional[str] = None
+        use_sudo_docker = False
         if mode in ("docker", "windows_docker"):
-            container, resolved_dir = _detect_o3_spa_in_docker(cli, docker_container, spa_dir)
+            container, resolved_dir, use_sudo_docker = _detect_o3_spa_in_docker(cli, docker_container, spa_dir)
         if not resolved_dir:
             resolved_dir = _detect_o3_spa_bare_metal(cli, spa_dir)
         if not resolved_dir:
@@ -525,13 +614,14 @@ def fetch_o3_spa_files_via_ssh(
                 if container
                 else f"cat {shlex.quote(fp)} 2>/dev/null"
             )
-            rc, out, _ = cli.exec(cmd)
+            rc, out, _ = _ssh_exec(cli, cmd, use_sudo=use_sudo_docker if container else False)
             return out if rc == 0 and out else None
 
         return {
             "host": host,
             "deployment_type": mode,
             "docker_container": container,
+            "use_sudo_docker": use_sudo_docker,
             "spa_dir": resolved_dir,
             "index_html": _read("index.html"),
             "live_table_js": _read("imnid-tabular-o3.js"),
@@ -605,6 +695,7 @@ def deploy_o3_spa_live_table_via_ssh(
         raise RuntimeError("Updated O3 index.html failed post-injection sanity check.")
 
     r_container = fetched.get("docker_container")
+    r_use_sudo = bool(fetched.get("use_sudo_docker"))
     r_dir = fetched["spa_dir"]
     js_b64 = base64.b64encode(live_table_js_text.encode("utf-8")).decode("ascii")
     html_b64 = base64.b64encode(updated_html.encode("utf-8")).decode("ascii")
@@ -629,8 +720,15 @@ def deploy_o3_spa_live_table_via_ssh(
         with _SSHClient(host, username, password, port=port) as cli:
             def _run_target(inner_cmd: str) -> Tuple[int, str, str]:
                 if r_container:
-                    return cli.exec(f"docker exec {shlex.quote(r_container)} sh -c {shlex.quote(inner_cmd)}")
-                return cli.exec(inner_cmd)
+                    return _ssh_exec(
+                        cli,
+                        f"docker exec {shlex.quote(r_container)} sh -c {shlex.quote(inner_cmd)}",
+                        use_sudo=r_use_sudo,
+                    )
+                rc_direct, out_d, err_d = cli.exec(inner_cmd)
+                if rc_direct != 0 and hasattr(cli, "exec_privileged"):
+                    return cli.exec_privileged(inner_cmd, use_sudo=True)
+                return rc_direct, out_d, err_d
 
             # Backup original index.html
             rc_b, _, err_b = _run_target(f"cp -p {shlex.quote(r_dir + '/index.html')} {shlex.quote(backup_note)}")
@@ -715,10 +813,11 @@ def run_o3_tabular_import(
 
     # Connect to OpenMRS 3 REST if URL provided
     client: Optional[OpenMRSClient] = None
-    if url:
-        client = OpenMRSClient(url, user or "", password or "")
+    norm_url = _normalize_o3_base_url(url or "")
+    if norm_url:
+        client = OpenMRSClient(norm_url, user or "", password or "")
         try:
-            _log(f"Testing OpenMRS 3 REST connection ({url}) ...")
+            _log(f"Testing OpenMRS 3 REST connection ({norm_url}) ...")
             client.test_connection()
             _log("  OpenMRS 3 REST authenticated successfully.")
         except Exception as exc:
