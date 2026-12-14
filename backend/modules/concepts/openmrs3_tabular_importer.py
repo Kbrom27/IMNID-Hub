@@ -142,20 +142,36 @@ class O3TabularImportResult:
 def resolve_o3_encounter_type(
     client: OpenMRSClient,
     preferred: Optional[str] = None,
+    *,
+    is_lcg: bool = False,
+    auto_create: bool = False,
 ) -> Tuple[str, str]:
-    """Return `(uuid, name)` for the preferred or best-matching OpenMRS 3 encounterType."""
-    try:
-        r = client.session.get(
-            client._url("/ws/rest/v1/encountertype"),
-            params={"v": "default"},
-            timeout=20,
-        )
-        r.raise_for_status()
-        types = [t for t in (r.json().get("results") or []) if isinstance(t, dict) and not t.get("retired")]
-    except Exception:
-        return (preferred or "").strip(), ""
+    """Return `(uuid, name)` for the preferred or best-matching OpenMRS 3 encounterType.
 
-    if not types:
+    For WHO Labour Care Guide (`is_lcg=True`), prioritizes `"Delivery Encounter"` (and
+    creates it automatically on Live Apply if a fresh server does not have one yet) so
+    all labour/delivery nurses see the form under their Delivery Encounter privileges.
+    """
+    types: List[Dict[str, Any]] = []
+    try:
+        next_url: Optional[str] = client._url("/ws/rest/v1/encountertype")
+        params: Optional[Dict[str, Any]] = {"v": "default", "limit": 100}
+        seen_urls: set[str] = set()
+        while next_url and next_url not in seen_urls:
+            seen_urls.add(next_url)
+            r = client.session.get(next_url, params=params, timeout=20)
+            r.raise_for_status()
+            payload = r.json() if hasattr(r, "json") else {}
+            for t in (payload.get("results") or []):
+                if isinstance(t, dict) and not t.get("retired"):
+                    types.append(t)
+            next_url = None
+            params = None
+            for lk in (payload.get("links") or []):
+                if isinstance(lk, dict) and lk.get("rel") == "next" and lk.get("uri"):
+                    next_url = str(lk["uri"])
+                    break
+    except Exception:
         return (preferred or "").strip(), ""
 
     pref = (preferred or "").strip()
@@ -165,13 +181,50 @@ def resolve_o3_encounter_type(
                 return str(t["uuid"]), str(t.get("display") or t.get("name") or "")
         for t in types:
             nm = str(t.get("display") or t.get("name") or "")
-            if _norm(nm) == _norm(pref) or _norm(pref) in _norm(nm):
+            if _norm(nm) == _norm(pref):
+                return str(t["uuid"]), nm
+        for t in types:
+            nm = str(t.get("display") or t.get("name") or "")
+            if _norm(pref) in _norm(nm):
                 return str(t["uuid"]), nm
         # Allow explicit UUID even if not listed
         if re.match(r"^[0-9a-fA-F-]{36}$", pref):
             return pref, pref
 
-    for hint in ("consultation", "labour", "labor", "delivery", "adult return", "visit note", "vitals"):
+    if is_lcg:
+        # 1. Exact match "Delivery Encounter" first
+        for t in types:
+            nm = str(t.get("display") or t.get("name") or "")
+            if _norm(nm) == "delivery encounter":
+                return str(t["uuid"]), nm
+        # 2. Best delivery / labour encounter match on the server
+        for hint in ("delivery encounter", "delivery", "labour", "labor"):
+            for t in types:
+                nm = str(t.get("display") or t.get("name") or "")
+                if hint in nm.lower():
+                    return str(t["uuid"]), nm
+        # 3. On a fresh OpenMRS 3 server without Delivery Encounter yet, create it during Live Apply
+        if auto_create and not pref:
+            try:
+                r_cr = client.session.post(
+                    client._url("/ws/rest/v1/encountertype"),
+                    data=json.dumps({
+                        "name": "Delivery Encounter",
+                        "description": "Maternal labour and delivery encounter",
+                    }),
+                    timeout=20,
+                )
+                if r_cr.status_code in (200, 201):
+                    created_et = r_cr.json()
+                    if isinstance(created_et, dict) and created_et.get("uuid"):
+                        return str(created_et["uuid"]), str(created_et.get("display") or created_et.get("name") or "Delivery Encounter")
+            except Exception:
+                pass
+
+    if not types:
+        return (preferred or "").strip(), ""
+
+    for hint in ("consultation", "delivery encounter", "labour", "labor", "delivery", "adult return", "visit note", "vitals"):
         for t in types:
             nm = str(t.get("display") or t.get("name") or "")
             if hint in nm.lower():
@@ -990,9 +1043,14 @@ def run_o3_tabular_import(
             _log(f"ERROR: {res.stop_msg}")
             return res
 
-    # 1. Resolve encounterType on OpenMRS 3
+    # 1. Resolve encounterType on OpenMRS 3 (WHO LCG defaults to "Delivery Encounter")
     if client is not None:
-        et_uid, et_nm = resolve_o3_encounter_type(client, preferred=encounter_type)
+        et_uid, et_nm = resolve_o3_encounter_type(
+            client,
+            preferred=encounter_type,
+            is_lcg=pkg.is_lcg,
+            auto_create=bool(apply),
+        )
         res.encounter_type_uuid = et_uid
         res.encounter_type_name = et_nm
         if et_uid:

@@ -457,7 +457,10 @@ console.log(JSON.stringify({
                 if path.endswith("/ws/rest/v1/session"):
                     return self._send_json(200, {"authenticated": True})
                 if path.endswith("/ws/rest/v1/encountertype"):
-                    return self._send_json(200, {"results": [{"uuid": "et-lcg-1", "display": "Consultation"}]})
+                    return self._send_json(200, {"results": [
+                        {"uuid": "et-consult-1", "display": "Consultation"},
+                        {"uuid": "et-delivery-1", "display": "Delivery Encounter"},
+                    ]})
                 if path.endswith("/ws/rest/v1/conceptclass"):
                     return self._send_json(200, {"results": [{"uuid": "cc-1", "name": "Misc"}, {"uuid": "cc-2", "name": "ConvSet"}]})
                 if path.endswith("/ws/rest/v1/conceptdatatype"):
@@ -614,13 +617,16 @@ console.log(JSON.stringify({
                     # Verify ConvSets actually got their members linked via OpenMRSClient.set_members!
                     obs_set_uid = state["by_name"]["lcg observation"]
                     self.assertGreaterEqual(len(state["concepts"][obs_set_uid]["setMembers"]), 30)
-                    # Verify form was created, clob uploaded, resource linked, and published=True
+                    # Verify form was created with Delivery Encounter (not Consultation), clob uploaded, published=True
                     self.assertEqual(len(state["forms"]), 1)
                     form_obj = next(iter(state["forms"].values()))
+                    self.assertEqual(form_obj.get("encounterType"), "et-delivery-1")
                     self.assertTrue(form_obj.get("published"))
                     self.assertEqual(len(state["form_resources"][form_obj["uuid"]]), 1)
                     self.assertTrue((out_dir / "forms" / "WHO_Labour_Care_Guide.form.json").is_file())
                     self.assertTrue((out_dir / "o3_live_table" / "imnid-tabular-o3.js").is_file())
+                    gen_form = json.loads((out_dir / "forms" / "WHO_Labour_Care_Guide.form.json").read_text(encoding="utf-8"))
+                    self.assertEqual(gen_form.get("encounterType"), "et-delivery-1")
 
                     # Idempotent 2nd Live Apply: must reuse all 67 concepts/sets with 0 failures and update form cleanly
                     ctx2 = JobContext(job_id=f"o3test2_{port}", module="concepts", action="openmrs3_tabular_import")
@@ -647,6 +653,29 @@ console.log(JSON.stringify({
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_lcg_encounter_type_auto_creates_delivery_encounter_on_fresh_server(self):
+        """When a fresh O3 server has only Consultation, Live Apply for LCG creates Delivery Encounter."""
+        created_payloads = []
+        cli = MagicMock()
+        cli._url.side_effect = lambda p: "http://o3.local/openmrs" + p
+        resp_get = MagicMock(status_code=200)
+        resp_get.json.return_value = {"results": [{"uuid": "et-consult", "display": "Consultation"}]}
+        cli.session.get.return_value = resp_get
+
+        def _post(url, data=None, **kw):
+            created_payloads.append(json.loads(data))
+            r = MagicMock(status_code=201)
+            r.json.return_value = {"uuid": "et-new-delivery", "display": "Delivery Encounter"}
+            return r
+
+        cli.session.post.side_effect = _post
+
+        uid, nm = O3I.resolve_o3_encounter_type(cli, is_lcg=True, auto_create=True)
+        self.assertEqual(uid, "et-new-delivery")
+        self.assertEqual(nm, "Delivery Encounter")
+        self.assertEqual(len(created_payloads), 1)
+        self.assertEqual(created_payloads[0]["name"], "Delivery Encounter")
 
 
 if __name__ == "__main__":

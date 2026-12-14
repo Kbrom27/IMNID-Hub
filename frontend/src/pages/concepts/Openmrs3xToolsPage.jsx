@@ -2628,10 +2628,10 @@ const Openmrs3xToolsPage = () => {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <TextInput
                       label="Encounter Type"
-                      tooltip="Optional Encounter Type name or UUID (leave blank to auto-select Consultation / Labour / Visit Note from O3)."
+                      tooltip="Optional Encounter Type name or UUID (leave blank to auto-select Delivery Encounter for WHO LCG, or Consultation for other charts)."
                       value={inputs.cm18_encounter_type}
                       onChange={(e) => handleInputChange('cm18_encounter_type', e.target.value)}
-                      placeholder="Blank = Auto-detect from OpenMRS 3"
+                      placeholder="Blank = Delivery Encounter (LCG) / Auto"
                       size="sm"
                     />
                     <TextInput
