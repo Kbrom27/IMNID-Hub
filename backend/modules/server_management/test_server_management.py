@@ -280,6 +280,53 @@ class TestServerManagementBackups(unittest.TestCase):
             r_del = client.delete(f"/api/server-management/backups/schedules/{sid}", headers=self.admin_headers)
             self.assertEqual(r_del.status_code, 200)
 
+            # Browser-only "[Local Folder] ..." placeholder must be rejected with HTTP 400
+            r_bad_dir = client.post(
+                "/api/server-management/backups/schedules",
+                headers=self.admin_headers,
+                json={
+                    "name": "Bad Folder Schedule",
+                    "output_dir": "[Local Folder] Leku",
+                    "cron_expr": "0 2 * * *",
+                },
+            )
+            self.assertEqual(r_bad_dir.status_code, 400)
+            self.assertIn("real server path", r_bad_dir.json()["detail"])
+
+            # Clear stray autofilled DB credentials via clear_db_credentials=True
+            r_autofill = client.post(
+                "/api/server-management/backups/schedules",
+                headers=self.admin_headers,
+                json={
+                    "name": "Autofill Cleanup",
+                    "db_user": "admin",
+                    "db_password": "wrong_hub_password",
+                    "output_dir": "/home/backup",
+                    "cron_expr": "0 2 * * *",
+                },
+            )
+            self.assertEqual(r_autofill.status_code, 200)
+            aid = r_autofill.json()["schedule"]["id"]
+            self.assertEqual(r_autofill.json()["schedule"]["db_user"], "admin")
+            self.assertTrue(r_autofill.json()["schedule"]["has_db_password"])
+
+            r_clear = client.put(
+                f"/api/server-management/backups/schedules/{aid}",
+                headers=self.admin_headers,
+                json={"clear_db_credentials": True},
+            )
+            self.assertEqual(r_clear.status_code, 200)
+            self.assertEqual(r_clear.json()["schedule"]["db_user"], "")
+            self.assertFalse(r_clear.json()["schedule"]["has_db_password"])
+            client.delete(f"/api/server-management/backups/schedules/{aid}", headers=self.admin_headers)
+
+            # Server folder browser returns genuine absolute paths
+            r_fs = client.get("/api/server-management/filesystem/list?path=/home", headers=self.admin_headers)
+            self.assertEqual(r_fs.status_code, 200)
+            fs_data = r_fs.json()
+            self.assertTrue(fs_data["current_path"].startswith("/"))
+            self.assertIsInstance(fs_data["directories"], list)
+
 
 if __name__ == "__main__":
     unittest.main()

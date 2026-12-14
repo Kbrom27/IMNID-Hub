@@ -21,6 +21,8 @@ import {
   ChevronRight,
   FileArchive,
   FileCode2,
+  FolderUp,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -38,7 +40,7 @@ import {
   Select,
   TextInput,
   Checkbox,
-  DirectoryPicker,
+  Modal,
   ScheduleBuilder,
   describeCronExpression,
   formatScheduleTimestamp,
@@ -105,8 +107,19 @@ const DbBackupPage = () => {
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [editingScheduleId, setEditingScheduleId] = useState(null);
   const [showAdvancedDb, setShowAdvancedDb] = useState(false);
+  const [useCustomDbCreds, setUseCustomDbCreds] = useState(false);
   const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
   const [pendingDeleteFile, setPendingDeleteFile] = useState(null);
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [folderBrowser, setFolderBrowser] = useState({
+    loading: false,
+    current_path: '/home/backup',
+    parent_path: '/home',
+    writable: true,
+    directories: [],
+    shortcuts: [],
+    error: '',
+  });
 
   const refreshRef = useRef(null);
   const authHeaderRef = useRef(authHeader);
@@ -117,7 +130,8 @@ const DbBackupPage = () => {
   const fetchAllData = useCallback(
     async ({ silent = false, dirOverride = null } = {}) => {
       if (!silent) setLoading(true);
-      const targetDir = String(dirOverride ?? outputDirRef.current ?? '/home/backup').trim() || '/home/backup';
+      const rawDir = String(dirOverride ?? outputDirRef.current ?? '/home/backup').trim() || '/home/backup';
+      const targetDir = rawDir.startsWith('[Local') ? '/home/backup' : rawDir;
       const hdrs = authHeaderRef.current ? authHeaderRef.current() : {};
       try {
         const [statusRes, schedRes, filesRes] = await Promise.all([
@@ -168,6 +182,43 @@ const DbBackupPage = () => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
+  const loadServerDirectory = async (pathToOpen) => {
+    setFolderBrowser((prev) => ({ ...prev, loading: true, error: '' }));
+    try {
+      const target = String(pathToOpen || '/home/backup').trim();
+      const safeTarget = target.startsWith('[Local') ? '/home/backup' : target;
+      const res = await fetch(
+        `/api/server-management/filesystem/list?path=${encodeURIComponent(safeTarget)}`,
+        { headers: authHeader() }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(extractErrorMessage(data, 'Could not list server directories'));
+      }
+      setFolderBrowser({
+        loading: false,
+        current_path: data.current_path || safeTarget,
+        parent_path: data.parent_path || null,
+        writable: Boolean(data.writable),
+        directories: data.directories || [],
+        shortcuts: data.shortcuts || [],
+        error: data.error || '',
+      });
+    } catch (err) {
+      setFolderBrowser((prev) => ({ ...prev, loading: false, error: err.message }));
+    }
+  };
+
+  const openServerFolderBrowser = () => {
+    setFolderModalOpen(true);
+    loadServerDirectory(form.output_dir || '/home/backup');
+  };
+
+  const isInvalidOutputDir = (dirVal) => {
+    const clean = String(dirVal || '').trim();
+    return !clean || clean.startsWith('[Local') || !clean.startsWith('/');
+  };
+
   const handleTestConnection = async () => {
     setTestingConn(true);
     setConnTestResult(null);
@@ -180,8 +231,8 @@ const DbBackupPage = () => {
           container_name: form.container_name,
           project_dir: form.project_dir,
           db_name: form.db_name,
-          db_user: form.db_user,
-          db_password: form.db_password,
+          db_user: useCustomDbCreds ? form.db_user : '',
+          db_password: useCustomDbCreds ? form.db_password : '',
           ssh_host: form.ssh_host,
           ssh_port: Number(form.ssh_port || 22),
           ssh_username: form.ssh_username,
@@ -209,6 +260,10 @@ const DbBackupPage = () => {
 
   const handleBackupNow = async () => {
     if (isViewer) return;
+    if (isInvalidOutputDir(form.output_dir)) {
+      showToast('Please select a real server folder path (such as /home/backup).', 'error');
+      return;
+    }
     setRunningManual(true);
     try {
       const res = await fetch('/api/server-management/backups/run', {
@@ -219,8 +274,8 @@ const DbBackupPage = () => {
           container_name: form.container_name,
           project_dir: form.project_dir,
           db_name: form.db_name,
-          db_user: form.db_user,
-          db_password: form.db_password,
+          db_user: useCustomDbCreds ? form.db_user : '',
+          db_password: useCustomDbCreds ? form.db_password : '',
           ssh_host: form.ssh_host,
           ssh_port: Number(form.ssh_port || 22),
           ssh_username: form.ssh_username,
@@ -252,6 +307,10 @@ const DbBackupPage = () => {
       showToast('Please enter a schedule name.', 'error');
       return;
     }
+    if (isInvalidOutputDir(form.output_dir)) {
+      showToast('Please select a real server folder path (such as /home/backup).', 'error');
+      return;
+    }
     setSavingSchedule(true);
     try {
       const payload = {
@@ -260,8 +319,9 @@ const DbBackupPage = () => {
         container_name: form.container_name.trim(),
         project_dir: form.project_dir.trim(),
         db_name: form.db_name.trim() || 'openmrs',
-        db_user: form.db_user.trim(),
-        ...(form.db_password ? { db_password: form.db_password } : {}),
+        db_user: useCustomDbCreds ? form.db_user.trim() : '',
+        ...(useCustomDbCreds && form.db_password ? { db_password: form.db_password } : {}),
+        ...(editingScheduleId && !useCustomDbCreds ? { clear_db_credentials: true } : {}),
         ssh_host: form.ssh_host.trim(),
         ssh_port: Number(form.ssh_port || 22),
         ssh_username: form.ssh_username.trim(),
@@ -297,7 +357,8 @@ const DbBackupPage = () => {
         'success'
       );
       setEditingScheduleId(null);
-      setForm((prev) => ({ ...prev, db_password: '', ssh_password: '' }));
+      setUseCustomDbCreds(false);
+      setForm((prev) => ({ ...prev, db_user: '', db_password: '', ssh_password: '' }));
       fetchAllData({ silent: true, dirOverride: payload.output_dir });
     } catch (err) {
       showToast(err.message || 'Failed to save schedule', 'error');
@@ -308,20 +369,24 @@ const DbBackupPage = () => {
 
   const handleEditSchedule = (sched) => {
     setEditingScheduleId(sched.id);
+    const hasCustomCreds = Boolean((sched.db_user && sched.db_user !== 'admin') || sched.has_db_password);
+    // If a previous browser autofill saved db_user="admin", leave override unchecked so Update clears it cleanly
+    const autofillSuspect = sched.db_user === 'admin';
+    setUseCustomDbCreds(autofillSuspect ? false : hasCustomCreds);
     setForm({
       name: sched.name || 'Nightly OpenMRS 3 DB Backup',
       target_mode: sched.target_mode || 'local',
       container_name: sched.container_name || '',
       project_dir: sched.project_dir || '',
       db_name: sched.db_name || 'openmrs',
-      db_user: sched.db_user || '',
+      db_user: autofillSuspect ? '' : (sched.db_user || ''),
       db_password: '',
       ssh_host: sched.ssh_host || '',
       ssh_port: sched.ssh_port || 22,
       ssh_username: sched.ssh_username || '',
       ssh_password: '',
       ssh_use_sudo: Boolean(sched.ssh_use_sudo),
-      output_dir: sched.output_dir || '/home/backup',
+      output_dir: String(sched.output_dir || '').startsWith('[Local') ? '/home/backup' : (sched.output_dir || '/home/backup'),
       filename_prefix: sched.filename_prefix || 'openmrs-backup',
       file_format: sched.file_format || 'sql.gz',
       retention_count: sched.retention_count ?? 30,
@@ -329,8 +394,11 @@ const DbBackupPage = () => {
       cron_expr: sched.cron_expr || '0 2 * * *',
       enabled: Boolean(sched.enabled),
     });
-    if (sched.container_name || sched.db_user || sched.project_dir) {
+    if (sched.container_name || (!autofillSuspect && sched.db_user) || sched.project_dir) {
       setShowAdvancedDb(true);
+    }
+    if (autofillSuspect || String(sched.output_dir || '').startsWith('[Local')) {
+      showToast('Cleared invalid browser-autofilled credentials/folder — click Update Schedule to save.', 'warning');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -573,6 +641,7 @@ const DbBackupPage = () => {
               variant="ghost"
               onClick={() => {
                 setEditingScheduleId(null);
+                setUseCustomDbCreds(false);
                 setForm(defaultConfig());
               }}
               icon={<X className="w-3.5 h-3.5" />}
@@ -583,7 +652,7 @@ const DbBackupPage = () => {
         </CardHeader>
 
         <CardContent>
-          <form onSubmit={handleSaveSchedule} className="space-y-5">
+          <form onSubmit={handleSaveSchedule} autoComplete="off" className="space-y-5">
             {/* Row 1: Server Mode + File Format */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Select
@@ -687,6 +756,8 @@ const DbBackupPage = () => {
                   />
                   <TextInput
                     id="backup-ssh-user"
+                    name="imnid_backup_ssh_user"
+                    autoComplete="off"
                     label="SSH Username"
                     value={form.ssh_username}
                     onChange={(e) => updateField('ssh_username', e.target.value)}
@@ -694,6 +765,8 @@ const DbBackupPage = () => {
                   />
                   <TextInput
                     id="backup-ssh-pass"
+                    name="imnid_backup_ssh_secret"
+                    autoComplete="new-password"
                     label="SSH Password"
                     type="password"
                     hint={
@@ -731,14 +804,57 @@ const DbBackupPage = () => {
             )}
 
             {/* Output folder, Prefix, Retention */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <DirectoryPicker
-                label="Backup Folder"
-                tooltip="Directory on this computer where .sql / .sql.gz backups are saved (default: /home/backup)."
-                value={form.output_dir}
-                onChange={(val) => updateField('output_dir', val)}
-                presetDirs={['/home/backup', '/var/lib/imnid-hub/data/exports']}
-              />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="space-y-2">
+                <div className="flex items-end gap-2">
+                  <div className="flex-1 min-w-0">
+                    <TextInput
+                      id="backup-output-dir"
+                      name="imnid_backup_output_dir"
+                      autoComplete="off"
+                      mono
+                      label="Backup Folder (Server Path)"
+                      hint="Real Linux folder path on this server where backups are saved (default: /home/backup). Click Browse to pick a server folder or external drive."
+                      value={form.output_dir}
+                      onChange={(e) => updateField('output_dir', e.target.value)}
+                      placeholder="/home/backup"
+                      error={
+                        isInvalidOutputDir(form.output_dir)
+                          ? 'Enter an absolute server path like /home/backup'
+                          : false
+                      }
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="md"
+                    variant="secondary"
+                    onClick={openServerFolderBrowser}
+                    icon={<FolderOpen className="w-4 h-4" />}
+                  >
+                    Browse
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {['/home/backup', '/var/lib/imnid-hub/data/exports'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        updateField('output_dir', preset);
+                        fetchAllData({ silent: true, dirOverride: preset });
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                        form.output_dir === preset
+                          ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-700 font-semibold'
+                          : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-sky-300'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <TextInput
                 id="backup-filename-prefix"
                 label="Filename Prefix"
@@ -772,39 +888,67 @@ const DbBackupPage = () => {
               </button>
 
               {showAdvancedDb && (
-                <div className="mt-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <TextInput
-                    id="backup-container-name"
-                    label="DB Container Name"
-                    hint="Leave blank to auto-detect openmrs-production-db-1."
-                    value={form.container_name}
-                    onChange={(e) => updateField('container_name', e.target.value)}
-                    placeholder="Auto-detect"
+                <div className="mt-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <TextInput
+                      id="backup-container-name"
+                      name="imnid_backup_container_name"
+                      autoComplete="off"
+                      label="DB Container Name"
+                      hint="Leave blank to auto-detect openmrs-production-db-1."
+                      value={form.container_name}
+                      onChange={(e) => updateField('container_name', e.target.value)}
+                      placeholder="Auto-detect"
+                    />
+                    <TextInput
+                      id="backup-db-name"
+                      name="imnid_backup_db_name"
+                      autoComplete="off"
+                      label="Database Name"
+                      value={form.db_name}
+                      onChange={(e) => updateField('db_name', e.target.value)}
+                      placeholder="openmrs"
+                    />
+                  </div>
+                  <Checkbox
+                    id="backup-custom-db-creds"
+                    label="Override MariaDB username & password manually"
+                    tooltip="Leave unchecked (recommended): IMNID Hub reads MYSQL_USER and MYSQL_PASSWORD automatically from the OpenMRS 3 container, preventing browser password-manager autofill mistakes."
+                    checked={useCustomDbCreds}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setUseCustomDbCreds(next);
+                      if (!next) {
+                        updateField('db_user', '');
+                        updateField('db_password', '');
+                      }
+                    }}
                   />
-                  <TextInput
-                    id="backup-db-name"
-                    label="Database Name"
-                    value={form.db_name}
-                    onChange={(e) => updateField('db_name', e.target.value)}
-                    placeholder="openmrs"
-                  />
-                  <TextInput
-                    id="backup-db-user"
-                    label="DB User Override"
-                    hint="Leave blank to use the container's MYSQL_USER automatically."
-                    value={form.db_user}
-                    onChange={(e) => updateField('db_user', e.target.value)}
-                    placeholder="Auto from container"
-                  />
-                  <TextInput
-                    id="backup-db-password"
-                    label="DB Password Override"
-                    type="password"
-                    hint="Leave blank to read automatically from container environment."
-                    value={form.db_password}
-                    onChange={(e) => updateField('db_password', e.target.value)}
-                    placeholder="Auto from container"
-                  />
+                  {useCustomDbCreds && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <TextInput
+                        id="backup-db-user"
+                        name="imnid_mariadb_override_user"
+                        autoComplete="off"
+                        label="MariaDB Username"
+                        hint="Usually 'openmrs' or 'root' (NOT your IMNID Hub login username)."
+                        value={form.db_user}
+                        onChange={(e) => updateField('db_user', e.target.value)}
+                        placeholder="openmrs"
+                      />
+                      <TextInput
+                        id="backup-db-password"
+                        name="imnid_mariadb_override_secret"
+                        autoComplete="new-password"
+                        label="MariaDB Password"
+                        type="password"
+                        hint="Password for the MariaDB/MySQL user inside the container."
+                        value={form.db_password}
+                        onChange={(e) => updateField('db_password', e.target.value)}
+                        placeholder="Enter MariaDB password"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -929,7 +1073,14 @@ const DbBackupPage = () => {
                           </span>
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-[200px]" title={s.output_dir}>
-                          {s.output_dir}
+                          {String(s.output_dir || '').startsWith('[Local') ? (
+                            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              Invalid path — click Edit
+                            </span>
+                          ) : (
+                            s.output_dir
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-3 align-top text-slate-700 dark:text-slate-300">
@@ -1107,6 +1258,100 @@ const DbBackupPage = () => {
           )}
         </CardContent>
       </Card>
+
+      {/* Server Folder Browser Modal */}
+      <Modal
+        isOpen={folderModalOpen}
+        onClose={() => setFolderModalOpen(false)}
+        title="Select Server Backup Folder"
+        size="md"
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Browse real directories on the Linux server (including external drives under <span className="font-mono">/media</span> or <span className="font-mono">/mnt</span>).
+          </p>
+
+          {/* Quick Shortcuts */}
+          {folderBrowser.shortcuts.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {folderBrowser.shortcuts.map((sc) => (
+                <button
+                  key={sc.path}
+                  type="button"
+                  onClick={() => loadServerDirectory(sc.path)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Current path bar */}
+          <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+              {folderBrowser.current_path}
+            </span>
+            {folderBrowser.parent_path && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => loadServerDirectory(folderBrowser.parent_path)}
+                icon={<FolderUp className="w-3.5 h-3.5" />}
+              >
+                Up
+              </Button>
+            )}
+          </div>
+
+          {folderBrowser.error && (
+            <p className="text-xs text-rose-600 dark:text-rose-400">{folderBrowser.error}</p>
+          )}
+
+          {/* Directory list */}
+          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+            {folderBrowser.loading ? (
+              <div className="py-8 text-center text-xs text-slate-400">Loading server folders...</div>
+            ) : folderBrowser.directories.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">No subfolders inside this directory.</div>
+            ) : (
+              folderBrowser.directories.map((d) => (
+                <button
+                  key={d.path}
+                  type="button"
+                  onClick={() => loadServerDirectory(d.path)}
+                  className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 text-xs font-mono text-slate-800 dark:text-slate-200 truncate">
+                    <FolderOpen className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    {d.name}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setFolderModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                updateField('output_dir', folderBrowser.current_path);
+                setFolderModalOpen(false);
+                fetchAllData({ silent: true, dirOverride: folderBrowser.current_path });
+              }}
+            >
+              Use {folderBrowser.current_path}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Delete Schedule Confirm */}
       <ConfirmDialog

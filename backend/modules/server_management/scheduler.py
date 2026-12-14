@@ -27,6 +27,7 @@ from backend.modules.server_management.service import (
     format_bytes,
     normalize_file_format,
     normalize_target_mode,
+    resolve_backup_directory,
     run_openmrs_backup_worker,
     sanitize_filename_prefix,
 )
@@ -169,7 +170,7 @@ def create_backup_schedule(
     mode = normalize_target_mode(target_mode)
     fmt = normalize_file_format(file_format)
     prefix = sanitize_filename_prefix(filename_prefix)
-    clean_out = str(output_dir or DEFAULT_BACKUP_DIR).strip() or DEFAULT_BACKUP_DIR
+    clean_out = str(resolve_backup_directory(output_dir))
 
     if mode == "ssh" and (not str(ssh_host or "").strip() or not str(ssh_username or "").strip()):
         raise ValueError("SSH host and username are required when target mode is Remote SSH.")
@@ -233,18 +234,27 @@ def update_backup_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optiona
     mode = normalize_target_mode(updates.get("target_mode", existing["target_mode"]))
     fmt = normalize_file_format(updates.get("file_format", existing["file_format"]))
     prefix = sanitize_filename_prefix(updates.get("filename_prefix", existing["filename_prefix"]))
-    output_dir = str(updates.get("output_dir", existing["output_dir"]) or DEFAULT_BACKUP_DIR).strip() or DEFAULT_BACKUP_DIR
+    if "output_dir" in updates and updates["output_dir"] is not None:
+        output_dir = str(resolve_backup_directory(updates["output_dir"]))
+    else:
+        output_dir = str(existing["output_dir"] or DEFAULT_BACKUP_DIR).strip() or DEFAULT_BACKUP_DIR
     ssh_host = str(updates.get("ssh_host", existing.get("ssh_host") or "")).strip()
     ssh_username = str(updates.get("ssh_username", existing.get("ssh_username") or "")).strip()
 
     if mode == "ssh" and (not ssh_host or not ssh_username):
         raise ValueError("SSH host and username are required when target mode is Remote SSH.")
 
-    new_db_pw = updates.get("db_password")
-    if new_db_pw is not None and str(new_db_pw) != "":
-        enc_db_pw = encrypt_secret(str(new_db_pw))
+    clear_db_creds = bool(updates.get("clear_db_credentials", False))
+    if clear_db_creds:
+        db_user_val = ""
+        enc_db_pw = ""
     else:
-        enc_db_pw = encrypt_secret(existing["_db_password"]) if existing.get("_db_password") else ""
+        db_user_val = str(updates.get("db_user", existing.get("db_user") or "")).strip()
+        new_db_pw = updates.get("db_password")
+        if new_db_pw is not None and str(new_db_pw) != "":
+            enc_db_pw = encrypt_secret(str(new_db_pw))
+        else:
+            enc_db_pw = encrypt_secret(existing["_db_password"]) if existing.get("_db_password") else ""
 
     new_ssh_pw = updates.get("ssh_password")
     if new_ssh_pw is not None and str(new_ssh_pw) != "":
@@ -270,7 +280,7 @@ def update_backup_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optiona
             str(updates.get("container_name", existing.get("container_name") or "")).strip(),
             str(updates.get("project_dir", existing.get("project_dir") or "")).strip(),
             str(updates.get("db_name", existing.get("db_name") or "openmrs")).strip() or "openmrs",
-            str(updates.get("db_user", existing.get("db_user") or "")).strip(),
+            db_user_val,
             enc_db_pw,
             ssh_host,
             int(updates.get("ssh_port", existing.get("ssh_port") or 22) or 22),

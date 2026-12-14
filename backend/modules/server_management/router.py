@@ -24,8 +24,10 @@ from backend.modules.server_management.service import (
     delete_backup_file,
     detect_openmrs_environment,
     list_backup_files,
+    list_server_subdirectories,
     normalize_file_format,
     normalize_target_mode,
+    resolve_backup_directory,
     resolve_safe_backup_file,
     run_openmrs_backup_worker,
     sanitize_filename_prefix,
@@ -75,6 +77,7 @@ class BackupScheduleUpdateRequest(BaseModel):
     db_name: Optional[str] = None
     db_user: Optional[str] = None
     db_password: Optional[str] = None
+    clear_db_credentials: Optional[bool] = None
     ssh_host: Optional[str] = None
     ssh_port: Optional[int] = None
     ssh_username: Optional[str] = None
@@ -100,11 +103,22 @@ def get_openmrs_server_status(
     container_name: str = Query(default=""),
 ):
     """Auto-detect local OpenMRS 3 Docker stack, MariaDB container, and backup folder status."""
+    safe_dir = DEFAULT_BACKUP_DIR if str(output_dir or "").strip().startswith("[Local") else output_dir
+    try:
+        resolved_dir = str(resolve_backup_directory(safe_dir))
+    except ValueError:
+        resolved_dir = DEFAULT_BACKUP_DIR
     return detect_openmrs_environment(
         target_mode="local",
         container_name=container_name,
-        output_dir=output_dir,
+        output_dir=resolved_dir,
     )
+
+
+@router.get("/filesystem/list")
+def browse_server_filesystem(path: str = Query(default=DEFAULT_BACKUP_DIR)):
+    """List subdirectories on the server so users can browse real absolute backup folders from any browser."""
+    return list_server_subdirectories(path)
 
 
 @router.post("/openmrs/test-connection")
@@ -134,7 +148,10 @@ def run_manual_backup(req: ManualBackupRequest):
     mode = normalize_target_mode(req.target_mode)
     fmt = normalize_file_format(req.file_format)
     prefix = sanitize_filename_prefix(req.filename_prefix)
-    out_dir = str(req.output_dir or DEFAULT_BACKUP_DIR).strip() or DEFAULT_BACKUP_DIR
+    try:
+        out_dir = str(resolve_backup_directory(req.output_dir))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     if mode == "ssh" and (not req.ssh_host.strip() or not req.ssh_username.strip()):
         raise HTTPException(status_code=400, detail="SSH host and username are required for Remote SSH mode.")
@@ -172,7 +189,11 @@ def run_manual_backup(req: ManualBackupRequest):
 @router.get("/backups/files")
 def get_backup_files(output_dir: str = Query(default=DEFAULT_BACKUP_DIR)):
     """List `.sql` and `.sql.gz` backups inside the configured backup folder."""
-    return list_backup_files(output_dir)
+    try:
+        resolved_dir = str(resolve_backup_directory(output_dir))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return list_backup_files(resolved_dir)
 
 
 @router.get("/backups/download")

@@ -82,7 +82,76 @@ def resolve_backup_directory(output_dir: Optional[str] = None) -> Path:
     raw = str(output_dir or "").strip()
     if not raw:
         raw = DEFAULT_BACKUP_DIR
-    return Path(raw).expanduser()
+    if raw.startswith("[Local"):
+        raise ValueError(
+            f"Invalid backup folder '{raw}': browser-only '[Local Folder]' selections cannot be used by "
+            "the background backup service. Enter or browse a real server path such as /home/backup."
+        )
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError(
+            f"Backup folder '{raw}' must be an absolute server path (for example /home/backup)."
+        )
+    return path
+
+
+def list_server_subdirectories(path: Optional[str] = None) -> Dict[str, Any]:
+    """Browse real server directories so users in Chrome can pick genuine absolute paths."""
+    raw = str(path or "").strip()
+    if not raw or raw.startswith("[Local"):
+        raw = DEFAULT_BACKUP_DIR if Path(DEFAULT_BACKUP_DIR).is_dir() else "/home"
+
+    target = Path(raw).expanduser()
+    if not target.is_absolute():
+        target = Path("/home")
+    while not target.is_dir() and target != target.parent:
+        target = target.parent
+
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+
+    subdirs: List[Dict[str, Any]] = []
+    error_msg = ""
+    try:
+        for entry in sorted(resolved.iterdir(), key=lambda p: p.name.lower()):
+            if entry.name.startswith("."):
+                continue
+            try:
+                if entry.is_dir():
+                    subdirs.append(
+                        {
+                            "name": entry.name,
+                            "path": str(entry),
+                            "writable": os.access(str(entry), os.W_OK),
+                        }
+                    )
+            except OSError:
+                continue
+    except OSError as exc:
+        error_msg = str(exc)
+
+    shortcuts: List[Dict[str, str]] = []
+    for label, cand in (
+        ("Default (/home/backup)", DEFAULT_BACKUP_DIR),
+        ("Home (/home)", "/home"),
+        ("Mounted Drives (/media)", "/media"),
+        ("External Mounts (/mnt)", "/mnt"),
+        ("IMNID Data Exports", "/var/lib/imnid-hub/data/exports"),
+    ):
+        if Path(cand).is_dir() or cand == DEFAULT_BACKUP_DIR:
+            shortcuts.append({"label": label, "path": cand})
+
+    parent_path = str(resolved.parent) if resolved != resolved.parent else None
+    return {
+        "current_path": str(resolved),
+        "parent_path": parent_path,
+        "writable": os.access(str(resolved), os.W_OK),
+        "directories": subdirs[:200],
+        "shortcuts": shortcuts,
+        "error": error_msg,
+    }
 
 
 def find_local_openmrs_project_dirs() -> List[str]:
@@ -418,7 +487,7 @@ def detect_openmrs_environment(
                 except Exception:
                     pass
 
-    existing_backups = list_backup_files(str(backup_dir))["files"]
+    existing_backups = list_backup_files(str(backup_dir))["files"] if backup_dir else []
     return {
         "target_mode": mode,
         "docker_available": docker_available,
