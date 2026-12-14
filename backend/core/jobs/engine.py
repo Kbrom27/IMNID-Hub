@@ -210,8 +210,9 @@ class JobContext:
             conn.execute(
                 """
                 INSERT INTO jobs (id, module, action, status, progress, total, success_count, fail_count,
-                                 message, errors, result_file, created_at, started_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 message, errors, result_file, created_at, started_at, completed_at,
+                                 checkpoint_id, resumed_from_job_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status = excluded.status,
                     progress = excluded.progress,
@@ -222,12 +223,15 @@ class JobContext:
                     errors = excluded.errors,
                     result_file = excluded.result_file,
                     started_at = excluded.started_at,
-                    completed_at = excluded.completed_at
+                    completed_at = excluded.completed_at,
+                    checkpoint_id = excluded.checkpoint_id,
+                    resumed_from_job_id = excluded.resumed_from_job_id
                 """,
                 (
                     self.job_id, self.module, self.action, self.status, self.progress, self.total,
                     self.success_count, self.fail_count, self.message, json.dumps(self.errors),
-                    self.result_file, self.created_at, self.started_at, self.completed_at
+                    self.result_file, self.created_at, self.started_at, self.completed_at,
+                    self.checkpoint_id or self.job_id, self.resumed_from_job_id or "",
                 )
             )
             conn.commit()
@@ -405,9 +409,15 @@ class JobEngine:
                     elif "counters" in ctx.artifacts and "counters" not in ctx.meta:
                         ctx.meta["counters"] = ctx.artifacts["counters"]
 
-                    if not ctx.is_canceled() and ctx.status != "failed":
+                    if ctx.is_canceled():
+                        with ctx._lock:
+                            ctx.status = "canceled"
+                            if not ctx.message or ctx.message == "Processing..." or "completed" in ctx.message.lower():
+                                ctx.message = "Job canceled by operator"
+                    elif ctx.status != "failed":
                         ctx.log("Job finished successfully.")
-                        ctx.checkpoint.clear()
+                        if not ctx.meta.get("_preserve_checkpoint"):
+                            ctx.checkpoint.clear()
                         with ctx._lock:
                             ctx.status = "completed"
                             ctx.progress = 100
@@ -467,13 +477,21 @@ class JobEngine:
         thread.start()
         return job_id
 
-    def can_resume_job(self, job_id: str, status: Optional[str] = None) -> bool:
+    def can_resume_job(
+        self,
+        job_id: str,
+        status: Optional[str] = None,
+        checkpoint_id: Optional[str] = None,
+    ) -> bool:
         if status and status not in ("failed", "canceled"):
             return False
         with self._lock:
             if job_id in self._replay_registry:
                 return True
-        return has_persisted_worker_spec(job_id)
+        resolved_ckpt = (checkpoint_id or "").strip() or job_id
+        return has_persisted_worker_spec(resolved_ckpt) or (
+            resolved_ckpt != job_id and has_persisted_worker_spec(job_id)
+        )
 
     def resume_job(self, job_id: str) -> Dict[str, Any]:
         """
@@ -564,9 +582,12 @@ class JobEngine:
         if row:
             d = dict(row)
             d["errors"] = json.loads(d.get("errors") or "[]")
-            d["checkpoint_id"] = job_id
-            d["can_resume"] = self.can_resume_job(job_id, status=d.get("status"))
-            d["checkpoint_summary"] = load_job_checkpoint_summary(job_id) if d["can_resume"] else None
+            ckpt_id = str(d.get("checkpoint_id") or "").strip() or job_id
+            resumed_from = str(d.get("resumed_from_job_id") or "").strip() or None
+            d["checkpoint_id"] = ckpt_id
+            d["resumed_from_job_id"] = resumed_from
+            d["can_resume"] = self.can_resume_job(job_id, status=d.get("status"), checkpoint_id=ckpt_id)
+            d["checkpoint_summary"] = load_job_checkpoint_summary(ckpt_id) if d["can_resume"] else None
             return d
         return None
 
@@ -587,13 +608,15 @@ class JobEngine:
             d = dict(r)
             d["errors"] = json.loads(d.get("errors") or "[]")
             jid = str(d.get("id") or "")
+            db_ckpt = str(d.get("checkpoint_id") or "").strip()
+            db_resumed = str(d.get("resumed_from_job_id") or "").strip() or None
             with self._lock:
                 live_ctx = self.jobs.get(jid)
-                ckpt_id = live_ctx.checkpoint_id if live_ctx else jid
-                resumed_from = live_ctx.resumed_from_job_id if live_ctx else None
+                ckpt_id = live_ctx.checkpoint_id if live_ctx else (db_ckpt or jid)
+                resumed_from = live_ctx.resumed_from_job_id if live_ctx else db_resumed
             d["checkpoint_id"] = ckpt_id
             d["resumed_from_job_id"] = resumed_from
-            d["can_resume"] = self.can_resume_job(jid, status=d.get("status"))
+            d["can_resume"] = self.can_resume_job(jid, status=d.get("status"), checkpoint_id=ckpt_id)
             d["checkpoint_summary"] = load_job_checkpoint_summary(ckpt_id) if d["can_resume"] else None
             result.append(d)
         return result

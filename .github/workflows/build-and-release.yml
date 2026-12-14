@@ -98,6 +98,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pyinstaller pillow
 
+      - name: Stamp Release Build Info
+        env:
+          RELEASE_VERSION: ${{ needs.build-frontend.outputs.release_version }}
+          GITHUB_SHA_SHORT: ${{ github.sha }}
+        run: |
+          python -c "import json, os, pathlib; v=os.environ['RELEASE_VERSION']; s=os.environ['GITHUB_SHA_SHORT'][:8]; pathlib.Path('backend/core/_build_info.json').write_text(json.dumps({'version': v, 'build_id': f'{v}-{s}'}, indent=2) + '\n', encoding='utf-8')"
+
       - name: Build Standalone Linux Executable with PyInstaller
         run: |
           pyinstaller --noconfirm --clean \
@@ -114,6 +121,7 @@ jobs:
             --hidden-import "paramiko" \
             --hidden-import "_cffi_backend" \
             --add-data "frontend/dist:frontend/dist" \
+            --add-data "backend/core/_build_info.json:backend/core" \
             --add-data "backend/modules/interop/Resources:backend/modules/interop/Resources" \
             --add-data "backend/modules/hmis/templates:backend/modules/hmis/templates" \
             --add-data "backend/modules/hmis/rep:backend/modules/hmis/rep" \
@@ -190,6 +198,14 @@ jobs:
           img.save('icon.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
           print("Icon generated successfully")
 
+      - name: Stamp Release Build Info
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.build-frontend.outputs.release_version }}
+          GITHUB_SHA_SHORT: ${{ github.sha }}
+        run: |
+          python -c "import json, os, pathlib; v=os.environ['RELEASE_VERSION']; s=os.environ['GITHUB_SHA_SHORT'][:8]; pathlib.Path('backend/core/_build_info.json').write_text(json.dumps({'version': v, 'build_id': f'{v}-{s}'}, indent=2) + '\n', encoding='utf-8')"
+
       - name: Build Standalone Windows Executable with PyInstaller
         shell: pwsh
         run: |
@@ -217,6 +233,7 @@ jobs:
             --exclude-module IPython `
             --add-data "icon.ico;." `
             --add-data "frontend/dist;frontend/dist" `
+            --add-data "backend/core/_build_info.json;backend/core" `
             --add-data "backend/modules/interop/Resources;backend/modules/interop/Resources" `
             --add-data "backend/modules/hmis/templates;backend/modules/hmis/templates" `
             --add-data "backend/modules/hmis/rep;backend/modules/hmis/rep" `

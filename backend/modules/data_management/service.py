@@ -294,20 +294,36 @@ def run_dhis2_sync_worker(
                 else:
                     maternal_cnt += pcnt
         mode_tag = "[DRY RUN] " if dry_run else ""
-        ctx.update_progress(
-            progress=100,
-            total=max(total_teis, synced_ok + failed_cnt),
-            success_count=synced_ok,
-            fail_count=failed_cnt,
-            message=(
-                f"{mode_tag}DHIS2 Sync complete: {synced_ok} patients synced "
-                f"({newborn_cnt} newborns, {maternal_cnt} maternal/other), {failed_cnt} failed."
-            ),
-        )
-        ctx.status = "completed"
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"{mode_tag}DHIS2 Sync canceled ({synced_ok} synced — checkpoint saved for resume)."
+        elif not dry_run and failed_cnt > 0:
+            ctx.update_progress(
+                progress=99,
+                total=max(total_teis, synced_ok + failed_cnt),
+                success_count=synced_ok,
+                fail_count=failed_cnt,
+                message=(
+                    f"{mode_tag}DHIS2 Sync finished with {failed_cnt} failure(s) "
+                    f"({synced_ok} synced — click Resume to retry remaining items)."
+                ),
+            )
+            ctx.status = "failed"
+        else:
+            ctx.update_progress(
+                progress=100,
+                total=max(total_teis, synced_ok + failed_cnt),
+                success_count=synced_ok,
+                fail_count=failed_cnt,
+                message=(
+                    f"{mode_tag}DHIS2 Sync complete: {synced_ok} patients synced "
+                    f"({newborn_cnt} newborns, {maternal_cnt} maternal/other), {failed_cnt} failed."
+                ),
+            )
+            ctx.status = "completed"
         try:
             from backend.modules.data_management.scheduler import _derive_effective_dm_status, sync_dhis2_schedule_last_status
-            sync_dhis2_schedule_last_status(ctx.job_id, _derive_effective_dm_status("completed", synced_ok, failed_cnt))
+            sync_dhis2_schedule_last_status(ctx.job_id, _derive_effective_dm_status(ctx.status, synced_ok, failed_cnt))
         except Exception:
             pass
     except Exception as e:
@@ -403,10 +419,12 @@ def run_data_export_worker(
             status_filter=status_filter,
             event_status_filter=event_status_filter,
             program_id=program_id,
-            display_mode=normalized_display_mode,
         )
         records = int(res.get("records", 0) or 0) if isinstance(res, dict) else 0
-        if records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Export canceled ({program_name} — checkpoint saved for resume)."
+        elif records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):
             ctx.update_progress(
                 progress=100,
                 total=0,
@@ -567,10 +585,14 @@ def run_redcap_import_worker(
                 message=f"Sync complete: {record_count} records uploaded to REDCap.",
             )
         ctx.log("=================================================================")
-        ctx.status = "completed"
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "DHIS2 to REDCap sync canceled (checkpoint saved for resume)."
+        else:
+            ctx.status = "completed"
         try:
             from backend.modules.data_management.scheduler import sync_dhis2_schedule_last_status
-            sync_dhis2_schedule_last_status(ctx.job_id, "completed")
+            sync_dhis2_schedule_last_status(ctx.job_id, ctx.status)
         except Exception:
             pass
     except Exception as e:
@@ -677,7 +699,17 @@ def run_csv_import_worker(
                 message=f"Import complete: {res.get('successes', 0)} succeeded, {res.get('failures', 0)} failed.",
             )
         ctx.log("=================================================================")
-        ctx.status = "completed"
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "DHIS2 CSV import canceled (checkpoint saved for resume)."
+        elif not dry_run and int(res.get("failures", 0) or 0) > 0:
+            ctx.status = "failed"
+            ctx.message = (
+                f"Import finished with {res.get('failures', 0)} failed TEI(s) "
+                f"({res.get('successes', 0)} succeeded — click Resume to retry failed TEIs)."
+            )
+        else:
+            ctx.status = "completed"
     except Exception as e:
         ctx.add_error(f"DHIS2 Tracker Data Import failed: {str(e)}")
         ctx.status = "failed"
@@ -773,7 +805,10 @@ def run_analysis_export_worker(
             display_mode=normalized_display_mode,
         )
         records = res.get("records", 0) if isinstance(res, dict) else 0
-        if records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Analysis export canceled ({program_name} — checkpoint saved for resume)."
+        elif records == 0 or (isinstance(res, dict) and res.get("status") == "no_data"):
             ctx.update_progress(100, 100, "Export completed: 0 records found matching the specified filters.")
             ctx.status = "completed"
         else:
@@ -1002,19 +1037,34 @@ def run_ncf_nid_sync_worker(
 
         ctx.set_result_file(str(report_file))
         total_items = res.get("total", final_counters["updated"] + final_counters["created"] + final_counters["skipped"] + final_counters["errors"])
-        ctx.update_progress(
-            progress=100,
-            total=total_items,
-            success_count=final_counters["updated"] + final_counters["created"],
-            fail_count=final_counters["errors"],
-            message=f"NCF-NID sync finished. Updated: {final_counters['updated']}, Created: {final_counters['created']}, Skipped: {final_counters['skipped']}, Errors: {final_counters['errors']}",
-        )
-        ctx.status = "completed"
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = (
+                f"NCF-NID sync canceled (Updated: {final_counters['updated']}, Created: {final_counters['created']} — click Resume to continue)."
+            )
+        elif not dry_run and final_counters["errors"] > 0:
+            ctx.update_progress(
+                progress=99,
+                total=total_items,
+                success_count=final_counters["updated"] + final_counters["created"],
+                fail_count=final_counters["errors"],
+                message=f"NCF-NID sync finished with {final_counters['errors']} error(s) (Updated: {final_counters['updated']}, Created: {final_counters['created']} — click Resume to retry).",
+            )
+            ctx.status = "failed"
+        else:
+            ctx.update_progress(
+                progress=100,
+                total=total_items,
+                success_count=final_counters["updated"] + final_counters["created"],
+                fail_count=final_counters["errors"],
+                message=f"NCF-NID sync finished. Updated: {final_counters['updated']}, Created: {final_counters['created']}, Skipped: {final_counters['skipped']}, Errors: {final_counters['errors']}",
+            )
+            ctx.status = "completed"
         try:
             from backend.modules.data_management.scheduler import _derive_effective_dm_status, sync_dhis2_schedule_last_status
             sync_dhis2_schedule_last_status(
                 ctx.job_id,
-                _derive_effective_dm_status("completed", final_counters["updated"] + final_counters["created"], final_counters["errors"]),
+                _derive_effective_dm_status(ctx.status, final_counters["updated"] + final_counters["created"], final_counters["errors"]),
             )
         except Exception:
             pass
@@ -1159,14 +1209,27 @@ def run_mother_neonate_linker_worker(
         failures = res.get("failed", 0)
         total_proc = res.get("total", 0)
 
-        ctx.update_progress(
-            progress=100,
-            total=total_proc,
-            message=f"Linking completed: {res.get('linked', 0)} newly linked, {res.get('already_linked', 0)} already linked, {failures} failed, {res.get('unmatched', 0)} unmatched.",
-            success_count=successes,
-            fail_count=failures,
-        )
-        ctx.status = "completed"
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Mother-Neonate linking canceled ({successes} linked — click Resume to continue)."
+        elif not dry_run and failures > 0:
+            ctx.update_progress(
+                progress=99,
+                total=total_proc,
+                message=f"Linking finished with {failures} failure(s) ({res.get('linked', 0)} newly linked — click Resume to retry).",
+                success_count=successes,
+                fail_count=failures,
+            )
+            ctx.status = "failed"
+        else:
+            ctx.update_progress(
+                progress=100,
+                total=total_proc,
+                message=f"Linking completed: {res.get('linked', 0)} newly linked, {res.get('already_linked', 0)} already linked, {failures} failed, {res.get('unmatched', 0)} unmatched.",
+                success_count=successes,
+                fail_count=failures,
+            )
+            ctx.status = "completed"
     except Exception as e:
         ctx.add_error(f"Mother-Neonate linking failed: {str(e)}")
         ctx.status = "failed"

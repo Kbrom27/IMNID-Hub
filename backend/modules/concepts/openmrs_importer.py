@@ -313,7 +313,7 @@ def run_concept_import(
     if ckpt:
         cached_names = ckpt.load_records("o3_import_name_cache")
         for rec in cached_names:
-            if isinstance(rec, dict) and "k" in rec:
+            if isinstance(rec, dict) and "k" in rec and rec.get("v"):
                 name_cache[rec["k"]] = rec.get("v")
         prev_results = ckpt.load_records("o3_import_results")
         if prev_results:
@@ -321,7 +321,7 @@ def run_concept_import(
         prev_counters = (ckpt.get_state().get("counters") or {})
         created = int(prev_counters.get("created", 0))
         reused = int(prev_counters.get("reused", 0))
-        failed = int(prev_counters.get("failed", 0))
+        failed = 0  # Only count failures from this attempt so retried items aren't double-counted
         ambiguous = int(prev_counters.get("ambiguous", 0))
         done_p1 = ckpt.done_count("o3_import_p1")
         if done_p1 > 0:
@@ -332,7 +332,7 @@ def run_concept_import(
 
     def _cache_name(key: str, val: Optional[str]) -> None:
         name_cache[key] = val
-        if ckpt:
+        if ckpt and val:
             ckpt.append_records("o3_import_name_cache", [{"k": key, "v": val}])
 
     def resolve_name(name: str) -> Optional[str]:
@@ -357,9 +357,10 @@ def run_concept_import(
             return
         if row is not None:
             ckpt.append_records("o3_import_results", [row])
+        actual_done = max(done_items, ckpt.done_count("o3_import_p1") + ckpt.done_count("o3_import_p3"))
         ckpt.save_state(
             stage=stage,
-            items_done=done_items,
+            items_done=actual_done,
             total=total,
             counters={
                 "created": created,

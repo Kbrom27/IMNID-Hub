@@ -20,7 +20,13 @@ from backend.core.permissions import (
     infer_module_from_path,
     normalize_module_permissions,
 )
-from backend.core.security import verify_password, create_access_token, decode_access_token
+from backend.core.security import (
+    verify_password,
+    create_access_token,
+    decode_access_token,
+    decode_access_token_with_reason,
+)
+from backend.core.version import get_app_version, get_build_id
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -75,8 +81,13 @@ def get_current_user(
         raw_token = token
 
     if raw_token:
-        payload = decode_access_token(raw_token)
+        payload, err_reason = decode_access_token_with_reason(raw_token)
         if not payload:
+            if err_reason == "version_mismatch":
+                raise HTTPException(
+                    status_code=401,
+                    detail=f"IMNID Hub was updated to {get_app_version()}. Please sign in again.",
+                )
             raise HTTPException(status_code=401, detail="Session expired or invalid token")
         enriched = dict(payload)
         live = get_live_user_auth_state(enriched.get("id"), enriched.get("username"))
@@ -267,7 +278,11 @@ def change_password(req: ChangePasswordRequest, current_user: Dict[str, Any] = D
 
 @router.get("/me")
 def get_me(user: Dict[str, Any] = Depends(get_current_user)):
-    return {"user": user}
+    return {
+        "user": user,
+        "app_version": get_app_version(),
+        "build_id": get_build_id(),
+    }
 
 @router.post("/refresh", response_model=LoginResponse)
 def refresh_token(current_user: Dict[str, Any] = Depends(get_current_user)):

@@ -1928,6 +1928,13 @@ def execute_api(plan: Plan, api: ApiClient, state: State, maps: Dict[str, Dict[s
     order = plan.execution_order()
     res = ExecResult()
     since_pause = 0
+    already_planned = sum(1 for rec in order if state.by_name.get(norm(rec.final_name)))
+    if already_planned > 0:
+        say(
+            "  resuming from checkpoint: %d / %d concept(s) already created in previous run(s); %d remaining"
+            % (already_planned, len(order), max(0, len(order) - already_planned))
+        )
+        say("  created %d / %d (%d resumed + 0 new)" % (already_planned, len(order), already_planned))
     for i, r in enumerate(order, 1):
         if CANCEL_HOOK and CANCEL_HOOK():
             raise StopRun("Job canceled by user.")
@@ -1976,13 +1983,34 @@ def execute_api(plan: Plan, api: ApiClient, state: State, maps: Dict[str, Dict[s
             _post_create_numeric(r, api, res)
             since_pause += 1
             if i % 25 == 0 or i == len(order):
-                say("  created %d / %d" % (res.created, len(order)))
+                done_total = res.already + res.created
+                if res.already > 0:
+                    say("  created %d / %d (%d resumed + %d new)" % (done_total, len(order), res.already, res.created))
+                else:
+                    say("  created %d / %d" % (done_total, len(order)))
             if since_pause >= batch_size:
                 since_pause = 0
                 sleep(batch_pause_s)
             continue
         text = (resp.text or "").lower()
         if resp.status in (400, 409, 500):
+            # Before re-planning/renaming, verify whether our own planned UUID was already
+            # committed right before an earlier crash/disconnect before state.add() flushed.
+            try:
+                chk_own = api.get("/concept/%s?v=custom:(uuid,name:(name))" % r.final_uuid)
+            except Exception:  # noqa: BLE001
+                chk_own = Resp(0)
+            if chk_own.status == 200:
+                r.created_uuid = r.final_uuid
+                r.exec_status = "ALREADY"
+                res.already += 1
+                state.add({"record": r.rid, "kind": r.kind, "orig_uuid": r.row.uuid,
+                           "orig_name": r.row.name, "final_uuid": r.final_uuid,
+                           "final_name": r.final_name, "datatype": r.dtype, "action": r.action,
+                           "note": "recovered existing planned UUID on resume"})
+                _xlog(res, "INFO", "RECOVERED_ON_RESUME", r,
+                      "concept already existed on server with planned UUID %s; recorded in state file" % r.final_uuid)
+                continue
             if _is_duplicate_name_error(text):
                 res.replan_name = norm(r.final_name)
                 detail = (
@@ -2876,7 +2904,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not (args.apply and args.mode == "api"):
             break
         assert api is not None
-        say("Creating %d concept(s) through the API ..." % len(plan.execution_order()))
+        exec_order = plan.execution_order()
+        already_in_state = sum(1 for rec in exec_order if state.by_name.get(norm(rec.final_name)))
+        if already_in_state > 0:
+            say(
+                "Creating %d concept(s) through the API (%d already created earlier, %d remaining) ..."
+                % (len(exec_order), already_in_state, max(0, len(exec_order) - already_in_state))
+            )
+        else:
+            say("Creating %d concept(s) through the API ..." % len(exec_order))
         try:
             exec_res = execute_api(plan, api, state, maps, args.batch_size, args.batch_pause_s)
         except StopRun as exc:

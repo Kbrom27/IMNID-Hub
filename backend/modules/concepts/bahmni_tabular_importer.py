@@ -978,6 +978,7 @@ def run_tabular_import(
     existing_fc_text: Optional[str] = None,
     existing_custom_control_js: Optional[str] = None,
     config_source_description: str = "",
+    state_file: Optional[str] = None,
     log_fn: Optional[Callable[[str], None]] = None,
     cancel_fn: Optional[Callable[[], bool]] = None,
 ) -> TabularImportResult:
@@ -1017,7 +1018,7 @@ def run_tabular_import(
     exec_logs: List[Dict[str, str]] = []
     api: Optional[bci.ApiClient] = None
     export: Optional[bci.ServerExport] = None
-    state_path = os.path.join(out_dir, "import_state.jsonl")
+    state_path = state_file or os.path.join(out_dir, "import_state.jsonl")
     state = bci.State(state_path)
 
     prev_say = bci.SAY_HOOK

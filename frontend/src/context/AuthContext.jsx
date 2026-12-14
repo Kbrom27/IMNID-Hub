@@ -12,17 +12,50 @@ const AuthContext = createContext(null);
 // 10 minutes of user inactivity timeout; warn 60 seconds prior
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
 const WARNING_THRESHOLD_MS = 60 * 1000;
+const CURRENT_APP_VERSION =
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? String(__APP_VERSION__) : 'dev';
+
+function clearStoredSession(reason) {
+  localStorage.removeItem('imnid_token');
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('token');
+  localStorage.removeItem('imnid_user');
+  localStorage.removeItem('imnid_last_activity');
+  localStorage.removeItem('imnid_app_version');
+  if (reason) {
+    localStorage.setItem('imnid_session_reason', reason);
+  } else {
+    localStorage.removeItem('imnid_session_reason');
+  }
+}
+
+function readInitialSession() {
+  const savedToken = localStorage.getItem('imnid_token');
+  if (!savedToken) {
+    return { token: null, user: null };
+  }
+  const savedVer = localStorage.getItem('imnid_app_version');
+  // Invalidate any session persisted by an older IMNID Hub release (or missing version stamp)
+  if (savedVer !== CURRENT_APP_VERSION) {
+    clearStoredSession(
+      `IMNID Hub was updated to ${CURRENT_APP_VERSION}. Please sign in again.`
+    );
+    return { token: null, user: null };
+  }
+  let parsedUser = null;
+  try {
+    const rawUser = localStorage.getItem('imnid_user');
+    parsedUser = rawUser ? JSON.parse(rawUser) : null;
+  } catch {
+    parsedUser = null;
+  }
+  return { token: savedToken, user: parsedUser };
+}
 
 export const AuthProvider = ({ children }) => {
-  const [token, setToken] = useState(() => localStorage.getItem('imnid_token'));
-  const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem('imnid_user');
-    try {
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const initialSession = useMemo(() => readInitialSession(), []);
+  const [token, setToken] = useState(() => initialSession.token);
+  const [user, setUser] = useState(() => initialSession.user);
   const [loading, setLoading] = useState(true);
   const [sessionWarningSeconds, setSessionWarningSeconds] = useState(null);
   const [activePathname, setActivePathname] = useState('/');
@@ -35,14 +68,7 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
     setSessionWarningSeconds(null);
     warningActiveRef.current = false;
-    localStorage.removeItem('imnid_token');
-    localStorage.removeItem('imnid_user');
-    localStorage.removeItem('imnid_last_activity');
-    if (reason) {
-      localStorage.setItem('imnid_session_reason', reason);
-    } else {
-      localStorage.removeItem('imnid_session_reason');
-    }
+    clearStoredSession(reason);
   }, []);
 
   // Global 401 response interceptor for authenticated /api/* requests
@@ -56,7 +82,17 @@ export const AuthProvider = ({ children }) => {
         const isAuthEndpoint =
           reqUrl.includes('/api/auth/login') || reqUrl.includes('/api/auth/change-password');
         if (reqUrl.includes('/api/') && !isAuthEndpoint) {
-          logout('Your session has expired or been revoked. Please sign in again.');
+          let detailMsg = 'Your session has expired or been revoked. Please sign in again.';
+          try {
+            const cloned = response.clone();
+            const body = await cloned.json();
+            if (body?.detail && typeof body.detail === 'string') {
+              detailMsg = body.detail;
+            }
+          } catch {
+            // keep default message
+          }
+          logout(detailMsg);
         }
       }
       return response;
@@ -87,6 +123,7 @@ export const AuthProvider = ({ children }) => {
         if (data?.access_token) {
           setToken(data.access_token);
           localStorage.setItem('imnid_token', data.access_token);
+          localStorage.setItem('imnid_app_version', CURRENT_APP_VERSION);
         }
       }
     } catch {
@@ -99,16 +136,30 @@ export const AuthProvider = ({ children }) => {
       fetch('/api/auth/me', {
         headers: { 'Authorization': `Bearer ${token}` }
       })
-        .then(res => {
-          if (!res.ok) throw new Error('Unauthorized');
+        .then(async (res) => {
+          if (!res.ok) {
+            let reason = null;
+            try {
+              const errBody = await res.json();
+              if (errBody?.detail && typeof errBody.detail === 'string') {
+                reason = errBody.detail;
+              }
+            } catch {
+              // ignore parse failure
+            }
+            const err = new Error('Unauthorized');
+            err.sessionReason = reason;
+            throw err;
+          }
           return res.json();
         })
         .then(data => {
           setUser(data.user);
           localStorage.setItem('imnid_user', JSON.stringify(data.user));
+          localStorage.setItem('imnid_app_version', CURRENT_APP_VERSION);
         })
-        .catch(() => {
-          logout();
+        .catch((err) => {
+          logout(err?.sessionReason || undefined);
         })
         .finally(() => setLoading(false));
     } else {
@@ -172,6 +223,7 @@ export const AuthProvider = ({ children }) => {
             if (data?.access_token) {
               setToken(data.access_token);
               localStorage.setItem('imnid_token', data.access_token);
+              localStorage.setItem('imnid_app_version', CURRENT_APP_VERSION);
             }
           })
           .catch(() => {});
@@ -203,6 +255,7 @@ export const AuthProvider = ({ children }) => {
     localStorage.setItem('imnid_token', data.access_token);
     localStorage.setItem('imnid_user', JSON.stringify(data.user));
     localStorage.setItem('imnid_last_activity', Date.now().toString());
+    localStorage.setItem('imnid_app_version', CURRENT_APP_VERSION);
     localStorage.removeItem('imnid_session_reason');
     return data;
   };

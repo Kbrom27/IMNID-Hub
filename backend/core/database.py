@@ -203,7 +203,27 @@ def init_db():
         result_file TEXT,
         created_at TEXT NOT NULL,
         started_at TEXT,
-        completed_at TEXT
+        completed_at TEXT,
+        checkpoint_id TEXT DEFAULT '',
+        resumed_from_job_id TEXT DEFAULT ''
+    );
+    """
+    )
+
+    for _job_col_ddl in (
+        "ALTER TABLE jobs ADD COLUMN checkpoint_id TEXT DEFAULT ''",
+        "ALTER TABLE jobs ADD COLUMN resumed_from_job_id TEXT DEFAULT ''",
+    ):
+        try:
+            cursor.execute(_job_col_ddl)
+        except Exception:
+            pass
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS app_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
     );
     """
     )

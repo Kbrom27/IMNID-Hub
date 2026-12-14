@@ -164,9 +164,8 @@ def export_concept_set(
         uuid_val = queue.pop(0)
         if uuid_val in seen_uuids:
             continue
-        seen_uuids.add(uuid_val)
 
-        prog(len(seen_uuids), len(seen_uuids) + len(queue), f"Exporting: {uuid_val}")
+        prog(len(seen_uuids), len(seen_uuids) + len(queue) + 1, f"Exporting: {uuid_val}")
         try:
             r = client.session.get(
                 client._url(f"/ws/rest/v1/concept/{uuid_val}"),
@@ -176,8 +175,21 @@ def export_concept_set(
             r.raise_for_status()
             data = r.json()
         except Exception as e:
-            log(f"Failed to fetch {uuid_val}: {error_detail(e)}")
-            continue
+            err_msg = f"Failed to fetch {uuid_val}: {error_detail(e)}"
+            log(err_msg)
+            # Re-queue failed UUID and persist checkpoint before aborting so Resume retries it
+            queue.insert(0, uuid_val)
+            if ckpt:
+                ckpt.save_state(
+                    stage="export_concept_set",
+                    namespace="set_export",
+                    cursor={"seen_uuids": list(seen_uuids), "queue": queue},
+                    items_done=len(seen_uuids),
+                    total=len(seen_uuids) + len(queue),
+                )
+            raise RuntimeError(err_msg) from e
+
+        seen_uuids.add(uuid_val)
 
         fsn = data.get("display") or uuid_val
         is_set = bool(data.get("set"))

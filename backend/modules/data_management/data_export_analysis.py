@@ -630,12 +630,15 @@ class DataExportPage:
 
         max_workers = min(8, total_ous)
         self.log(f"Fetching across {total_ous} organisation units using {max_workers} parallel workers...")
+        active_ckpt = get_active_checkpoint()
 
         def fetch_ou(ou_item):
-            ou_id = ou_item.get('id') if isinstance(ou_item, dict) else ou_item
-            ou_name = self.org_units_name_by_id.get(ou_id) or (ou_item.get('name') if isinstance(ou_item, dict) else ou_id)
-            items = self._fetch_ou_teis(base, ou_id, ou_name, start_date=start_date, end_date=end_date)
-            return ou_id, items
+            from backend.core.jobs.resume import active_checkpoint_context
+            with active_checkpoint_context(active_ckpt):
+                ou_id = ou_item.get('id') if isinstance(ou_item, dict) else ou_item
+                ou_name = self.org_units_name_by_id.get(ou_id) or (ou_item.get('name') if isinstance(ou_item, dict) else ou_id)
+                items = self._fetch_ou_teis(base, ou_id, ou_name, start_date=start_date, end_date=end_date)
+                return ou_id, items
 
         res_teis = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -962,7 +965,8 @@ class DataExportPage:
 
         return self._run_export_worker(
             base_url, user, pw, program_name, program_id, ou_mode, ou_ids_to_use,
-            start, end, out_path, status_flt, event_status_flt
+            start, end, out_path, status_flt, event_status_flt,
+            display_mode=normalized_display_mode,
         )
 
     def _export(self):
@@ -980,10 +984,12 @@ class DataExportPage:
             event_status_filter=self.event_status_var.get(),
         )
 
-    def _run_export_worker(self, base_url, user, pw, program_name, program_id, ou_mode, ou_ids, start, end, out_path, status_filter, event_status_filter):
+    def _run_export_worker(self, base_url, user, pw, program_name, program_id, ou_mode, ou_ids, start, end, out_path, status_filter, event_status_filter, display_mode="label"):
+        normalized_display_mode = "code" if str(display_mode or "").strip().lower() == "code" else "label"
         try:
             self.log(f"Connecting to: {base_url}")
             self.log(f"Program selected: {program_name} (ID: {program_id})")
+            self.log(f"Data elements & options mode: {normalized_display_mode}")
             self.log(f"De-identification: Excluding patient name fields")
             
             # Log which fields will be excluded for this program

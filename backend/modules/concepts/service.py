@@ -223,10 +223,17 @@ def run_concept_import_worker(
         ctx.artifacts["reused"] = res["reused"]
         ctx.artifacts["failed"] = res["failed"]
         ctx.artifacts["output_report"] = str(report_path)
-        ctx.update_progress(
-            progress=100,
-            message=f"Import completed: {res['created']} created, {res['reused']} reused, {res['failed']} failed.",
-        )
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Import canceled ({res['created']} created, {res['reused']} reused — checkpoint saved for resume)."
+        elif not dry_run and int(res.get("failed") or 0) > 0:
+            ctx.status = "failed"
+            ctx.message = f"Import finished with {res['failed']} failed item(s) ({res['created']} created, {res['reused']} reused — click Resume to retry failed items)."
+        else:
+            ctx.update_progress(
+                progress=100,
+                message=f"Import completed: {res['created']} created, {res['reused']} reused, {res['failed']} failed.",
+            )
     except Exception as e:
         ctx.add_error(f"Import failed: {str(e)}")
         ctx.status = "failed"
@@ -526,10 +533,17 @@ def run_bulk_folder_import_worker(
         ctx.set_result_file(str(report_path))
         ctx.artifacts.update(res)
         ctx.artifacts["output_report"] = str(report_path)
-        ctx.update_progress(
-            progress=100,
-            message=f"Bulk import finished: {res.get('created', 0)} created, {res.get('reused', 0)} reused, {res.get('failed', 0)} failed.",
-        )
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Bulk import canceled ({res.get('created', 0)} created, {res.get('reused', 0)} reused — checkpoint saved for resume)."
+        elif not dry_run and int(res.get("failed") or 0) > 0:
+            ctx.status = "failed"
+            ctx.message = f"Bulk import finished with {res.get('failed', 0)} failed item(s) (click Resume to retry remaining items)."
+        else:
+            ctx.update_progress(
+                progress=100,
+                message=f"Bulk import finished: {res.get('created', 0)} created, {res.get('reused', 0)} reused, {res.get('failed', 0)} failed.",
+            )
     except Exception as e:
         ctx.add_error(f"Bulk folder import failed: {str(e)}")
         ctx.status = "failed"
@@ -929,10 +943,17 @@ def run_import_form_schemas_worker(
             is_canceled_fn=lambda: ctx.is_canceled(),
         )
         ctx.artifacts.update(res)
-        ctx.update_progress(
-            progress=100,
-            message=f"Imported {res['imported']} schemas, {res['failed']} failed.",
-        )
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Form schema import canceled ({res['imported']} imported — checkpoint saved for resume)."
+        elif not dry_run and int(res.get("failed") or 0) > 0:
+            ctx.status = "failed"
+            ctx.message = f"Imported {res['imported']} schemas, {res['failed']} failed (click Resume to retry failed schemas)."
+        else:
+            ctx.update_progress(
+                progress=100,
+                message=f"Imported {res['imported']} schemas, {res['failed']} failed.",
+            )
     except Exception as e:
         ctx.add_error(f"Import form schemas failed: {str(e)}")
         ctx.status = "failed"
@@ -980,13 +1001,20 @@ def run_concept_drug_import_worker(
         ctx.artifacts["skipped"] = res["skipped"]
         ctx.artifacts["failed"] = res["failed"]
         ctx.artifacts["output_report"] = str(report_path)
-        ctx.update_progress(
-            progress=100,
-            message=(
-                f"Completed: {res['created']} created, {res['dry_run_ok']} dry-run ok, "
-                f"{res['skipped']} skipped, {res['failed']} failed."
-            ),
-        )
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Drug import canceled ({res['created']} created — checkpoint saved for resume)."
+        elif not dry_run and int(res.get("failed") or 0) > 0:
+            ctx.status = "failed"
+            ctx.message = f"Drug import finished with {res['failed']} failed item(s) (click Resume to retry failed items)."
+        else:
+            ctx.update_progress(
+                progress=100,
+                message=(
+                    f"Completed: {res['created']} created, {res['dry_run_ok']} dry-run ok, "
+                    f"{res['skipped']} skipped, {res['failed']} failed."
+                ),
+            )
     except Exception as e:
         ctx.add_error(f"Drug import failed: {str(e)}")
         ctx.status = "failed"
@@ -1479,8 +1507,16 @@ def run_legacy21_bulk_import_worker(
     # skips every concept already created on the server without altering CM-13 logic.
     ctx.checkpoint.dir_path.mkdir(parents=True, exist_ok=True)
     cm13_state_path = ctx.checkpoint.dir_path / "cm13_import_state.jsonl"
+    prior_state_count = 0
     if cm13_state_path.is_file() and cm13_state_path.stat().st_size > 0:
-        ctx.log(f"Resuming CM-13 bulk import using saved state checkpoint: {cm13_state_path.name}")
+        try:
+            prior_state_count = sum(1 for ln in cm13_state_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+        except Exception:
+            prior_state_count = 0
+        ctx.log(
+            f"Resuming CM-13 bulk import using saved state checkpoint ({prior_state_count} concept(s) already created) — "
+            "keeping the original server snapshot so the deterministic plan matches and all completed concepts are skipped."
+        )
 
     # Build command arguments for importer
     argv = [
@@ -1513,7 +1549,7 @@ def run_legacy21_bulk_import_worker(
     argv.append("--insecure")
 
     # Attach live hooks with real progress tracking across phases and concept creation
-    bci_state = {"pct": 10}
+    bci_state = {"pct": 10, "done": prior_state_count}
     _created_re = re.compile(r"created\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
 
     def _bci_say_hook(msg: str) -> None:
@@ -1523,7 +1559,8 @@ def run_legacy21_bulk_import_worker(
             return
         m = _created_re.search(text)
         if m:
-            done_c, total_c = int(m.group(1)), int(m.group(2))
+            done_c, total_c = max(bci_state["done"], int(m.group(1))), int(m.group(2))
+            bci_state["done"] = done_c
             pct = 35 + int(round((done_c / max(total_c, 1)) * 43))
             bci_state["pct"] = max(bci_state["pct"], min(78, pct))
             ctx.checkpoint.save_state(
@@ -1940,10 +1977,36 @@ def run_legacy21_bulk_import_worker(
             except Exception:
                 pass
 
+        # Keep checkpoint items_done synced with exact durable state file count
+        if cm13_state_path.is_file():
+            try:
+                exact_done = sum(1 for ln in cm13_state_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+                if exact_done > bci_state["done"]:
+                    bci_state["done"] = exact_done
+                    cur_st = ctx.checkpoint.get_state()
+                    ctx.checkpoint.save_state(
+                        stage="cm13_bulk_import",
+                        items_done=exact_done,
+                        total=max(int(cur_st.get("total") or 0), int(ctx.total or 0)),
+                    )
+            except Exception:
+                pass
+
         ssh_dep = ctx.artifacts.get("ssh_deployment")
-        if exit_code == 2:
+        summary_txt = str(ctx.artifacts.get("summary") or "")
+        exec_has_failures = bool(
+            apply
+            and re.search(r"Execution:.*?\bfailed=([1-9]\d*)|\bskipped\s*\(dependency failed\)=([1-9]\d*)", summary_txt)
+        )
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = f"Bulk import canceled ({bci_state['done']} concept(s) saved in checkpoint — click Resume to continue)."
+        elif exit_code == 2:
             ctx.status = "failed"
             ctx.message = last_error or "Bulk import stopped due to error or cancellation."
+        elif exit_code == 1 and exec_has_failures:
+            ctx.status = "failed"
+            ctx.message = "Import finished with failed/skipped concepts (checkpoint preserved — click Resume to retry remaining items)."
         elif exit_code == 1:
             msg = "Import finished with plan warnings or skipped items (see conflicts_and_errors.csv)."
             if ssh_dep and ssh_dep.get("ok"):
@@ -2924,7 +2987,18 @@ def run_legacy21_tabular_import_worker(
                 ctx.log(f"WARNING: SSH config pre-fetch failed ({f_exc}); will fall back to HTTP(S) config fetch.")
 
         # 5. Execute CM-17 Tabular Importer pipeline
-        prog_state = {"pct": 18}
+        ctx.checkpoint.dir_path.mkdir(parents=True, exist_ok=True)
+        cm17_state_ckpt = ctx.checkpoint.dir_path / "cm17_import_state.jsonl"
+        local_tab_state = job_dest_dir / "import_state.jsonl"
+        prior_cm17_done = 0
+        if cm17_state_ckpt.is_file() and cm17_state_ckpt.stat().st_size > 0:
+            try:
+                prior_cm17_done = sum(1 for ln in cm17_state_ckpt.read_text(encoding="utf-8").splitlines() if ln.strip())
+            except Exception:
+                prior_cm17_done = 0
+            ctx.log(f"Resuming CM-17 tabular import using saved state checkpoint ({prior_cm17_done} concept(s) already created).")
+
+        prog_state = {"pct": 18, "done": prior_cm17_done}
         _created_re = re.compile(r"created\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
 
         def _tab_log(msg: str) -> None:
@@ -2932,7 +3006,8 @@ def run_legacy21_tabular_import_worker(
             text = str(msg or "").strip()
             m = _created_re.search(text)
             if m:
-                done_c, total_c = int(m.group(1)), int(m.group(2))
+                done_c, total_c = max(prog_state["done"], int(m.group(1))), int(m.group(2))
+                prog_state["done"] = done_c
                 pct = 32 + int(round((done_c / max(total_c, 1)) * 42))
                 prog_state["pct"] = max(prog_state["pct"], min(74, pct))
                 ctx.checkpoint.save_state(
@@ -2958,12 +3033,6 @@ def run_legacy21_tabular_import_worker(
                 ctx.update_progress(prog_state["pct"], 100, text, log_update=False)
 
         ctx.update_progress(18, 100, "Running tabular concept & dashboard config pipeline...")
-        ctx.checkpoint.dir_path.mkdir(parents=True, exist_ok=True)
-        cm17_state_ckpt = ctx.checkpoint.dir_path / "cm17_import_state.jsonl"
-        local_tab_state = job_dest_dir / "import_state.jsonl"
-        if cm17_state_ckpt.is_file() and cm17_state_ckpt.stat().st_size > 0:
-            shutil.copy2(cm17_state_ckpt, local_tab_state)
-            ctx.log("Resuming CM-17 tabular import using saved state checkpoint.")
         try:
             t_res = run_tabular_import(
                 folder=str(folder_candidate),
@@ -2991,13 +3060,14 @@ def run_legacy21_tabular_import_worker(
                 existing_fc_text=existing_fc_text,
                 existing_custom_control_js=existing_cdc_js,
                 config_source_description=config_source_desc,
+                state_file=str(cm17_state_ckpt),
                 log_fn=_tab_log,
                 cancel_fn=lambda: ctx.is_canceled(),
             )
         finally:
-            if local_tab_state.is_file():
+            if cm17_state_ckpt.is_file():
                 try:
-                    shutil.copy2(local_tab_state, cm17_state_ckpt)
+                    shutil.copy2(cm17_state_ckpt, local_tab_state)
                 except Exception:
                     pass
 
@@ -3186,7 +3256,10 @@ def run_legacy21_tabular_import_worker(
                 pass
 
         ssh_dep = ctx.artifacts.get("ssh_deployment") or {}
-        if t_res.exit_code == 2:
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "Tabular import canceled by operator (checkpoint saved for resume)."
+        elif t_res.exit_code == 2:
             ctx.status = "failed"
             ctx.message = t_res.stop_msg or "Tabular import stopped due to error or cancellation."
         else:
@@ -3199,6 +3272,7 @@ def run_legacy21_tabular_import_worker(
                 )
             elif t_res.exit_code == 1:
                 done_msg = "Tabular import finished with warnings or skipped items (see conflicts_and_errors.csv)."
+                ctx.meta["_preserve_checkpoint"] = True
             else:
                 done_msg = "Tabular form import completed (merged configs saved in output ZIP)."
             ctx.update_progress(progress=100, message=done_msg)
@@ -3486,9 +3560,18 @@ def run_openmrs3_tabular_import_worker(
             except Exception:
                 pass
 
-        if o3_res.exit_code == 2:
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "OpenMRS 3 tabular import canceled by operator (click Resume to continue)."
+        elif o3_res.exit_code == 2:
             ctx.status = "failed"
             ctx.message = o3_res.stop_msg or "OpenMRS 3 tabular import failed."
+        elif apply and o3_res.failed > 0:
+            ctx.status = "failed"
+            ctx.message = (
+                f"OpenMRS 3 tabular import finished with {o3_res.failed} failed item(s) "
+                f"({o3_res.created} created, {o3_res.reused} reused — click Resume to retry)."
+            )
         else:
             spa_dep = ctx.artifacts.get("o3_spa_deployment") or {}
             if not apply:

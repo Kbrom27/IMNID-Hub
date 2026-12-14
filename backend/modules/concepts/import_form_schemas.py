@@ -326,7 +326,7 @@ def import_form_schemas(
             results = prev_res
         prev_c = ckpt.get_state().get("counters") or {}
         imported = int(prev_c.get("imported", 0))
-        failed = int(prev_c.get("failed", 0))
+        failed = 0
         done_f = ckpt.done_count("import_form_schemas")
         if done_f > 0:
             log(f"Resuming form schema import from checkpoint: {done_f}/{len(form_files)} already imported.")
@@ -336,7 +336,12 @@ def import_form_schemas(
             log("Form schema import stopped by user (checkpoint saved for resume).")
             break
 
-        if ckpt and ckpt.is_done("import_form_schemas", fpath.name):
+        try:
+            form_key = fpath.relative_to(fdir).as_posix() if fdir.is_dir() else fpath.name
+        except Exception:
+            form_key = fpath.name
+
+        if ckpt and (ckpt.is_done("import_form_schemas", form_key) or ckpt.is_done("import_form_schemas", fpath.name)):
             prog(idx, len(form_files), f"Skipping already-imported: {fpath.name}")
             continue
 
@@ -366,7 +371,7 @@ def import_form_schemas(
             results.append(row)
             imported += 1
             if ckpt:
-                ckpt.mark_done("import_form_schemas", fpath.name)
+                ckpt.mark_done("import_form_schemas", form_key)
                 ckpt.append_records("import_form_schemas_results", [row])
                 ckpt.save_state(
                     stage="import_form_schemas",

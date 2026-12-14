@@ -998,7 +998,9 @@ def write_patients_csv(
         ckpt = None
         make_stream_key = None  # type: ignore
 
-    ns = f"bahmni_exp_{make_stream_key(org_unit_code, program_value, str(output_filename.name))}" if (ckpt and make_stream_key) else ""
+    # Namespace must NOT include output_filename (which changes per resumed job_id);
+    # the active JobCheckpoint directory is already isolated per checkpoint_id.
+    ns = f"bahmni_exp_{make_stream_key(org_unit_code, program_value)}" if (ckpt and make_stream_key) else ""
     done_keys = set()
     if ckpt:
         done_keys = ckpt.get_done_keys(ns)

@@ -40,3 +40,6 @@ tests/originals/
 tests/originals_emr/
 sync_checkpoint.json
 *checkpoint*.json
+
+# CI-generated build metadata
+backend/core/_build_info.json

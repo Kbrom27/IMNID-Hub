@@ -379,12 +379,15 @@ class DataExportPage:
 
         max_workers = min(8, total_ous)
         self.log(f"Fetching across {total_ous} organisation units using {max_workers} parallel workers...")
+        active_ckpt = get_active_checkpoint()
 
         def fetch_ou(ou_item):
-            ou_id = ou_item.get('id') if isinstance(ou_item, dict) else ou_item
-            ou_name = self.org_units_name_by_id.get(ou_id) or (ou_item.get('name') if isinstance(ou_item, dict) else ou_id)
-            items = self._fetch_ou_teis(base, ou_id, ou_name, start_date=start_date, end_date=end_date)
-            return ou_id, items
+            from backend.core.jobs.resume import active_checkpoint_context
+            with active_checkpoint_context(active_ckpt):
+                ou_id = ou_item.get('id') if isinstance(ou_item, dict) else ou_item
+                ou_name = self.org_units_name_by_id.get(ou_id) or (ou_item.get('name') if isinstance(ou_item, dict) else ou_id)
+                items = self._fetch_ou_teis(base, ou_id, ou_name, start_date=start_date, end_date=end_date)
+                return ou_id, items
 
         res_teis = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:

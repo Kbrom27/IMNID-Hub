@@ -281,7 +281,7 @@ def run_bulk_folder_import(
 
     if ckpt:
         for rec in ckpt.load_records("bf_name_cache"):
-            if isinstance(rec, dict) and "k" in rec:
+            if isinstance(rec, dict) and "k" in rec and rec.get("v"):
                 name_cache[rec["k"]] = rec.get("v")
         prev_res = ckpt.load_records("bf_results")
         if prev_res:
@@ -289,7 +289,7 @@ def run_bulk_folder_import(
         prev_c = ckpt.get_state().get("counters") or {}
         created = int(prev_c.get("created", 0))
         reused = int(prev_c.get("reused", 0))
-        failed = int(prev_c.get("failed", 0))
+        failed = 0  # Only count failures from this attempt
         ambiguous = int(prev_c.get("ambiguous", 0))
         done_cnt = ckpt.done_count("bf_p1") + ckpt.done_count("bf_p3")
         if done_cnt > 0:
@@ -300,7 +300,7 @@ def run_bulk_folder_import(
 
     def _cache_bf_name(k: str, val: Optional[str]) -> None:
         name_cache[k] = val
-        if ckpt:
+        if ckpt and val:
             ckpt.append_records("bf_name_cache", [{"k": k, "v": val}])
 
     def resolve_name(name: str) -> Optional[str]:
@@ -327,9 +327,10 @@ def run_bulk_folder_import(
             return
         if row is not None:
             ckpt.append_records("bf_results", [row])
+        actual_done = max(done_items, ckpt.done_count("bf_p1") + ckpt.done_count("bf_p3"))
         ckpt.save_state(
             stage=stage,
-            items_done=done_items,
+            items_done=actual_done,
             total=total_items,
             counters={
                 "created": created,

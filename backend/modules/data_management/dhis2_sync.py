@@ -1528,7 +1528,7 @@ def sync_data_offline_to_online(
                 
             except Exception as e:
                 log_both(f"  ✗ Failed to fetch records for {prog_name}: {e}", "error")
-                continue
+                raise RuntimeError(f"Failed fetching records for {prog_name}: {e}") from e
             
             for raw_tei in teis:
                 tei_id = raw_tei.get("trackedEntityInstance")

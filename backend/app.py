@@ -24,6 +24,8 @@ async def lifespan(app: FastAPI):
     _ = settings.checkpoints_dir
     _ = settings.db_path
     init_db()
+    from backend.core.version import record_installed_version_in_db
+    record_installed_version_in_db()
     from backend.modules.interop.scheduler import interop_scheduler
     from backend.modules.data_management.scheduler import dhis2_sync_scheduler
     interop_scheduler.start()
@@ -66,10 +68,12 @@ async def global_exception_handler(request: Request, exc: Exception):
 @app.get("/api/health", tags=["System"])
 def health_check():
     from backend.core.database import get_database_backend_info
+    from backend.core.version import get_app_version, get_build_id
     return {
         "status": "healthy",
         "service": "IMNID Hub Backend",
-        "version": "1.2.0",
+        "version": get_app_version(),
+        "build_id": get_build_id(),
         "app_env": settings.APP_ENV,
         "database": get_database_backend_info(),
     }
@@ -136,9 +140,16 @@ def setup_frontend_serving(application: FastAPI):
             if full_path.startswith("api/") or full_path in ("api", "docs", "redoc", "openapi.json", "metrics"):
                 return JSONResponse(status_code=404, content={"detail": "Not found"})
             file_path = dist_dir / full_path
-            if file_path.is_file():
+            if file_path.is_file() and file_path.name != "index.html":
                 return FileResponse(file_path)
-            return FileResponse(dist_dir / "index.html")
+            return FileResponse(
+                dist_dir / "index.html",
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
 
 setup_frontend_serving(app)
 

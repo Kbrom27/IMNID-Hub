@@ -872,16 +872,38 @@ def import_rows(
     try:
         total_rows = len(all_rows)
         if progress_callback:
+            init_done = len(processed_keys)
             progress_callback(
-                0,
+                init_done,
                 max(total_rows, 1),
-                f"{'[DRY RUN] ' if dry_run else ''}Starting DHIS2 import for {total_rows} patient(s)...",
-                0,
-                0,
+                (
+                    f"{'[DRY RUN] ' if dry_run else ''}Resuming DHIS2 import ({init_done}/{total_rows} already done)..."
+                    if init_done > 0
+                    else f"{'[DRY RUN] ' if dry_run else ''}Starting DHIS2 import for {total_rows} patient(s)..."
+                ),
+                init_done,
+                counts.get("row_errors", 0),
             )
 
         def _check_cancel(last_idx: int) -> None:
             if effective_cancel is not None and effective_cancel.is_set():
+                if job_ckpt and not dry_run:
+                    job_ckpt.mark_done_many("interop_import_rows", processed_keys)
+                    job_ckpt.save_state(
+                        stage="interop_import",
+                        namespace="interop_import",
+                        cursor={
+                            "processed": counts["processed"],
+                            "created_entities": counts["created_entities"],
+                            "updated_entities": counts["updated_entities"],
+                            "created_enrollments": counts["created_enrollments"],
+                            "upserted_events": counts["upserted_events"],
+                            "relationships_linked": counts["relationships_linked"],
+                            "relationships_existing": counts["relationships_existing"],
+                        },
+                        items_done=len(processed_keys),
+                        total=total_rows,
+                    )
                 write_import_value_log(resolved_log_path, value_issues)
                 counts["unsynced_values"] = len(value_issues)
                 counts["log_file"] = str(resolved_log_path)

@@ -479,6 +479,10 @@ def run_rmh_aggregate_report_worker(
 
     submit_response = None
     if submit and not dry_run:
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "01.2 RMH Report canceled before DHIS2 submission."
+            return {"status": "canceled", "period": period, "org_unit": ou_name}
         if not dataset:
             raise ValueError("Dataset UID is required to submit to DHIS2 aggregate.")
         ctx.update_progress(94, 100, f"Submitting aggregate values to DHIS2 dataset {dataset}...", log_update=False)
@@ -487,6 +491,11 @@ def run_rmh_aggregate_report_worker(
         ctx.log(f"DHIS2 Import Status: {submit_response.get('status')} - Imported: {submit_response.get('importCount')}")
     else:
         ctx.log("Dry-Run mode active: No aggregate records were written to DHIS2.")
+
+    if ctx.is_canceled():
+        ctx.status = "canceled"
+        ctx.message = "01.2 RMH Report canceled by operator."
+        return {"status": "canceled", "period": period, "org_unit": ou_name}
 
     ctx.update_progress(100, 100, "01.2 RMH Report complete.", log_update=False)
 
@@ -831,6 +840,10 @@ def run_nh_aggregate_report_worker(
 
     submit_response = None
     if submit and not dry_run:
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "04.2 NCH Report canceled before DHIS2 submission."
+            return {"status": "canceled", "period": period, "org_unit": ou_name}
         if not dataset:
             raise ValueError("Dataset UID is required to submit to DHIS2 aggregate.")
         ctx.update_progress(94, 100, f"Submitting aggregate values to DHIS2 dataset {dataset}...", log_update=False)
@@ -839,6 +852,11 @@ def run_nh_aggregate_report_worker(
         ctx.log(f"DHIS2 Import Status: {submit_response.get('status')} - Imported: {submit_response.get('importCount')}")
     else:
         ctx.log("Dry-Run mode active: No aggregate records were written to DHIS2.")
+
+    if ctx.is_canceled():
+        ctx.status = "canceled"
+        ctx.message = "04.2 NCH Report canceled by operator."
+        return {"status": "canceled", "period": period, "org_unit": ou_name}
 
     ctx.update_progress(100, 100, "04.2 NCH Report complete.", log_update=False)
 
