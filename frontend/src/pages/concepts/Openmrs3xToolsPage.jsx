@@ -17,6 +17,7 @@ import {
   Search,
   RefreshCw,
   Pill,
+  Table2,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -118,6 +119,20 @@ const Openmrs3xToolsPage = () => {
     cm14_format: 'csv',
     cm14_path: '',
     cm14_output_dir: '/data/exports/drug-reports',
+    cm18_folder: '',
+    cm18_config_only: false,
+    cm18_publish_form: true,
+    cm18_auto_allow_decimal: true,
+    cm18_encounter_type: '',
+    cm18_output_dir: '/data/exports/openmrs3-tabular-import',
+    cm18_deploy_spa_ssh: true,
+    cm18_deployment_type: 'docker',
+    cm18_base_url: '',
+    cm18_ssh_host: '',
+    cm18_ssh_user: '',
+    cm18_ssh_password: '',
+    cm18_docker_container: '',
+    cm18_spa_dir: '',
   });
 
   const handleInputChange = (field, value) => {
@@ -649,7 +664,7 @@ const Openmrs3xToolsPage = () => {
   const currentTool = TOOLS_3X.find((t) => t.id === selectedToolId) || TOOLS_3X[0];
 
   const handleRunTool = (isDryRun = false) => {
-    const isWrite = ['cm02_import', 'cm05_bulk_import', 'cm10_import_schemas', 'cm14_import_drugs'].includes(selectedToolId);
+    const isWrite = ['cm02_import', 'cm05_bulk_import', 'cm10_import_schemas', 'cm14_import_drugs', 'cm18_o3_tabular'].includes(selectedToolId);
     if (!isDryRun && isWrite) {
       setShowConfirm(true);
     } else {
@@ -820,6 +835,28 @@ const Openmrs3xToolsPage = () => {
         file_format: inputs.cm14_format || 'csv',
         output_dir: inputs.cm14_output_dir?.trim() || null,
         dry_run: isDryRun,
+      });
+    } else if (selectedToolId === 'cm18_o3_tabular') {
+      if (!inputs.cm18_folder?.trim()) {
+        showToast('Please upload or select a tabular ZIP archive or folder (e.g. LCG_openmrs3_import.zip).', 'warning');
+        return;
+      }
+      submitJob('/api/concepts/openmrs3-tabular-import', {
+        folder: inputs.cm18_folder.trim(),
+        apply: !isDryRun,
+        config_only: Boolean(inputs.cm18_config_only),
+        publish_form: Boolean(inputs.cm18_publish_form),
+        auto_allow_decimal: Boolean(inputs.cm18_auto_allow_decimal),
+        encounter_type: inputs.cm18_encounter_type?.trim() || null,
+        base_url: inputs.cm18_base_url?.trim() || null,
+        output_dir: inputs.cm18_output_dir?.trim() || null,
+        deploy_spa_ssh: Boolean(inputs.cm18_deploy_spa_ssh),
+        deployment_type: inputs.cm18_deployment_type || 'docker',
+        ssh_host: inputs.cm18_ssh_host?.trim() || null,
+        ssh_user: inputs.cm18_ssh_user?.trim() || null,
+        ssh_password: inputs.cm18_ssh_password || null,
+        docker_container: inputs.cm18_docker_container?.trim() || null,
+        spa_dir: inputs.cm18_spa_dir?.trim() || null,
       });
     }
   };
@@ -2429,6 +2466,217 @@ const Openmrs3xToolsPage = () => {
               </div>
             )}
 
+            {/* CM-18: OpenMRS 3 Tabular Form & Live In-Form Table Importer */}
+            {selectedToolId === 'cm18_o3_tabular' && (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/70 text-xs text-teal-900 dark:text-teal-200 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Table2 className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    <span>OpenMRS 3 Tabular Form &amp; Live In-Form Table (WHO LCG + Generic Charts)</span>
+                  </div>
+                  <p className="text-[11px] text-teal-800/90 dark:text-teal-300/90">
+                    Accepts OpenMRS 3 packages (<code>LCG_openmrs3_import.zip</code>) or Bahmni CSV tabular ZIPs (<code>LCG_bahmni_import.zip</code>, APH, Preeclampsia, CPAP, etc.). Imports concepts non-destructively, publishes a repeating O3 Form Engine schema with WHO/normal-range alerts, and generates <code>imnid-tabular-o3.js</code> so the live table displays inside the open O3 Form Workspace and updates as values are entered.
+                  </p>
+                </div>
+
+                {/* 1. Scope selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleInputChange('cm18_config_only', false)}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      !inputs.cm18_config_only
+                        ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 ring-1 ring-teal-500/30'
+                        : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">Full Import (Recommended)</div>
+                    <div className="text-[11px] text-slate-500">Import concepts &amp; sets, publish O3 form, and deploy live in-form table</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleInputChange('cm18_config_only', true)}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      inputs.cm18_config_only
+                        ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 ring-1 ring-teal-500/30'
+                        : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">Form &amp; Live Table Only</div>
+                    <div className="text-[11px] text-slate-500">Reuse existing O3 concepts and only update the form schema + live table</div>
+                  </button>
+                </div>
+
+                {/* 2. Package Upload */}
+                <div className="space-y-1.5">
+                  <FieldLabel
+                    htmlFor="cm18_package_input"
+                    label="Tabular Package"
+                    required
+                    tooltip="Upload LCG_openmrs3_import.zip, any OpenMRS 3 concept/form ZIP, or any Bahmni CSV tabular chart ZIP."
+                  />
+                  <FileDropzone
+                    id="cm18_package_input"
+                    accept=".zip,.json"
+                    filePath={inputs.cm18_folder}
+                    uploading={uploadingField === 'cm18_folder'}
+                    onFileSelect={(file) => handleFileUpload(file, 'cm18_folder')}
+                    onRemove={() => handleInputChange('cm18_folder', '')}
+                    helperText="Upload LCG_openmrs3_import.zip, LCG_bahmni_import.zip, or any tabular chart ZIP / .form.json"
+                  />
+                  <TextInput
+                    label="Package Path"
+                    tooltip="Optional local server path to a ZIP archive or folder instead of uploading."
+                    value={inputs.cm18_folder}
+                    onChange={(e) => handleInputChange('cm18_folder', e.target.value)}
+                    placeholder="/data/uploads/LCG_openmrs3_import.zip"
+                    size="sm"
+                  />
+                </div>
+
+                {/* 3. Core Options */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <OptionCard
+                    id="cm18-publish-form"
+                    title="Auto-Publish O3 Form"
+                    description="Publish immediately so it appears in Patient Chart -> Forms"
+                    checked={Boolean(inputs.cm18_publish_form)}
+                    onChange={(e) => handleInputChange('cm18_publish_form', e.target.checked)}
+                  />
+                  <OptionCard
+                    id="cm18-allow-decimal"
+                    title="Auto-Enable Allow Decimal"
+                    description="Enables decimal input on numeric concepts like Temperature (36.5 °C)"
+                    disabled={inputs.cm18_config_only}
+                    checked={Boolean(inputs.cm18_auto_allow_decimal)}
+                    onChange={(e) => handleInputChange('cm18_auto_allow_decimal', e.target.checked)}
+                  />
+                </div>
+
+                {/* 4. Live In-Form Table Deployment (O3 SPA) */}
+                <OptionCard
+                  id="cm18-deploy-spa"
+                  title="Deploy Live In-Form Table to O3 SPA"
+                  description="Auto-injects imnid-tabular-o3.js into OpenMRS 3 SPA index.html via SSH/Docker with backup & rollback (also saved in ZIP for manual install)"
+                  checked={Boolean(inputs.cm18_deploy_spa_ssh)}
+                  onChange={(e) => handleInputChange('cm18_deploy_spa_ssh', e.target.checked)}
+                  footer={
+                    inputs.cm18_deploy_spa_ssh ? (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+                        <div className="space-y-1">
+                          <FieldLabel label="O3 Host Platform" tooltip="Choose whether OpenMRS 3 frontend SPA runs in Ubuntu Docker, Windows Docker, or Linux Bare-Metal." />
+                          <select
+                            value={inputs.cm18_deployment_type}
+                            onChange={(e) => handleInputChange('cm18_deployment_type', e.target.value)}
+                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          >
+                            <option value="docker">Ubuntu / Linux Docker (Recommended)</option>
+                            <option value="centos">Linux Bare-Metal (Nginx / Apache)</option>
+                            <option value="windows_docker">Windows Docker Desktop</option>
+                          </select>
+                        </div>
+                        <TextInput
+                          label="Container Name"
+                          tooltip="Optional O3 frontend Docker container name (leave blank to auto-discover frontend/nginx container)."
+                          value={inputs.cm18_docker_container}
+                          onChange={(e) => handleInputChange('cm18_docker_container', e.target.value)}
+                          placeholder="Blank = Auto-Discover"
+                          size="sm"
+                        />
+                        <TextInput
+                          label="SPA Directory"
+                          tooltip="Optional folder containing OpenMRS 3 SPA index.html (leave blank to auto-discover)."
+                          value={inputs.cm18_spa_dir}
+                          onChange={(e) => handleInputChange('cm18_spa_dir', e.target.value)}
+                          placeholder="Blank = Auto-Discover"
+                          size="sm"
+                        />
+                      </div>
+                    ) : null
+                  }
+                />
+
+                {/* 5. Output Directory & Advanced Overrides */}
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where the generated O3 form schema, uuid_map.csv, imnid-tabular-o3.js, and result ZIP are saved."
+                  value={inputs.cm18_output_dir}
+                  onChange={(val) => handleInputChange('cm18_output_dir', val)}
+                  presetDirs={['/data/exports/openmrs3-tabular-import', '/data/exports']}
+                />
+
+                <AdvancedOptionsPanel
+                  title="Encounter Type & Server Overrides"
+                  hint="Leave blank to auto-detect encounterType and use saved OpenMRS 3 & SSH vault connections"
+                  isModified={Boolean(inputs.cm18_encounter_type || inputs.cm18_base_url || inputs.cm18_ssh_host || inputs.cm18_ssh_user)}
+                  summaryChips={[
+                    { label: 'Encounter Type', value: inputs.cm18_encounter_type ? 'Custom' : 'Auto', modified: Boolean(inputs.cm18_encounter_type) },
+                    { label: 'O3 Server', value: inputs.cm18_base_url ? 'Custom' : 'Saved Vault', modified: Boolean(inputs.cm18_base_url) },
+                    { label: 'SSH Host', value: inputs.cm18_ssh_host ? 'Custom' : 'Saved Vault', modified: Boolean(inputs.cm18_ssh_host) },
+                  ]}
+                  onReset={() =>
+                    setInputs((prev) => ({
+                      ...prev,
+                      cm18_encounter_type: '',
+                      cm18_base_url: '',
+                      cm18_ssh_host: '',
+                      cm18_ssh_user: '',
+                      cm18_ssh_password: '',
+                    }))
+                  }
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <TextInput
+                      label="Encounter Type"
+                      tooltip="Optional Encounter Type name or UUID (leave blank to auto-select Consultation / Labour / Visit Note from O3)."
+                      value={inputs.cm18_encounter_type}
+                      onChange={(e) => handleInputChange('cm18_encounter_type', e.target.value)}
+                      placeholder="Blank = Auto-detect from OpenMRS 3"
+                      size="sm"
+                    />
+                    <TextInput
+                      label="O3 Server URL"
+                      tooltip="Optional OpenMRS 3 base URL override (blank uses saved OpenMRS 3 connection)."
+                      value={inputs.cm18_base_url}
+                      onChange={(e) => handleInputChange('cm18_base_url', e.target.value)}
+                      placeholder="Blank = saved OpenMRS 3 URL"
+                      size="sm"
+                    />
+                    <TextInput
+                      label="SSH Host Override"
+                      tooltip="Optional SSH host[:port] for deploying imnid-tabular-o3.js to O3 SPA (blank uses saved SSH vault)."
+                      value={inputs.cm18_ssh_host}
+                      onChange={(e) => handleInputChange('cm18_ssh_host', e.target.value)}
+                      placeholder="Blank = saved SSH host"
+                      size="sm"
+                    />
+                    <TextInput
+                      label="SSH Username"
+                      tooltip="Optional SSH username override for O3 SPA host."
+                      value={inputs.cm18_ssh_user}
+                      onChange={(e) => handleInputChange('cm18_ssh_user', e.target.value)}
+                      placeholder="Blank = saved SSH user"
+                      size="sm"
+                    />
+                    <TextInput
+                      label="SSH Password"
+                      type="password"
+                      tooltip="Optional SSH password override for O3 SPA host (never saved to disk)."
+                      value={inputs.cm18_ssh_password}
+                      onChange={(e) => handleInputChange('cm18_ssh_password', e.target.value)}
+                      placeholder="Blank = saved SSH password"
+                      size="sm"
+                    />
+                  </div>
+                </AdvancedOptionsPanel>
+
+                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-600 dark:text-emerald-400">
+                  <Server className="w-4 h-4 shrink-0" />
+                  <span>Using saved <strong>OpenMRS 3.x</strong> REST credentials (and optional SSH vault) from Settings &amp; Connections.</span>
+                </div>
+              </div>
+            )}
+
             <RunSummaryBar
               items={[
                 { label: 'Tool', value: currentTool.code || currentTool.name },
@@ -2445,6 +2693,12 @@ const Openmrs3xToolsPage = () => {
                       { label: 'Data Dict', value: inputs.cm08_use_dictionary ? 'Enabled' : 'Disabled' },
                       { label: 'Output', value: inputs.cm08_output_dir },
                       ...(inputs.cm08_encounter_type ? [{ label: 'Encounter UUID', value: 'Custom', tone: 'warning' }] : []),
+                    ]
+                  : selectedToolId === 'cm18_o3_tabular'
+                  ? [
+                      { label: 'Scope', value: inputs.cm18_config_only ? 'Form + Live Table Only' : 'Full Import' },
+                      { label: 'Publish', value: inputs.cm18_publish_form ? 'Auto-Publish' : 'Draft' },
+                      { label: 'Live Table SPA', value: inputs.cm18_deploy_spa_ssh ? `SSH (${inputs.cm18_deployment_type})` : 'ZIP Only' },
                     ]
                   : []),
               ]}

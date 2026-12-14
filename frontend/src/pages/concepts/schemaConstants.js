@@ -104,6 +104,14 @@ export const TOOLS_3X = [
     icon: Pill,
     endpoint: '/api/concepts/import-drugs',
   },
+  {
+    id: 'cm18_o3_tabular',
+    code: 'CM-18',
+    name: 'OpenMRS 3 Tabular Form & Live Table Importer',
+    desc: 'Import WHO Labour Care Guide or any tabular chart ZIP into OpenMRS 3.x with repeating obsGroups, WHO alert validators, and live auto-updating in-form table.',
+    icon: Table2,
+    endpoint: '/api/concepts/openmrs3-tabular-import',
+  },
 ];
 
 export const TOOLS_21 = [

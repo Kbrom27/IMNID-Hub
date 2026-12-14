@@ -43,6 +43,7 @@ from backend.modules.concepts.service import (
     run_legacy21_export_worker,
     run_legacy21_tabular_import_worker,
     run_merge_schemas_worker,
+    run_openmrs3_tabular_import_worker,
 )
 from backend.modules.concepts.openmrs_importer import check_concept_classes
 from backend.modules.concepts.openmrs_set_exporter import search_concept_sets
@@ -1348,6 +1349,66 @@ async def legacy21_tabular_import(
         ssh_password=req.ssh_password,
         ssh_remote_dir=req.ssh_remote_dir,
         docker_container=req.docker_container,
+    )
+    return {"status": "submitted", "job_id": job_id}
+
+
+# ==============================================================================
+# CM-18: OpenMRS 3 (O3) Tabular Form & Live In-Form Table Importer
+# ==============================================================================
+class Openmrs3TabularImportRequest(BaseModel):
+    folder: str
+    apply: bool = False
+    config_only: bool = False
+    publish_form: bool = True
+    auto_allow_decimal: bool = True
+    encounter_type: Optional[str] = None
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    output_dir: Optional[str] = None
+    deploy_spa_ssh: bool = False
+    deployment_type: Optional[str] = "docker"  # 'docker' | 'centos' | 'windows_docker'
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    docker_container: Optional[str] = None
+    spa_dir: Optional[str] = None
+
+
+@router.post("/openmrs3-tabular-import")
+async def openmrs3_tabular_import(
+    req: Openmrs3TabularImportRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not (req.folder or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Tabular form ZIP archive or folder path is required.",
+        )
+
+    job_id = _start_concept_job(
+        "openmrs3_tabular_import",
+        run_openmrs3_tabular_import_worker,
+        folder=req.folder,
+        apply=req.apply,
+        config_only=req.config_only,
+        publish_form=req.publish_form,
+        auto_allow_decimal=req.auto_allow_decimal,
+        encounter_type=req.encounter_type,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
+        output_dir=req.output_dir,
+        deploy_spa_ssh=req.deploy_spa_ssh,
+        deployment_type=req.deployment_type or "docker",
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
+        docker_container=req.docker_container,
+        spa_dir=req.spa_dir,
     )
     return {"status": "submitted", "job_id": job_id}
 

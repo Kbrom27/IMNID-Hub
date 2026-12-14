@@ -3210,5 +3210,269 @@ def run_legacy21_tabular_import_worker(
         ctx.status = "failed"
 
 
+# ==============================================================================
+# CM-18: OpenMRS 3 (O3) Tabular Form & Live In-Form Table Importer
+# ==============================================================================
+def run_openmrs3_tabular_import_worker(
+    ctx: JobContext,
+    folder: str,
+    apply: bool = False,
+    config_only: bool = False,
+    publish_form: bool = True,
+    auto_allow_decimal: bool = True,
+    encounter_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    output_dir: Optional[str] = None,
+    deploy_spa_ssh: bool = False,
+    deployment_type: Optional[str] = None,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
+    docker_container: Optional[str] = None,
+    spa_dir: Optional[str] = None,
+):
+    from backend.modules.concepts.openmrs3_tabular_importer import (
+        deploy_o3_spa_live_table_via_ssh,
+        fetch_o3_spa_files_via_ssh,
+        run_o3_tabular_import,
+    )
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        is_local_windows_docker,
+        normalize_deployment_type,
+        parse_ssh_target,
+    )
+
+    try:
+        action_label = "LIVE APPLY" if apply else "DRY RUN"
+        scope_label = "Form & Live Table Only" if config_only else "Full Import (Concepts + O3 Form + Live Table)"
+        ctx.update_progress(4, 100, f"Initializing OpenMRS 3 Tabular Form Importer ({action_label}, {scope_label})...")
+
+        # 1. Resolve OpenMRS 3 REST credentials from vault (or overrides)
+        if not base_url or not username or not password:
+            conn = get_server_connection("openmrs")
+            if conn:
+                if not base_url:
+                    base_url = conn["base_url"]
+                if not username:
+                    username = conn["username"]
+                if not password:
+                    password = conn["secret"]
+
+        if apply and (not base_url or not username or not password):
+            raise ValueError(
+                "Live Apply requires OpenMRS 3 server credentials. "
+                "Please configure OpenMRS 3 in Settings & Connections."
+            )
+
+        # 2. Prepare isolated job output directory & unpack uploaded ZIP if needed
+        job_dest_dir = settings.exports_dir / f"openmrs3_tabular_{ctx.job_id}"
+        job_dest_dir.mkdir(parents=True, exist_ok=True)
+        user_out_path = _resolve_user_output_dir(output_dir) if output_dir else None
+
+        src_path = resolve_uploaded_file(folder) or Path(folder)
+        if not src_path.exists():
+            raise ValueError(f"Package ZIP or folder not found: {folder}")
+
+        if src_path.is_file() and src_path.suffix.lower() == ".zip":
+            unpacked = job_dest_dir / "unpacked_package"
+            unpacked.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(src_path, "r") as zf:
+                zf.extractall(unpacked)
+            folder_candidate = unpacked
+            ctx.log(f"Extracted OpenMRS 3 tabular package ZIP: {src_path.name}")
+        elif src_path.is_dir():
+            folder_candidate = src_path
+        else:
+            # Single .form.json file
+            single_dir = job_dest_dir / "single_form_pkg"
+            single_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, single_dir / src_path.name)
+            folder_candidate = single_dir
+
+        # 3. Resolve optional SSH / Docker SPA deployment settings
+        saved_ssh_conn = get_server_connection("bahmni_ssh")
+        eff_ssh_host = ""
+        eff_ssh_port = int(ssh_port or 22)
+        eff_ssh_user = (ssh_user or "").strip()
+        eff_ssh_password = ssh_password or ""
+        saved_ssh_url = (saved_ssh_conn.get("base_url") or "") if saved_ssh_conn else ""
+        deploy_mode = normalize_deployment_type(deployment_type, ssh_url=ssh_host or saved_ssh_url)
+
+        if ssh_host:
+            h, p, _ = parse_ssh_target(ssh_host, fallback_url=base_url)
+            eff_ssh_host = h
+            eff_ssh_port = int(ssh_port or p or 22)
+        elif saved_ssh_conn and saved_ssh_conn.get("base_url"):
+            h, p, _ = parse_ssh_target(saved_ssh_conn["base_url"], fallback_url=base_url)
+            eff_ssh_host = h
+            eff_ssh_port = int(ssh_port or p or 22)
+            if not eff_ssh_user:
+                eff_ssh_user = (saved_ssh_conn.get("username") or "").strip()
+            if not eff_ssh_password:
+                eff_ssh_password = saved_ssh_conn.get("secret") or ""
+
+        local_win = is_local_windows_docker(eff_ssh_host or "localhost", deploy_mode)
+        ssh_ready = bool(local_win or (eff_ssh_host and eff_ssh_user and eff_ssh_password))
+
+        existing_live_js: Optional[str] = None
+        if deploy_spa_ssh and ssh_ready:
+            try:
+                ctx.update_progress(12, 100, "Checking existing OpenMRS 3 SPA live table script...")
+                fetched_spa = fetch_o3_spa_files_via_ssh(
+                    host=eff_ssh_host or "localhost",
+                    username=eff_ssh_user,
+                    password=eff_ssh_password,
+                    port=eff_ssh_port,
+                    deployment_type=deploy_mode,
+                    docker_container=docker_container,
+                    spa_dir=spa_dir,
+                )
+                existing_live_js = fetched_spa.get("live_table_js")
+                ctx.log(
+                    f"Located OpenMRS 3 SPA at {fetched_spa['spa_dir']}"
+                    + (f" (container={fetched_spa['docker_container']})" if fetched_spa.get("docker_container") else "")
+                    + f" | existing imnid-tabular-o3.js={'yes' if existing_live_js else 'new'}"
+                )
+            except Exception as spa_f_exc:
+                ctx.log(f"NOTE: Could not pre-fetch existing O3 SPA script ({spa_f_exc}); will generate fresh imnid-tabular-o3.js.")
+
+        # 4. Run end-to-end OpenMRS 3 tabular import pipeline
+        ctx.update_progress(20, 100, "Running OpenMRS 3 concept, form schema & live table pipeline...")
+        o3_res = run_o3_tabular_import(
+            folder=str(folder_candidate),
+            out_dir=str(job_dest_dir),
+            url=base_url,
+            user=username,
+            password=password,
+            apply=apply,
+            config_only=config_only,
+            publish_form=publish_form,
+            auto_allow_decimal=auto_allow_decimal,
+            encounter_type=encounter_type,
+            existing_live_table_js=existing_live_js,
+            log_fn=ctx.log,
+            cancel_fn=lambda: ctx.is_canceled(),
+        )
+
+        # 5. Deploy live in-form table script to O3 SPA via SSH/Docker on Live Apply
+        if apply and deploy_spa_ssh and o3_res.exit_code != 2 and o3_res.live_table_js_path and not ctx.is_canceled():
+            if not ssh_ready:
+                warn = (
+                    "WARNING: SSH/Docker credentials not configured — OpenMRS 3 form & concepts were imported, "
+                    "and imnid-tabular-o3.js is saved in the output ZIP (see INSTALL_O3_LIVE_TABLE.txt)."
+                )
+                ctx.log(warn)
+                _append_summary_line(job_dest_dir / "summary.txt", warn)
+            else:
+                try:
+                    ctx.update_progress(88, 100, "Deploying live in-form table script to OpenMRS 3 SPA...")
+                    js_text = Path(o3_res.live_table_js_path).read_text(encoding="utf-8")
+                    spa_dep = deploy_o3_spa_live_table_via_ssh(
+                        host=eff_ssh_host or "localhost",
+                        username=eff_ssh_user,
+                        password=eff_ssh_password,
+                        live_table_js_text=js_text,
+                        port=eff_ssh_port,
+                        deployment_type=deploy_mode,
+                        docker_container=docker_container,
+                        spa_dir=spa_dir,
+                    )
+                    ctx.artifacts["o3_spa_deployment"] = spa_dep
+                    dep_line = (
+                        f"O3 SPA live table deploy succeeded on {spa_dep['host']}:{spa_dep['spa_dir']}"
+                        + (f" (container={spa_dep['docker_container']})" if spa_dep.get("docker_container") else "")
+                        + f" ({', '.join(spa_dep['deployed_files'])}) | backup: {spa_dep['backup_path']}"
+                    )
+                    ctx.log(dep_line)
+                    _append_summary_line(job_dest_dir / "summary.txt", dep_line)
+                except Exception as dep_exc:
+                    warn = (
+                        f"WARNING: OpenMRS 3 concepts & form imported, but O3 SPA SSH/Docker deploy failed: {dep_exc}. "
+                        "imnid-tabular-o3.js is saved inside the output ZIP (see INSTALL_O3_LIVE_TABLE.txt)."
+                    )
+                    ctx.log(warn)
+                    _append_summary_line(job_dest_dir / "summary.txt", warn)
+
+        # 6. Package artifacts cleanly
+        forms_dir = job_dest_dir / "forms"
+        live_dir = job_dest_dir / "o3_live_table"
+        top_files = sorted(
+            [p for p in job_dest_dir.iterdir() if p.is_file()],
+            key=lambda p: p.name,
+        )
+        form_files = sorted(forms_dir.glob("*.json"), key=lambda p: p.name) if forms_dir.is_dir() else []
+        live_files = sorted(live_dir.glob("*"), key=lambda p: p.name) if live_dir.is_dir() else []
+
+        prefix = f"openmrs3_tabular_{ctx.job_id}"
+        all_output_files = (
+            [{"rel": f.name, "path": f"{prefix}/{f.name}"} for f in top_files]
+            + [{"rel": f"forms/{f.name}", "path": f"{prefix}/forms/{f.name}"} for f in form_files]
+            + [{"rel": f"o3_live_table/{f.name}", "path": f"{prefix}/o3_live_table/{f.name}"} for f in live_files]
+        )
+        ctx.artifacts["output_files"] = all_output_files
+        ctx.artifacts["files"] = [x["rel"] for x in all_output_files]
+        ctx.artifacts["forms_imported"] = o3_res.forms_imported
+
+        zip_path = settings.exports_dir / f"openmrs3_tabular_import_result_{ctx.job_id}.zip"
+        # Exclude unpacked_package from output ZIP to keep result bundle crisp
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in all_output_files:
+                fp = job_dest_dir / item["rel"]
+                if fp.is_file():
+                    zf.write(fp, arcname=item["rel"])
+
+        if user_out_path:
+            for item in all_output_files:
+                src_f = job_dest_dir / item["rel"]
+                dst_f = user_out_path / item["rel"]
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_f, dst_f)
+            try:
+                shutil.copy2(zip_path, user_out_path / zip_path.name)
+            except Exception:
+                pass
+            ctx.log(f"Saved {len(all_output_files)} artifact(s) + ZIP to: {user_out_path}")
+
+        ctx.set_result_file(str(zip_path))
+
+        summary_path = job_dest_dir / "summary.txt"
+        if summary_path.is_file():
+            try:
+                ctx.artifacts["summary"] = summary_path.read_text(encoding="utf-8")
+            except Exception:
+                pass
+
+        if o3_res.exit_code == 2:
+            ctx.status = "failed"
+            ctx.message = o3_res.stop_msg or "OpenMRS 3 tabular import failed."
+        else:
+            spa_dep = ctx.artifacts.get("o3_spa_deployment") or {}
+            if not apply:
+                done_msg = "OpenMRS 3 tabular import Dry-Run completed (no server writes made)."
+            elif spa_dep.get("deployed_files"):
+                done_msg = (
+                    f"OpenMRS 3 concepts, form(s) ({len(o3_res.forms_imported)}), and live in-form table "
+                    f"deployed to {spa_dep['host']}:{spa_dep['spa_dir']}. Hard-refresh OpenMRS 3 (Ctrl+Shift+R)."
+                )
+            elif o3_res.exit_code == 1:
+                done_msg = "OpenMRS 3 tabular import finished with warnings (see summary.txt & import_plan.csv)."
+            else:
+                done_msg = (
+                    f"OpenMRS 3 tabular import completed ({o3_res.created} created, {o3_res.reused} reused, "
+                    f"{len(o3_res.forms_imported)} form(s) published). Output ZIP includes imnid-tabular-o3.js."
+                )
+            ctx.update_progress(progress=100, message=done_msg)
+            ctx.status = "completed"
+    except Exception as e:
+        err_msg = f"OpenMRS 3 tabular form import failed: {str(e)}"
+        ctx.add_error(err_msg)
+        ctx.message = err_msg
+        ctx.status = "failed"
+
+
+
 
 

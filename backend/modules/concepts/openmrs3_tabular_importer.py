@@ -1,0 +1,904 @@
+# -*- coding: utf-8 -*-
+"""
+openmrs3_tabular_importer.py
+============================
+
+Dedicated OpenMRS 3 (O3) Tabular Form & Live In-Form Table Importer (CM-18).
+
+Accepts an OpenMRS 3 ZIP/folder (`LCG_openmrs3_import.zip`, O3 JSON packages, or
+even Bahmni CSV packages like `LCG_bahmni_import.zip` / `APH CHART` / `PREECLAMPSIA CHART`)
+and performs a non-destructive end-to-end import:
+
+  1. Loads concepts, ConvSets, and optional bundled O3 form JSONs (auto-converting
+     Bahmni CSV packages on the fly and auto-enabling `allowDecimal` on decimal numerics).
+  2. Non-destructively imports/reuses concepts & ConvSets via OpenMRS 3 REST
+     (`/ws/rest/v1/concept`) — never overwrites existing hospital concepts — and
+     records exact live server UUIDs in `uuid_map.csv`.
+  3. Builds & uploads valid OpenMRS 3 React Form Engine JSON schema(s) with 1-level
+     repeating `obsGroup` and non-blocking WHO/normal-range `warnsWhenExpression`
+     validators via `/ws/rest/v1/form` + `/ws/rest/v1/clobdata` + `/resource`,
+     optionally publishing (`published: true`) immediately.
+  4. Generates `o3_live_table/imnid-tabular-o3.js` (idempotently merged with any
+     already-deployed O3 tabular forms) and optionally deploys it to the OpenMRS 3
+     SPA (`/openmrs/spa/index.html`) via SSH / Docker with timestamped backups and
+     automatic rollback on validation errors.
+
+Completely isolated from `bahmni_concept_importer.py` (CM-13).
+"""
+from __future__ import annotations
+
+import base64
+import csv
+import datetime
+import json
+import os
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from backend.modules.concepts.bahmni_config_merger import _atomic_write_text, validate_js_syntax
+from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detail
+from backend.modules.concepts.import_form_schemas import (
+    RESOURCE_NAME,
+    create_form,
+    create_form_resource,
+    delete_form_resource,
+    get_form,
+    get_form_resources,
+    save_form,
+    upload_clobdata,
+)
+from backend.modules.concepts.openmrs3_tabular_builder import (
+    O3_INDEX_HTML_START,
+    O3PackageData,
+    _norm,
+    build_o3_generic_tabular_forms_and_schemas,
+    build_o3_lcg_form_schema,
+    inject_o3_index_html_script,
+    load_o3_tabular_package,
+    merge_o3_live_table_js,
+    resolve_o3_lcg_concept_map,
+)
+
+O3_SPA_CANDIDATE_DIRS: Tuple[str, ...] = (
+    "/usr/share/nginx/html/openmrs/spa",
+    "/usr/share/nginx/html",
+    "/var/www/html/openmrs/spa",
+    "/var/www/openmrs/spa",
+    "/opt/openmrs/spa",
+    "/app/spa",
+    "/srv/openmrs/spa",
+)
+
+_O3_DOCKER_CONTAINER_HINTS: Tuple[str, ...] = (
+    "frontend",
+    "o3-frontend",
+    "openmrs-frontend",
+    "gateway",
+    "proxy",
+    "nginx",
+    "spa",
+    "openmrs",
+)
+
+
+@dataclass
+class O3TabularImportResult:
+    exit_code: int = 0
+    stop_msg: str = ""
+    is_lcg: bool = False
+    source_format: str = "json"
+    counts: Dict[str, int] = field(default_factory=dict)
+    created: int = 0
+    reused: int = 0
+    failed: int = 0
+    decimal_inferred: List[str] = field(default_factory=list)
+    encounter_type_uuid: str = ""
+    encounter_type_name: str = ""
+    forms_generated: List[str] = field(default_factory=list)
+    forms_imported: List[Dict[str, Any]] = field(default_factory=list)
+    live_table_js_path: Optional[str] = None
+    install_guide_path: Optional[str] = None
+    uuid_map_path: Optional[str] = None
+    plan_csv_path: Optional[str] = None
+    summary_path: Optional[str] = None
+    warnings: List[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# OpenMRS 3 REST Helpers (Encounter Types, Concepts, ConvSets, Form Publish)
+# ---------------------------------------------------------------------------
+def resolve_o3_encounter_type(
+    client: OpenMRSClient,
+    preferred: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Return `(uuid, name)` for the preferred or best-matching OpenMRS 3 encounterType."""
+    try:
+        r = client.session.get(
+            client._url("/ws/rest/v1/encountertype"),
+            params={"v": "default"},
+            timeout=20,
+        )
+        r.raise_for_status()
+        types = [t for t in (r.json().get("results") or []) if isinstance(t, dict) and not t.get("retired")]
+    except Exception:
+        return (preferred or "").strip(), ""
+
+    if not types:
+        return (preferred or "").strip(), ""
+
+    pref = (preferred or "").strip()
+    if pref:
+        for t in types:
+            if str(t.get("uuid") or "").strip().lower() == pref.lower():
+                return str(t["uuid"]), str(t.get("display") or t.get("name") or "")
+        for t in types:
+            nm = str(t.get("display") or t.get("name") or "")
+            if _norm(nm) == _norm(pref) or _norm(pref) in _norm(nm):
+                return str(t["uuid"]), nm
+        # Allow explicit UUID even if not listed
+        if re.match(r"^[0-9a-fA-F-]{36}$", pref):
+            return pref, pref
+
+    for hint in ("consultation", "labour", "labor", "delivery", "adult return", "visit note", "vitals"):
+        for t in types:
+            nm = str(t.get("display") or t.get("name") or "")
+            if hint in nm.lower():
+                return str(t["uuid"]), nm
+
+    first = types[0]
+    return str(first.get("uuid") or ""), str(first.get("display") or first.get("name") or "")
+
+
+def _find_existing_concept_uuid(client: OpenMRSClient, name: str, preferred_uuid: Optional[str] = None) -> Optional[str]:
+    if preferred_uuid:
+        try:
+            c = client.get_concept(preferred_uuid)
+            if isinstance(c, dict) and c.get("uuid") and not c.get("retired"):
+                return str(c["uuid"])
+        except Exception:
+            pass
+    try:
+        found = client.find_concept_by_name(name)
+        if found and found != "AMBIGUOUS":
+            return str(found)
+    except Exception:
+        pass
+    return None
+
+
+def _order_sets_bottom_up(sets: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    by_norm = {_norm(s.get("fully_specified_name") or s.get("name")): s for s in sets}
+    visited: set[str] = set()
+    ordered: List[Dict[str, Any]] = []
+
+    def visit(nk: str) -> None:
+        if nk in visited or nk not in by_norm:
+            return
+        visited.add(nk)
+        s = by_norm[nk]
+        for m in (s.get("set_members") or []):
+            mk = _norm(m)
+            if mk in by_norm:
+                visit(mk)
+        ordered.append(s)
+
+    for k in by_norm:
+        visit(k)
+    return ordered
+
+
+def _import_or_resolve_o3_concepts(
+    pkg: O3PackageData,
+    client: Optional[OpenMRSClient],
+    *,
+    apply: bool,
+    config_only: bool,
+    log_fn: Callable[[str], None],
+    cancel_fn: Optional[Callable[[], bool]] = None,
+) -> Tuple[Dict[str, str], List[List[str]], Dict[str, int]]:
+    """Non-destructively plan/import OpenMRS 3 concepts & ConvSets.
+
+    Returns `(live_uuid_map_by_name, plan_rows, stats)`.
+    """
+    live_uuids: Dict[str, str] = {}
+    plan_rows: List[List[str]] = []
+    stats = {"create": 0, "reuse": 0, "created": 0, "reused": 0, "failed": 0}
+
+    # Seed with package UUIDs first (overridden by actual server UUIDs below)
+    for item in list(pkg.concepts) + list(pkg.concept_sets):
+        nm = str(item.get("fully_specified_name") or item.get("name") or "").strip()
+        uid = str(item.get("uuid") or "").strip()
+        if nm and uid:
+            live_uuids[nm] = uid
+
+    server_classes: Dict[str, dict] = {}
+    if client is not None and apply and not config_only:
+        try:
+            server_classes = client.get_concept_classes()
+        except Exception as exc:
+            log_fn(f"WARNING: Could not fetch concept classes ({error_detail(exc)}); will use package class names.")
+
+    def _resolve_class(raw_cls: str) -> str:
+        c = (raw_cls or "Misc").strip() or "Misc"
+        if not server_classes:
+            return c
+        if c.lower() in server_classes:
+            return server_classes[c.lower()]["name"]
+        if client is not None and apply and not config_only:
+            try:
+                created_c = client.create_concept_class(c)
+                cname = created_c.get("name") or c
+                server_classes[cname.lower()] = created_c
+                return cname
+            except Exception:
+                pass
+        return server_classes.get("misc", {}).get("name") or "Misc"
+
+    # Separate non-coded concepts first, then coded concepts, then ConvSets bottom-up
+    non_coded = [c for c in pkg.concepts if str(c.get("datatype") or "").strip().lower() != "coded"]
+    coded = [c for c in pkg.concepts if str(c.get("datatype") or "").strip().lower() == "coded"]
+    ordered_sets = _order_sets_bottom_up(pkg.concept_sets)
+
+    def _handle_concept(entry: Dict[str, Any], is_coded: bool) -> None:
+        if cancel_fn and cancel_fn():
+            return
+        nm = str(entry.get("fully_specified_name") or entry.get("name") or "").strip()
+        pkg_uid = str(entry.get("uuid") or "").strip()
+        dtype = str(entry.get("datatype") or "N/A")
+        ccls = str(entry.get("concept_class") or entry.get("conceptClass") or "Misc")
+
+        existing_uid = _find_existing_concept_uuid(client, nm, pkg_uid) if client is not None else None
+        if existing_uid:
+            live_uuids[nm] = existing_uid
+            stats["reuse"] += 1
+            stats["reused"] += 1
+            plan_rows.append(["concept", nm, dtype, ccls, "REUSE", existing_uid, "Existing concept reused"])
+            return
+
+        if config_only or not apply or client is None:
+            stats["create"] += 1
+            plan_rows.append(["concept", nm, dtype, ccls, "CREATE" if not config_only else "MISSING", pkg_uid, "Dry-run / offline"])
+            return
+
+        try:
+            created = client.create_concept(entry, _resolve_class(ccls))
+            new_uid = str(created["uuid"])
+            live_uuids[nm] = new_uid
+            stats["create"] += 1
+            stats["created"] += 1
+            plan_rows.append(["concept", nm, dtype, ccls, "CREATED", new_uid, "Created on OpenMRS 3"])
+        except Exception as exc:
+            stats["failed"] += 1
+            err = error_detail(exc)
+            plan_rows.append(["concept", nm, dtype, ccls, "ERROR", pkg_uid, err])
+            log_fn(f"  ERROR creating concept '{nm}': {err}")
+
+    for c in non_coded:
+        _handle_concept(c, False)
+    for c in coded:
+        _handle_concept(c, True)
+
+    # Link coded answers on newly created coded concepts
+    if client is not None and apply and not config_only:
+        live_norm = {_norm(k): v for k, v in live_uuids.items()}
+        for c in coded:
+            if cancel_fn and cancel_fn():
+                break
+            nm = str(c.get("fully_specified_name") or c.get("name") or "").strip()
+            cuid = live_norm.get(_norm(nm))
+            raw_answers = c.get("answers") or []
+            if not cuid or not raw_answers:
+                continue
+            ans_uuids: List[str] = []
+            for a in raw_answers:
+                anm = str(a.get("fully_specified_name") or a.get("name") or "") if isinstance(a, dict) else str(a)
+                auid = live_norm.get(_norm(anm)) or (a.get("uuid") if isinstance(a, dict) else None)
+                if auid and auid not in ans_uuids:
+                    ans_uuids.append(str(auid))
+            if ans_uuids:
+                try:
+                    existing_full = client.get_concept(cuid)
+                    existing_ans = [a.get("uuid") for a in (existing_full.get("answers") or []) if isinstance(a, dict) and a.get("uuid")]
+                    merged_ans = list(dict.fromkeys(existing_ans + ans_uuids))
+                    if len(merged_ans) > len(existing_ans):
+                        client.set_answers(cuid, merged_ans)
+                except Exception as exc:
+                    log_fn(f"  WARNING linking answers for '{nm}': {error_detail(exc)}")
+
+    # Create or reuse ConvSets bottom-up
+    live_norm = {_norm(k): v for k, v in live_uuids.items()}
+    for s in ordered_sets:
+        if cancel_fn and cancel_fn():
+            break
+        nm = str(s.get("fully_specified_name") or s.get("name") or "").strip()
+        pkg_uid = str(s.get("uuid") or "").strip()
+        ccls = str(s.get("concept_class") or s.get("conceptClass") or "ConvSet")
+        raw_members = s.get("set_members") or []
+        member_uuids = [live_norm[_norm(m)] for m in raw_members if _norm(m) in live_norm]
+
+        existing_uid = _find_existing_concept_uuid(client, nm, pkg_uid) if client is not None else None
+        if existing_uid:
+            live_uuids[nm] = existing_uid
+            live_norm[_norm(nm)] = existing_uid
+            stats["reuse"] += 1
+            stats["reused"] += 1
+            plan_rows.append(["set", nm, "N/A", ccls, "REUSE", existing_uid, f"Reused ConvSet ({len(member_uuids)} members)"])
+            continue
+
+        if config_only or not apply or client is None:
+            stats["create"] += 1
+            plan_rows.append(["set", nm, "N/A", ccls, "CREATE" if not config_only else "MISSING", pkg_uid, f"{len(raw_members)} members"])
+            continue
+
+        try:
+            created = client.create_concept_set(s, _resolve_class(ccls), member_uuids)
+            new_uid = str(created["uuid"])
+            live_uuids[nm] = new_uid
+            live_norm[_norm(nm)] = new_uid
+            stats["create"] += 1
+            stats["created"] += 1
+            plan_rows.append(["set", nm, "N/A", ccls, "CREATED", new_uid, f"Created ConvSet ({len(member_uuids)} members)"])
+        except Exception as exc:
+            stats["failed"] += 1
+            err = error_detail(exc)
+            plan_rows.append(["set", nm, "N/A", ccls, "ERROR", pkg_uid, err])
+            log_fn(f"  ERROR creating concept set '{nm}': {err}")
+
+    return live_uuids, plan_rows, stats
+
+
+def import_and_publish_o3_form(
+    client: OpenMRSClient,
+    schema: Dict[str, Any],
+    *,
+    publish: bool = True,
+    log_fn: Callable[[str], None],
+) -> Dict[str, Any]:
+    """Create or update an OpenMRS 3 form + clobdata JSON schema resource, and optionally publish."""
+    form_name = str(schema.get("name") or "Tabular Form").strip()
+    form_uuid = str(schema.get("uuid") or "").strip()
+    form_version = str(schema.get("version") or "1.0")
+    form_desc = str(schema.get("description") or form_name)
+
+    # Resolve existing form by UUID OR exact name to avoid duplicate form name errors
+    existing = get_form(client, form_uuid) if form_uuid else None
+    if existing is None:
+        try:
+            r = client.session.get(
+                client._url("/ws/rest/v1/form"),
+                params={"q": form_name, "v": "full"},
+                timeout=30,
+            )
+            if r.status_code == 200:
+                for cand in (r.json().get("results") or []):
+                    if isinstance(cand, dict) and _norm(cand.get("name")) == _norm(form_name) and not cand.get("retired"):
+                        existing = cand
+                        form_uuid = str(cand["uuid"])
+                        schema["uuid"] = form_uuid
+                        break
+        except Exception:
+            pass
+
+    payload: Dict[str, Any] = {
+        "name": form_name,
+        "description": form_desc,
+        "version": form_version,
+        "published": bool(publish),
+    }
+    if schema.get("encounterType"):
+        payload["encounterType"] = schema["encounterType"]
+
+    if existing:
+        log_fn(f"  Updating existing O3 form '{form_name}' ({form_uuid})...")
+        save_form(client, form_uuid, payload)
+    else:
+        if form_uuid:
+            payload["uuid"] = form_uuid
+        created = create_form(client, payload)
+        form_uuid = str(created.get("uuid") or form_uuid)
+        schema["uuid"] = form_uuid
+        log_fn(f"  Created O3 form '{form_name}' ({form_uuid}).")
+
+    schema_str = json.dumps(schema, indent=2, ensure_ascii=False)
+    clob = upload_clobdata(client, schema_str)
+    clob_uuid = str(clob["uuid"])
+
+    existing_resources = get_form_resources(client, form_uuid)
+    for res_item in existing_resources:
+        if res_item.get("name") == RESOURCE_NAME and res_item.get("uuid"):
+            delete_form_resource(client, form_uuid, str(res_item["uuid"]))
+
+    create_form_resource(
+        client,
+        form_uuid,
+        {
+            "name": RESOURCE_NAME,
+            "dataType": "AmpathJsonSchema",
+            "valueReference": clob_uuid,
+        },
+    )
+    if publish:
+        try:
+            save_form(client, form_uuid, {"published": True})
+        except Exception:
+            pass
+    log_fn(f"  Uploaded JSON schema (clob={clob_uuid}) and {'published' if publish else 'saved as draft'} '{form_name}'.")
+    return {
+        "name": form_name,
+        "uuid": form_uuid,
+        "clob_uuid": clob_uuid,
+        "published": bool(publish),
+    }
+
+
+# ---------------------------------------------------------------------------
+# OpenMRS 3 SPA Live Table SSH / Docker Auto-Discovery & Deployer
+# ---------------------------------------------------------------------------
+def _detect_o3_spa_in_docker(cli: Any, preferred_container: Optional[str], preferred_dir: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """Locate `(container_name, spa_dir_with_index_html)` inside a Docker host running OpenMRS 3."""
+    rc, out, _ = cli.exec("docker ps --format '{{.Names}}' 2>/dev/null || sudo -n docker ps --format '{{.Names}}' 2>/dev/null")
+    if rc != 0 or not out.strip():
+        return None, None
+    containers = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if preferred_container and preferred_container in containers:
+        ordered = [preferred_container] + [c for c in containers if c != preferred_container]
+    else:
+        ordered = sorted(
+            containers,
+            key=lambda c: (
+                0 if any(h in c.lower() for h in _O3_DOCKER_CONTAINER_HINTS) else 1,
+                c.lower(),
+            ),
+        )
+    cand_dirs = ([preferred_dir.rstrip("/")] if preferred_dir and preferred_dir not in ("/auto", "auto") else []) + list(O3_SPA_CANDIDATE_DIRS)
+    for cname in ordered:
+        q_c = shlex.quote(cname)
+        for d in cand_dirs:
+            q_d = shlex.quote(f"{d}/index.html")
+            rc2, _, _ = cli.exec(f"docker exec {q_c} test -f {q_d} 2>/dev/null")
+            if rc2 == 0:
+                return cname, d
+        # Fallback fast find inside likely O3 frontend container
+        if any(h in cname.lower() for h in ("frontend", "spa", "nginx", "gateway")):
+            rc3, fout, _ = cli.exec(
+                f"docker exec {q_c} sh -c 'find /usr/share/nginx /var/www /opt /app -maxdepth 4 -name index.html 2>/dev/null | head -n 5'"
+            )
+            if rc3 == 0 and fout.strip():
+                for line in fout.splitlines():
+                    p = line.strip()
+                    if p.endswith("/index.html"):
+                        return cname, p[:-len("/index.html")]
+    return None, None
+
+
+def _detect_o3_spa_bare_metal(cli: Any, preferred_dir: Optional[str]) -> Optional[str]:
+    cand_dirs = ([preferred_dir.rstrip("/")] if preferred_dir and preferred_dir not in ("/auto", "auto") else []) + list(O3_SPA_CANDIDATE_DIRS)
+    for d in cand_dirs:
+        rc, _, _ = cli.exec(f"test -f {shlex.quote(d + '/index.html')}")
+        if rc == 0:
+            return d
+    return None
+
+
+def fetch_o3_spa_files_via_ssh(
+    *,
+    host: str,
+    username: str,
+    password: str,
+    port: int = 22,
+    deployment_type: str = "docker",
+    docker_container: Optional[str] = None,
+    spa_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read existing `index.html` and optional `imnid-tabular-o3.js` from an OpenMRS 3 SPA host/Docker."""
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        _SSHClient,
+        is_local_windows_docker,
+        normalize_deployment_type,
+    )
+
+    mode = normalize_deployment_type(deployment_type)
+    if is_local_windows_docker(host, mode):
+        return _fetch_o3_spa_local_windows_docker(docker_container, spa_dir)
+
+    with _SSHClient(host, username, password, port=port) as cli:
+        container: Optional[str] = None
+        resolved_dir: Optional[str] = None
+        if mode in ("docker", "windows_docker"):
+            container, resolved_dir = _detect_o3_spa_in_docker(cli, docker_container, spa_dir)
+        if not resolved_dir:
+            resolved_dir = _detect_o3_spa_bare_metal(cli, spa_dir)
+        if not resolved_dir:
+            raise RuntimeError(
+                "Could not locate OpenMRS 3 SPA index.html on the server. "
+                "Specify the SPA directory or Docker container name in Advanced Overrides."
+            )
+
+        def _read(rel: str) -> Optional[str]:
+            fp = f"{resolved_dir}/{rel}"
+            cmd = (
+                f"docker exec {shlex.quote(container)} cat {shlex.quote(fp)} 2>/dev/null"
+                if container
+                else f"cat {shlex.quote(fp)} 2>/dev/null"
+            )
+            rc, out, _ = cli.exec(cmd)
+            return out if rc == 0 and out else None
+
+        return {
+            "host": host,
+            "deployment_type": mode,
+            "docker_container": container,
+            "spa_dir": resolved_dir,
+            "index_html": _read("index.html"),
+            "live_table_js": _read("imnid-tabular-o3.js"),
+        }
+
+
+def _fetch_o3_spa_local_windows_docker(docker_container: Optional[str], spa_dir: Optional[str]) -> Dict[str, Any]:
+    proc = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=15)
+    containers = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    ordered = (
+        [docker_container] + [c for c in containers if c != docker_container]
+        if docker_container and docker_container in containers
+        else sorted(containers, key=lambda c: (0 if any(h in c.lower() for h in _O3_DOCKER_CONTAINER_HINTS) else 1, c.lower()))
+    )
+    cand_dirs = ([spa_dir.rstrip("/")] if spa_dir and spa_dir not in ("/auto", "auto") else []) + list(O3_SPA_CANDIDATE_DIRS)
+    for cname in ordered:
+        for d in cand_dirs:
+            chk = subprocess.run(["docker", "exec", cname, "test", "-f", f"{d}/index.html"], capture_output=True, timeout=10)
+            if chk.returncode == 0:
+                idx = subprocess.run(["docker", "exec", cname, "cat", f"{d}/index.html"], capture_output=True, text=True, timeout=15)
+                js = subprocess.run(["docker", "exec", cname, "cat", f"{d}/imnid-tabular-o3.js"], capture_output=True, text=True, timeout=15)
+                return {
+                    "host": "localhost",
+                    "deployment_type": "windows_docker",
+                    "docker_container": cname,
+                    "spa_dir": d,
+                    "index_html": idx.stdout if idx.returncode == 0 else None,
+                    "live_table_js": js.stdout if js.returncode == 0 else None,
+                }
+    raise RuntimeError("Could not locate OpenMRS 3 SPA index.html in local Docker Desktop containers.")
+
+
+def deploy_o3_spa_live_table_via_ssh(
+    *,
+    host: str,
+    username: str,
+    password: str,
+    live_table_js_text: str,
+    port: int = 22,
+    deployment_type: str = "docker",
+    docker_container: Optional[str] = None,
+    spa_dir: Optional[str] = None,
+    template_version: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Back up `index.html`, deploy `imnid-tabular-o3.js`, and inject `<script>` tag into O3 SPA."""
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        _SSHClient,
+        is_local_windows_docker,
+        normalize_deployment_type,
+    )
+
+    mode = normalize_deployment_type(deployment_type)
+    ver = template_version or datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    fetched = fetch_o3_spa_files_via_ssh(
+        host=host,
+        username=username,
+        password=password,
+        port=port,
+        deployment_type=mode,
+        docker_container=docker_container,
+        spa_dir=spa_dir,
+    )
+    existing_html = fetched.get("index_html") or ""
+    if "<html" not in existing_html.lower():
+        raise RuntimeError(f"Fetched {fetched['spa_dir']}/index.html does not look like valid HTML.")
+
+    updated_html, html_action = inject_o3_index_html_script(existing_html, version=ver)
+    if O3_INDEX_HTML_START not in updated_html or "</html>" not in updated_html.lower():
+        raise RuntimeError("Updated O3 index.html failed post-injection sanity check.")
+
+    r_container = fetched.get("docker_container")
+    r_dir = fetched["spa_dir"]
+    js_b64 = base64.b64encode(live_table_js_text.encode("utf-8")).decode("ascii")
+    html_b64 = base64.b64encode(updated_html.encode("utf-8")).decode("ascii")
+    backup_note = f"{r_dir}/index.html.imnid_bak_{ts}"
+
+    if is_local_windows_docker(host, mode):
+        assert r_container
+        subprocess.run(["docker", "exec", r_container, "cp", f"{r_dir}/index.html", backup_note], check=True, timeout=15)
+        subprocess.run(
+            ["docker", "exec", "-i", r_container, "sh", "-c", f"cat > {shlex.quote(r_dir + '/imnid-tabular-o3.js')}"],
+            input=live_table_js_text.encode("utf-8"),
+            check=True,
+            timeout=20,
+        )
+        subprocess.run(
+            ["docker", "exec", "-i", r_container, "sh", "-c", f"cat > {shlex.quote(r_dir + '/index.html')}"],
+            input=updated_html.encode("utf-8"),
+            check=True,
+            timeout=20,
+        )
+    else:
+        with _SSHClient(host, username, password, port=port) as cli:
+            def _run_target(inner_cmd: str) -> Tuple[int, str, str]:
+                if r_container:
+                    return cli.exec(f"docker exec {shlex.quote(r_container)} sh -c {shlex.quote(inner_cmd)}")
+                return cli.exec(inner_cmd)
+
+            # Backup original index.html
+            rc_b, _, err_b = _run_target(f"cp -p {shlex.quote(r_dir + '/index.html')} {shlex.quote(backup_note)}")
+            if rc_b != 0:
+                raise RuntimeError(f"Could not back up {r_dir}/index.html: {err_b}")
+
+            try:
+                rc1, _, err1 = _run_target(
+                    f"printf '%s' {shlex.quote(js_b64)} | base64 -d > {shlex.quote(r_dir + '/imnid-tabular-o3.js')} && chmod 644 {shlex.quote(r_dir + '/imnid-tabular-o3.js')}"
+                )
+                if rc1 != 0:
+                    raise RuntimeError(f"Failed writing imnid-tabular-o3.js: {err1}")
+                rc2, _, err2 = _run_target(
+                    f"printf '%s' {shlex.quote(html_b64)} | base64 -d > {shlex.quote(r_dir + '/index.html')} && chmod 644 {shlex.quote(r_dir + '/index.html')}"
+                )
+                if rc2 != 0:
+                    raise RuntimeError(f"Failed updating index.html: {err2}")
+                # Verify marker is present
+                rc3, _, _ = _run_target(f"grep -q 'IMNID_O3_TABULAR_START' {shlex.quote(r_dir + '/index.html')}")
+                if rc3 != 0:
+                    raise RuntimeError("Post-deploy verification failed: IMNID script marker missing from index.html")
+            except Exception:
+                # Auto-rollback original index.html
+                _run_target(f"cp -p {shlex.quote(backup_note)} {shlex.quote(r_dir + '/index.html')}")
+                raise
+
+    return {
+        "host": host,
+        "deployment_type": mode,
+        "docker_container": r_container,
+        "spa_dir": r_dir,
+        "backup_path": backup_note,
+        "html_action": html_action,
+        "deployed_files": ["imnid-tabular-o3.js", "index.html"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# End-to-End CM-18 Orchestrator
+# ---------------------------------------------------------------------------
+def run_o3_tabular_import(
+    folder: str,
+    out_dir: str,
+    *,
+    url: Optional[str] = None,
+    user: Optional[str] = None,
+    password: Optional[str] = None,
+    apply: bool = False,
+    config_only: bool = False,
+    publish_form: bool = True,
+    auto_allow_decimal: bool = True,
+    encounter_type: Optional[str] = None,
+    existing_live_table_js: Optional[str] = None,
+    log_fn: Optional[Callable[[str], None]] = None,
+    cancel_fn: Optional[Callable[[], bool]] = None,
+) -> O3TabularImportResult:
+    """Execute the end-to-end OpenMRS 3 Tabular Form & Live In-Form Table Import (CM-18)."""
+
+    def _log(msg: str) -> None:
+        if log_fn:
+            log_fn(msg)
+
+    res = O3TabularImportResult()
+    os.makedirs(out_dir, exist_ok=True)
+    forms_dir = os.path.join(out_dir, "forms")
+    live_dir = os.path.join(out_dir, "o3_live_table")
+    os.makedirs(forms_dir, exist_ok=True)
+    os.makedirs(live_dir, exist_ok=True)
+
+    pkg_path = Path(folder)
+    _log(f"Scanning OpenMRS 3 tabular package: {pkg_path} ...")
+    pkg = load_o3_tabular_package(pkg_path, auto_allow_decimal=auto_allow_decimal)
+    res.is_lcg = pkg.is_lcg
+    res.source_format = pkg.source_format
+    res.decimal_inferred = list(pkg.decimal_inferred)
+    _log(
+        f"  Detected format={pkg.source_format} | type={'WHO Labour Care Guide' if pkg.is_lcg else 'Generic Tabular Chart'} | "
+        f"concepts={len(pkg.concepts)}, sets={len(pkg.concept_sets)}, bundled_forms={len(pkg.bundled_forms)}"
+    )
+    if res.decimal_inferred:
+        _log(f"  Auto-enabled allowDecimal on {len(res.decimal_inferred)} numeric concept(s): {', '.join(res.decimal_inferred[:8])}")
+
+    # Connect to OpenMRS 3 REST if URL provided
+    client: Optional[OpenMRSClient] = None
+    if url:
+        client = OpenMRSClient(url, user or "", password or "")
+        try:
+            _log(f"Testing OpenMRS 3 REST connection ({url}) ...")
+            client.test_connection()
+            _log("  OpenMRS 3 REST authenticated successfully.")
+        except Exception as exc:
+            res.stop_msg = f"OpenMRS 3 connection failed: {error_detail(exc)}"
+            res.exit_code = 2
+            _log(f"ERROR: {res.stop_msg}")
+            return res
+
+    # 1. Resolve encounterType on OpenMRS 3
+    if client is not None:
+        et_uid, et_nm = resolve_o3_encounter_type(client, preferred=encounter_type)
+        res.encounter_type_uuid = et_uid
+        res.encounter_type_name = et_nm
+        if et_uid:
+            _log(f"  Resolved encounterType: {et_nm or et_uid} ({et_uid})")
+        else:
+            res.warnings.append("No encounterType found on server; forms may need encounterType assigned in Form Builder.")
+    elif encounter_type:
+        res.encounter_type_uuid = encounter_type.strip()
+
+    # 2. Import / resolve concepts & ConvSets non-destructively
+    live_uuid_map, plan_rows, stats = _import_or_resolve_o3_concepts(
+        pkg,
+        client,
+        apply=apply,
+        config_only=config_only,
+        log_fn=_log,
+        cancel_fn=cancel_fn,
+    )
+    res.counts = {"CREATE": stats["create"], "REUSE": stats["reuse"], "ERROR": stats["failed"]}
+    res.created = stats["created"]
+    res.reused = stats["reused"]
+    res.failed = stats["failed"]
+
+    # Write import_plan.csv & uuid_map.csv
+    plan_csv = os.path.join(out_dir, "import_plan.csv")
+    with open(plan_csv, "w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["kind", "name", "datatype", "class", "action", "uuid", "detail"])
+        w.writerows(plan_rows)
+    res.plan_csv_path = plan_csv
+
+    umap_csv = os.path.join(out_dir, "uuid_map.csv")
+    with open(umap_csv, "w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["name", "uuid"])
+        for nm, uid in sorted(live_uuid_map.items()):
+            w.writerow([nm, uid])
+    res.uuid_map_path = umap_csv
+
+    # Save normalized O3 JSON concepts/sets inside output bundle for reuse
+    if pkg.concepts:
+        _atomic_write_text(
+            os.path.join(out_dir, "concepts_import.json"),
+            json.dumps(pkg.concepts, indent=2, ensure_ascii=False) + "\n",
+        )
+    if pkg.concept_sets:
+        _atomic_write_text(
+            os.path.join(out_dir, "concept_sets_import.json"),
+            json.dumps(pkg.concept_sets, indent=2, ensure_ascii=False) + "\n",
+        )
+
+    # 3. Build O3 React Form Engine schema(s) + Live Auto-Updating `imnid-tabular-o3.js`
+    forms_to_import: List[Dict[str, Any]] = []
+    lcg_cmap: Optional[Dict[str, Dict[str, str]]] = None
+    generic_schemas: List[Dict[str, Any]] = []
+
+    if pkg.is_lcg:
+        lcg_cmap = resolve_o3_lcg_concept_map(pkg=pkg, live_uuid_map=live_uuid_map)
+        lcg_form = build_o3_lcg_form_schema(
+            lcg_cmap,
+            encounter_type_uuid=res.encounter_type_uuid,
+            published=publish_form,
+        )
+        fpath = os.path.join(forms_dir, "WHO_Labour_Care_Guide.form.json")
+        _atomic_write_text(fpath, json.dumps(lcg_form, indent=2, ensure_ascii=False) + "\n")
+        res.forms_generated.append(fpath)
+        forms_to_import.append(lcg_form)
+        _log("Generated OpenMRS 3 WHO Labour Care Guide form schema (forms/WHO_Labour_Care_Guide.form.json).")
+    else:
+        pairs = build_o3_generic_tabular_forms_and_schemas(
+            pkg,
+            live_uuid_map=live_uuid_map,
+            encounter_type_uuid=res.encounter_type_uuid,
+            published=publish_form,
+        )
+        for idx, (o3_form, live_sc) in enumerate(pairs):
+            safe = re.sub(r"[^A-Za-z0-9]+", "_", str(o3_form.get("name") or f"Tabular_{idx + 1}")).strip("_") or f"Tabular_{idx + 1}"
+            fpath = os.path.join(forms_dir, f"{safe}.form.json")
+            _atomic_write_text(fpath, json.dumps(o3_form, indent=2, ensure_ascii=False) + "\n")
+            res.forms_generated.append(fpath)
+            forms_to_import.append(o3_form)
+            generic_schemas.append(live_sc)
+            _log(f"Generated OpenMRS 3 tabular form schema (forms/{safe}.form.json).")
+
+        if not forms_to_import and pkg.bundled_forms:
+            for idx, bf in enumerate(pkg.bundled_forms):
+                bf_copy = copy.deepcopy(bf)
+                if res.encounter_type_uuid and not bf_copy.get("encounterType"):
+                    bf_copy["encounterType"] = res.encounter_type_uuid
+                safe = re.sub(r"[^A-Za-z0-9]+", "_", str(bf_copy.get("name") or f"Form_{idx + 1}")).strip("_")
+                fpath = os.path.join(forms_dir, f"{safe}.form.json")
+                _atomic_write_text(fpath, json.dumps(bf_copy, indent=2, ensure_ascii=False) + "\n")
+                res.forms_generated.append(fpath)
+                forms_to_import.append(bf_copy)
+
+    # 4. Generate & validate `imnid-tabular-o3.js`
+    merged_js, js_action = merge_o3_live_table_js(
+        existing_live_table_js,
+        lcg_concept_map=lcg_cmap,
+        generic_schemas=generic_schemas,
+    )
+    js_path = os.path.join(live_dir, "imnid-tabular-o3.js")
+    _atomic_write_text(js_path, merged_js)
+    js_err = validate_js_syntax(js_path)
+    if js_err:
+        raise ValueError(f"Generated imnid-tabular-o3.js failed JS syntax validation: {js_err}")
+    res.live_table_js_path = js_path
+    _log(f"Prepared OpenMRS 3 live in-form table engine (o3_live_table/imnid-tabular-o3.js [{js_action}]).")
+
+    install_txt = os.path.join(out_dir, "INSTALL_O3_LIVE_TABLE.txt")
+    _atomic_write_text(
+        install_txt,
+        "OpenMRS 3 Live Auto-Updating In-Form Table Installation\n"
+        "=======================================================\n\n"
+        "If you enabled SSH/Docker Auto-Deploy in CM-18, this is already deployed automatically.\n"
+        "For manual installation on an OpenMRS 3 server:\n\n"
+        "  1. Copy `o3_live_table/imnid-tabular-o3.js` into your O3 SPA directory next to `index.html`\n"
+        "     (e.g. `/usr/share/nginx/html/openmrs/spa/imnid-tabular-o3.js` inside your O3 frontend container).\n"
+        "  2. Add these 3 lines directly before `</body>` in `index.html`:\n"
+        "       <!-- IMNID_O3_TABULAR_START -->\n"
+        '       <script src="imnid-tabular-o3.js" defer></script>\n'
+        "       <!-- IMNID_O3_TABULAR_END -->\n"
+        "  3. Hard-refresh OpenMRS 3 (Ctrl+Shift+R) and open the form in Patient Chart -> Forms.\n",
+    )
+    res.install_guide_path = install_txt
+
+    # 5. Upload & publish O3 form(s) to OpenMRS 3 REST on Live Apply
+    if apply and client is not None and not (cancel_fn and cancel_fn()):
+        for form_obj in forms_to_import:
+            try:
+                imp = import_and_publish_o3_form(client, form_obj, publish=publish_form, log_fn=_log)
+                res.forms_imported.append(imp)
+            except Exception as f_exc:
+                err = error_detail(f_exc)
+                res.failed += 1
+                res.warnings.append(f"Failed importing O3 form '{form_obj.get('name')}': {err}")
+                _log(f"  ERROR importing O3 form '{form_obj.get('name')}': {err}")
+
+    # 6. Write summary.txt
+    summary_lines = [
+        "OpenMRS 3 Tabular Form & Live In-Form Table Importer (CM-18) - Summary",
+        "======================================================================",
+        f"Generated: {datetime.datetime.now().isoformat(timespec='seconds')}",
+        f"Mode: {'APPLY (writes enabled)' if apply else 'DRY RUN (no server writes)'} | "
+        f"Scope: {'Form & Live Table Only' if config_only else 'Full Import (Concepts + Form + Live Table)'}",
+        f"Package: {pkg_path} (format={pkg.source_format}, type={'WHO LCG' if pkg.is_lcg else 'Generic Tabular'})",
+        f"Server: {url or '(offline)'}",
+        f"Encounter Type: {res.encounter_type_name or '(none)'} ({res.encounter_type_uuid or 'n/a'})",
+        "",
+        f"Concepts & Sets: CREATE={res.counts.get('CREATE', 0)}  REUSE={res.counts.get('REUSE', 0)}  "
+        f"CREATED={res.created}  FAILED={res.failed}",
+        f"O3 Form Schemas Generated ({len(res.forms_generated)}): {', '.join(os.path.basename(p) for p in res.forms_generated)}",
+    ]
+    if res.forms_imported:
+        for fi in res.forms_imported:
+            summary_lines.append(
+                f"  Imported O3 Form: {fi['name']} (uuid={fi['uuid']}, clob={fi['clob_uuid']}, published={fi['published']})"
+            )
+    summary_lines.append("Live In-Form Table Script: o3_live_table/imnid-tabular-o3.js")
+    if res.warnings:
+        summary_lines.append("")
+        summary_lines.append("Warnings:")
+        for w in res.warnings:
+            summary_lines.append(f"  - {w}")
+    if not apply:
+        summary_lines.extend(["", "DRY RUN: no concepts or forms were written to OpenMRS 3."])
+
+    summary_path = os.path.join(out_dir, "summary.txt")
+    _atomic_write_text(summary_path, "\n".join(summary_lines) + "\n")
+    res.summary_path = summary_path
+    res.exit_code = 1 if res.failed > 0 else 0
+    return res
