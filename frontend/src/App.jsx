@@ -27,6 +27,7 @@ const DataManagementPage = lazy(() => import('./pages/DataManagementPage'));
 const InteropPage = lazy(() => import('./pages/InteropPage'));
 const ConceptsPage = lazy(() => import('./pages/ConceptsPage'));
 const HmisPage = lazy(() => import('./pages/HmisPage'));
+const ServerManagementPage = lazy(() => import('./pages/ServerManagementPage'));
 
 const PageLoader = () => (
   <div className="min-h-[50vh] flex flex-col items-center justify-center p-8 text-slate-400 gap-3">
@@ -138,6 +139,10 @@ function App() {
                   {/* HMIS Reporting & Subroutes */}
                   <Route path="hmis" element={<ModuleGuard moduleKey="hmis"><HmisPage /></ModuleGuard>} />
                   <Route path="hmis/:feature" element={<ModuleGuard moduleKey="hmis"><HmisPage /></ModuleGuard>} />
+
+                  {/* Server Management & Subroutes */}
+                  <Route path="server-management" element={<ModuleGuard moduleKey="server_management"><ServerManagementPage /></ModuleGuard>} />
+                  <Route path="server-management/:feature" element={<ModuleGuard moduleKey="server_management"><ServerManagementPage /></ModuleGuard>} />
 
                   <Route path="jobs" element={<ModuleGuard moduleKey="jobs"><JobHistory /></ModuleGuard>} />
                   <Route path="settings" element={<ModuleGuard moduleKey="settings"><Settings /></ModuleGuard>} />

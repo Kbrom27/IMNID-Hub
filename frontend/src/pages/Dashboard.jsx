@@ -96,6 +96,14 @@ const QUICK_ACTIONS = [
     accent: 'from-blue-500/15 to-indigo-500/10 text-blue-600 dark:text-blue-400 border-blue-200/80 dark:border-blue-800/70',
     hover: 'hover:border-blue-300 dark:hover:border-blue-700',
   },
+  {
+    label: 'Database Backup',
+    caption: 'Automated OpenMRS 3 backups',
+    to: '/server-management/db-backup',
+    icon: Server,
+    accent: 'from-sky-500/15 to-blue-500/10 text-sky-600 dark:text-sky-400 border-sky-200/80 dark:border-sky-800/70',
+    hover: 'hover:border-sky-300 dark:hover:border-sky-700',
+  },
 ];
 const CHART_HEX_TO_TOKEN = {
   '#0d9488': 'var(--chart-teal)',

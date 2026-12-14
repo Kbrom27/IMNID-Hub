@@ -17,6 +17,7 @@ MODULE_KEYS: Tuple[str, ...] = (
     "interop",
     "concepts",
     "hmis",
+    "server_management",
     "settings",
 )
 
@@ -26,6 +27,7 @@ OPERATIONAL_MODULES: Tuple[str, ...] = (
     "interop",
     "concepts",
     "hmis",
+    "server_management",
 )
 
 VALID_ACCESS_LEVELS: Tuple[str, ...] = ("none", "view", "edit")
@@ -41,6 +43,7 @@ MODULE_LABELS: Dict[str, str] = {
     "interop": "EMR–DHIS2 Interoperability Pipelines",
     "concepts": "Concepts & Forms Tools",
     "hmis": "HMIS Reporting & Inpatient Registers",
+    "server_management": "Server Management & Backups",
     "settings": "Settings & Server Connections",
 }
 
@@ -61,6 +64,7 @@ def default_module_permissions(role: str) -> Dict[str, str]:
             "interop": "none",
             "concepts": "none",
             "hmis": "none",
+            "server_management": "none",
             "settings": "none",
         }
     # Legacy viewer: read-only across operational/analytics modules, no settings access
@@ -130,6 +134,8 @@ def infer_module_from_path(path: str) -> Optional[str]:
         return "concepts"
     if p.startswith("/api/hmis"):
         return "hmis"
+    if p.startswith("/api/server-management"):
+        return "server_management"
     if p.startswith("/api/settings"):
         return "settings"
     if p.startswith("/api/connections"):

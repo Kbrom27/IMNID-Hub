@@ -338,6 +338,39 @@ def init_db():
             pass
 
     cursor.execute("""
+    CREATE TABLE IF NOT EXISTS db_backup_schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        target_mode TEXT NOT NULL DEFAULT 'local',
+        container_name TEXT DEFAULT '',
+        project_dir TEXT DEFAULT '',
+        db_name TEXT DEFAULT 'openmrs',
+        db_user TEXT DEFAULT '',
+        encrypted_db_password TEXT DEFAULT '',
+        ssh_host TEXT DEFAULT '',
+        ssh_port INTEGER NOT NULL DEFAULT 22,
+        ssh_username TEXT DEFAULT '',
+        encrypted_ssh_password TEXT DEFAULT '',
+        ssh_use_sudo INTEGER NOT NULL DEFAULT 0,
+        output_dir TEXT NOT NULL DEFAULT '/home/backup',
+        filename_prefix TEXT NOT NULL DEFAULT 'openmrs-backup',
+        file_format TEXT NOT NULL DEFAULT 'sql.gz',
+        retention_count INTEGER NOT NULL DEFAULT 30,
+        catch_up_missed INTEGER NOT NULL DEFAULT 1,
+        cron_expr TEXT NOT NULL DEFAULT '0 2 * * *',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at TEXT,
+        last_job_id TEXT,
+        last_status TEXT,
+        last_backup_file TEXT,
+        last_backup_size_bytes INTEGER DEFAULT 0,
+        created_by TEXT DEFAULT 'system',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    """)
+
+    cursor.execute("""
     CREATE TABLE IF NOT EXISTS security_audit_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor TEXT NOT NULL,

@@ -28,14 +28,17 @@ async def lifespan(app: FastAPI):
     record_installed_version_in_db()
     from backend.modules.interop.scheduler import interop_scheduler
     from backend.modules.data_management.scheduler import dhis2_sync_scheduler
+    from backend.modules.server_management.scheduler import db_backup_scheduler
     interop_scheduler.start()
     dhis2_sync_scheduler.start()
+    db_backup_scheduler.start()
     logger.info("IMNID Hub backend initialized successfully.")
     try:
         yield
     finally:
         interop_scheduler.stop()
         dhis2_sync_scheduler.stop()
+        db_backup_scheduler.stop()
 
 app = FastAPI(
     title="IMNID Hub API",
@@ -92,6 +95,7 @@ from backend.modules.data_management import router as data_management_router
 from backend.modules.interop import router as interop_router
 from backend.modules.concepts import router as concepts_router
 from backend.modules.hmis import router as hmis_router
+from backend.modules.server_management import router as server_management_router
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
@@ -106,6 +110,7 @@ app.include_router(data_management_router.router)
 app.include_router(interop_router.router)
 app.include_router(concepts_router.router)
 app.include_router(hmis_router.router)
+app.include_router(server_management_router.router)
 
 # Mount static frontend if available (for native desktop / standalone installations)
 def setup_frontend_serving(application: FastAPI):

@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   Boxes,
   FileSpreadsheet,
+  Server,
   Settings,
   History,
   ChevronRight,
@@ -29,6 +30,8 @@ const NAV_LABEL_KEYS = {
   'Interoperability': 'nav.interoperability',
   'Concepts & Forms': 'nav.conceptsForms',
   'Reporting': 'nav.reporting',
+  'Server Management': 'nav.serverManagement',
+  'OpenMRS 3 Database Backup': 'nav.dbBackup',
   'Dashboard': 'nav.dashboard',
   'Job Monitor': 'nav.jobMonitor',
   'SmartCare to OpenMRS 3': 'nav.smartcare',
@@ -150,6 +153,21 @@ const NAV_GROUPS = [
       },
     ],
   },
+  {
+    title: 'Server Management',
+    items: [
+      {
+        to: '/server-management',
+        label: 'Server Management',
+        icon: Server,
+        moduleKey: 'server_management',
+        badgeCount: 1,
+        subItems: [
+          { label: 'OpenMRS 3 Database Backup', to: '/server-management/db-backup' },
+        ],
+      },
+    ],
+  },
 ];
 
 /**
@@ -199,6 +217,12 @@ const GROUP_ACCENTS = {
     activeBar: 'bg-emerald-500 dark:bg-emerald-400',
     activeIcon: 'text-emerald-600 dark:text-emerald-400',
     subActive: 'text-emerald-700 bg-emerald-50/90 dark:text-emerald-300 dark:bg-emerald-500/15 font-semibold',
+  },
+  'Server Management': {
+    activePill: 'bg-sky-50/90 text-sky-800 border border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25 shadow-2xs',
+    activeBar: 'bg-sky-500 dark:bg-sky-400',
+    activeIcon: 'text-sky-600 dark:text-sky-400',
+    subActive: 'text-sky-700 bg-sky-50/90 dark:text-sky-300 dark:bg-sky-500/15 font-semibold',
   },
 };
 

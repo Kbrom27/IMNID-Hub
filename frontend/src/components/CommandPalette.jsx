@@ -65,6 +65,9 @@ const SEARCH_ITEMS = [
   { id: 'nav-smartcare', label: 'SmartCare to OpenMRS 3', desc: 'Demographics and clinical migration pipeline', to: '/smartcare', icon: Zap, category: 'Migration' },
   { id: 'nav-c3x', label: 'OpenMRS 3.x Tools', desc: 'Forms, schemas, and concept set exporters', to: '/concepts/3x', icon: Boxes, category: 'Concepts' },
   { id: 'nav-c21', label: 'Legacy 2.1 Tools', desc: 'Backwards-compatible form schema converters', to: '/concepts/legacy21', icon: Boxes, category: 'Concepts' },
+
+  { id: 'nav-srv-mgmt', label: 'Server Management', desc: 'OpenMRS 3 container health and server operations', to: '/server-management', icon: Server, category: 'Server Management' },
+  { id: 'nav-db-backup', label: 'OpenMRS 3 Database Backup', desc: 'Automated & manual MariaDB backups (.sql / .sql.gz) for local or SSH servers', to: '/server-management/db-backup', icon: Database, category: 'Server Management' },
 ];
 
 function readRecentIds() {

@@ -35,6 +35,8 @@ const ROUTE_LABEL_MAP = {
   'nicu-register': { key: 'nav.nicuRegister', label: 'NICU Register' },
   'delivery-register': { key: 'nav.deliveryRegister', label: 'Delivery Register' },
   'moh-aggregate': { key: 'nav.mohAggregate', label: 'MOH Aggregate Exporter' },
+  'server-management': { key: 'nav.serverManagement', label: 'Server Management' },
+  'db-backup': { key: 'nav.dbBackup', label: 'OpenMRS 3 Database Backup' },
   'jobs': { key: 'nav.jobMonitor', label: 'Job Monitor' },
   'settings': { key: 'nav.settings', label: 'Settings & Connections' },
 };
@@ -45,6 +47,7 @@ const ACCENT_ICON_THEMES = {
   emerald: 'from-emerald-500/15 to-teal-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/70',
   violet: 'from-violet-500/15 to-purple-500/10 text-violet-700 dark:text-violet-300 border-violet-200/80 dark:border-violet-800/70',
   amber: 'from-amber-500/15 to-orange-500/10 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/70',
+  sky: 'from-sky-500/15 to-blue-500/10 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-800/70',
 };
 
 const ACCENT_HERO_WASH = {
@@ -53,6 +56,7 @@ const ACCENT_HERO_WASH = {
   emerald: 'from-emerald-500/[0.08] via-teal-500/[0.04] to-transparent dark:from-emerald-500/[0.12] dark:via-teal-500/[0.05]',
   violet: 'from-violet-500/[0.08] via-purple-500/[0.04] to-transparent dark:from-violet-500/[0.12] dark:via-purple-500/[0.05]',
   amber: 'from-amber-500/[0.08] via-orange-500/[0.04] to-transparent dark:from-amber-500/[0.12] dark:via-orange-500/[0.05]',
+  sky: 'from-sky-500/[0.08] via-blue-500/[0.04] to-transparent dark:from-sky-500/[0.12] dark:via-blue-500/[0.05]',
 };
 
 /**

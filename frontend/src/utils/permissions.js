@@ -69,6 +69,15 @@ export const MODULE_DEFINITIONS = [
     editSummary: 'Upload SmartCare extracts and execute migration runs',
   },
   {
+    key: 'server_management',
+    label: 'Server Management & Backups',
+    shortLabel: 'Server Mgmt',
+    path: '/server-management',
+    accent: 'sky',
+    viewSummary: 'Inspect OpenMRS 3 container health, backup files & schedules',
+    editSummary: 'Run & schedule automated OpenMRS 3 database backups (local or SSH)',
+  },
+  {
     key: 'settings',
     label: 'Settings & Server Vault',
     shortLabel: 'Settings',
@@ -99,6 +108,7 @@ export const ROLE_PRESETS = [
       interop: 'edit',
       concepts: 'none',
       hmis: 'view',
+      server_management: 'none',
       settings: 'none',
     },
   },
@@ -115,6 +125,7 @@ export const ROLE_PRESETS = [
       interop: 'none',
       concepts: 'none',
       hmis: 'edit',
+      server_management: 'none',
       settings: 'none',
     },
   },
@@ -131,13 +142,14 @@ export const ROLE_PRESETS = [
       interop: 'view',
       concepts: 'edit',
       hmis: 'none',
+      server_management: 'none',
       settings: 'none',
     },
   },
   {
     id: 'full_operator',
     label: 'Full Operator',
-    description: 'Run syncs, reports, imports & concepts across all operational modules',
+    description: 'Run syncs, reports, imports, concepts & backups across all operational modules',
     role: 'operator',
     permissions: {
       dashboard: 'edit',
@@ -147,13 +159,14 @@ export const ROLE_PRESETS = [
       interop: 'edit',
       concepts: 'edit',
       hmis: 'edit',
+      server_management: 'edit',
       settings: 'view',
     },
   },
   {
     id: 'readonly_viewer',
     label: 'Read-Only Viewer',
-    description: 'View-only monitoring across Dashboard, Jobs, Data, Interop & HMIS',
+    description: 'View-only monitoring across Dashboard, Jobs, Data, Interop, HMIS & Server Management',
     role: 'viewer',
     permissions: {
       dashboard: 'view',
@@ -163,6 +176,7 @@ export const ROLE_PRESETS = [
       interop: 'view',
       concepts: 'view',
       hmis: 'view',
+      server_management: 'view',
       settings: 'none',
     },
   },
@@ -185,6 +199,7 @@ export function defaultModulePermissions(role = 'viewer') {
       interop: 'none',
       concepts: 'none',
       hmis: 'none',
+      server_management: 'none',
       settings: 'none',
     };
   }
@@ -234,6 +249,7 @@ export function getModuleForPath(pathname = '/') {
   if (p.startsWith('/interop')) return 'interop';
   if (p.startsWith('/concepts')) return 'concepts';
   if (p.startsWith('/hmis')) return 'hmis';
+  if (p.startsWith('/server-management')) return 'server_management';
   if (p.startsWith('/settings')) return 'settings';
   return null;
 }

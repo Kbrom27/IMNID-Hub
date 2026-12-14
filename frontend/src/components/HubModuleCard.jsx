@@ -43,6 +43,14 @@ const ACCENT_MAP = {
     topBar: 'group-hover:before:from-amber-400 group-hover:before:to-orange-500',
     tag: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-800/60',
   },
+  sky: {
+    icon: 'from-sky-500/15 to-blue-500/10 text-sky-600 dark:text-sky-400 border-sky-200/80 dark:border-sky-800/70',
+    hoverBorder: 'hover:border-sky-400/80 dark:hover:border-sky-600/80',
+    hoverTitle: 'group-hover:text-sky-700 dark:group-hover:text-sky-300',
+    hoverArrow: 'group-hover:text-sky-600 dark:group-hover:text-sky-300 group-hover:bg-sky-50 dark:group-hover:bg-sky-950/60',
+    topBar: 'group-hover:before:from-sky-400 group-hover:before:to-blue-500',
+    tag: 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200/70 dark:border-sky-800/60',
+  },
 };
 
 /**

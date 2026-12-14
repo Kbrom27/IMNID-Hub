@@ -43,6 +43,8 @@ const ROUTE_TITLES = {
   'nicu-register': 'NICU Register',
   'delivery-register': 'Delivery Register',
   'moh-aggregate': 'MOH Aggregate Exporter',
+  'server-management': 'Server Management',
+  'db-backup': 'OpenMRS 3 Database Backup',
   'jobs': 'Job Monitor',
   'settings': 'Settings & Connections',
 };
