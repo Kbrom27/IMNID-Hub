@@ -928,6 +928,8 @@ def _o3_live_table_css() -> str:
   font-size: 12px;
   line-height: 1.35;
   box-sizing: border-box;
+  width: 100%;
+  flex-shrink: 0;
 }
 .imnid-o3-topbar {
   display: flex;
@@ -1457,6 +1459,7 @@ def render_o3_live_table_engine_block(template_version: Optional[str] = None) ->
         if (model.alertSummary.length) html.push(' &bull; <strong style="color:#dc2626;">' + model.alertSummary.length + ' ACTIVE WHO ALERT(S)</strong>');
         html.push('</div></div><div class="imnid-o3-actions">');
         html.push('<button type="button" class="imnid-o3-btn imnid-o3-btn-primary" data-imnid-action="add">+ Add Hour</button>');
+        html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="fields">Fields &#8595;</button>');
         html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="print">Print LCG</button>');
         html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="toggle">' + (state.collapsed ? 'Show Table' : 'Hide Table') + '</button>');
         html.push('</div></div>');
@@ -1640,6 +1643,7 @@ def render_o3_live_table_engine_block(template_version: Optional[str] = None) ->
         html.push('<div class="imnid-o3-sub"><span class="imnid-o3-badge">Live in Form</span>' + entries.length + ' entry(ies) recorded</div></div>');
         html.push('<div class="imnid-o3-actions">');
         html.push('<button type="button" class="imnid-o3-btn imnid-o3-btn-primary" data-imnid-action="add">+ Add Row</button>');
+        html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="fields">Fields &#8595;</button>');
         html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="orient">' + (orient === 'flowsheet' ? 'Switch to Rows Table' : 'Switch to Flowsheet Grid') + '</button>');
         html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="print">Print</button>');
         html.push('<button type="button" class="imnid-o3-btn" data-imnid-action="toggle">' + (state.collapsed ? 'Show Table' : 'Hide Table') + '</button>');
@@ -1766,6 +1770,37 @@ def render_o3_live_table_engine_block(template_version: Optional[str] = None) ->
         return null;
     }}
 
+    function findScrollableMountTarget(formEl) {{
+        var anchor = formEl.querySelector(
+            '[class*="page-renderer__pageHeader"], [class*="pageTitle"], [class*="pageContent"], .cds--accordion, input, textarea, select'
+        );
+        var btnBar = formEl.querySelector('[class*="minifiedButtons"], [class*="formButtons"], [class*="actionButtons"]');
+        var banner = formEl.querySelector('[class*="patient-banner"]');
+
+        var cur = anchor ? anchor.parentElement : null;
+        var scrollCandidate = null;
+        var bestInner = null;
+        while (cur && cur !== formEl && cur !== document.body) {{
+            var containsChrome = (btnBar && cur.contains(btnBar)) || (banner && cur.contains(banner));
+            if (containsChrome) break;
+            bestInner = cur;
+            try {{
+                var cs = (typeof window !== 'undefined' && window.getComputedStyle) ? window.getComputedStyle(cur) : null;
+                var oy = cs ? (cs.overflowY || cs.overflow || '') : '';
+                if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {{
+                    scrollCandidate = cur;
+                }}
+            }} catch (e) {{}}
+            cur = cur.parentElement;
+        }}
+        if (scrollCandidate) return {{ container: scrollCandidate, beforeNode: scrollCandidate.firstChild }};
+        if (bestInner) return {{ container: bestInner, beforeNode: bestInner.firstChild }};
+        if (anchor && anchor.parentElement && formEl.contains(anchor.parentElement)) {{
+            return {{ container: anchor.parentElement, beforeNode: anchor }};
+        }}
+        return {{ container: formEl, beforeNode: formEl.firstChild }};
+    }}
+
     function attachLiveTableToForm(formEl, entry) {{
         if (formEl.__imnidO3Attached) return;
         formEl.__imnidO3Attached = true;
@@ -1773,8 +1808,8 @@ def render_o3_live_table_engine_block(template_version: Optional[str] = None) ->
 
         var host = document.createElement('div');
         host.className = 'imnid-o3-host';
-        var mountTarget = formEl.querySelector('[class*="formBody"], [class*="formContentInner"]') || formEl;
-        mountTarget.insertBefore(host, mountTarget.firstChild);
+        var mount = findScrollableMountTarget(formEl);
+        mount.container.insertBefore(host, mount.beforeNode || null);
 
         var state = {{ collapsed: false, orientation: (entry.tableSchema && entry.tableSchema.defaultOrientation) || 'rows' }};
         var savedData = entry.kind === 'lcg' ? {{ header: {{}}, entries: [] }} : {{ headerDisplay: {{}}, entries: [] }};
@@ -1818,6 +1853,17 @@ def render_o3_live_table_engine_block(template_version: Optional[str] = None) ->
             ev.stopPropagation();
             var act = btn.getAttribute('data-imnid-action');
             if (act === 'toggle') {{ state.collapsed = !state.collapsed; renderNow(true); }}
+            else if (act === 'fields') {{
+                var fldTarget = host.nextElementSibling || formEl.querySelector('.cds--accordion, [id="lcg_parity"], [id="lcg_obs_time"], input, textarea');
+                if (fldTarget) {{
+                    if (mount && mount.container && mount.container.scrollTo && typeof fldTarget.getBoundingClientRect === 'function') {{
+                        var topOffset = fldTarget.getBoundingClientRect().top - mount.container.getBoundingClientRect().top + mount.container.scrollTop - 8;
+                        mount.container.scrollTo({{ top: Math.max(0, topOffset), behavior: 'smooth' }});
+                    }} else if (fldTarget.scrollIntoView) {{
+                        fldTarget.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+                    }}
+                }}
+            }}
             else if (act === 'orient') {{ state.orientation = (state.orientation === 'flowsheet') ? 'rows' : 'flowsheet'; renderNow(true); }}
             else if (act === 'print') {{ window.print(); }}
             else if (act === 'add') {{
