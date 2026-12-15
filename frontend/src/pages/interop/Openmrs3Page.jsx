@@ -28,6 +28,8 @@ import {
   JobPanel,
   ConfirmDialog,
   Alert,
+  FieldLabel,
+  FormSection,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -396,141 +398,138 @@ const Openmrs3Page = () => {
               />
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SearchableFacilitySelect
-                id="o3-export-facility"
-                label="Target Facility"
-                value={exportForm.facility_name}
-                facilities={facilities}
-                onSelect={(fac) =>
-                  setExportForm({
-                    ...exportForm,
-                    facility_name: fac.name,
-                    facility_code: fac.code || '',
-                  })
-                }
-              />
+            <FormSection
+              step="1"
+              title="Facility, Visit & Date Range"
+              action={
+                <>
+                  <span className="text-slate-400 text-[11px]">Presets:</span>
+                  {[
+                    { key: 'all', label: 'All Time' },
+                    { key: 'last30', label: 'Last 30 Days' },
+                    { key: 'month', label: 'This Month' },
+                    { key: 'year', label: 'This Year' },
+                  ].map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => applyDatePreset(p.key, 'export')}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </>
+              }
+            >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <SearchableFacilitySelect
+                  id="o3-export-facility"
+                  label="Target Facility"
+                  tooltip="Choose the facility whose OpenMRS 3 records you want to export."
+                  value={exportForm.facility_name}
+                  facilities={facilities}
+                  onSelect={(fac) =>
+                    setExportForm({
+                      ...exportForm,
+                      facility_name: fac.name,
+                      facility_code: fac.code || '',
+                    })
+                  }
+                />
 
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label htmlFor="o3-visit-type-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300">Visit Type</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleLoadVisitTypes(
-                        'o3',
-                        showCredsOverride
-                          ? {
-                              url: exportForm.emr_base_url,
-                              username: exportForm.emr_username,
-                              password: exportForm.emr_password,
-                            }
-                          : null
-                      )
-                    }
-                    disabled={loadingVisitTypes}
-                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
-                    Reload from EMR
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center gap-2 min-h-[20px]">
+                    <FieldLabel
+                      htmlFor="o3-visit-type-select"
+                      label="Visit Type"
+                      tooltip="OpenMRS 3 visit type to extract (such as Delivery or NICU)."
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleLoadVisitTypes(
+                          'o3',
+                          showCredsOverride
+                            ? {
+                                url: exportForm.emr_base_url,
+                                username: exportForm.emr_username,
+                                password: exportForm.emr_password,
+                              }
+                            : null
+                        )
+                      }
+                      disabled={loadingVisitTypes}
+                      className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
+                      Reload from EMR
+                    </button>
+                  </div>
+                  <Select
+                    id="o3-visit-type-select"
+                    aria-label="Visit Type"
+                    value={exportForm.visit_type_name}
+                    onChange={(e) => setExportForm({ ...exportForm, visit_type_name: e.target.value })}
+                    options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+                  />
                 </div>
-                <Select
-                  id="o3-visit-type-select"
-                  aria-label="Visit Type"
-                  value={exportForm.visit_type_name}
-                  onChange={(e) => setExportForm({ ...exportForm, visit_type_name: e.target.value })}
-                  options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+
+                <DateInput
+                  label="Start Date"
+                  value={exportForm.start_date}
+                  onChange={(e) => setExportForm({ ...exportForm, start_date: e.target.value })}
+                />
+                <DateInput
+                  label="End Date"
+                  value={exportForm.end_date}
+                  onChange={(e) => setExportForm({ ...exportForm, end_date: e.target.value })}
                 />
               </div>
-
-              {/* Date Presets Row */}
-              <div className="col-span-1 md:col-span-2 flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-3">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Visit Date Range Filter
-                </span>
-                <div className="flex items-center gap-1.5 text-xs">
-                  <span className="text-slate-400 mr-0.5 text-[11px]">Presets:</span>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('all', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    All Time
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('last30', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    Last 30 Days
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('month', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Month
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('year', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Year
-                  </button>
-                </div>
-              </div>
-
-              <DateInput
-                label="Start Date"
-                value={exportForm.start_date}
-                onChange={(e) => setExportForm({ ...exportForm, start_date: e.target.value })}
-              />
-              <DateInput
-                label="End Date"
-                value={exportForm.end_date}
-                onChange={(e) => setExportForm({ ...exportForm, end_date: e.target.value })}
-              />
               {exportDateInvalid && (
-                <div className="col-span-1 md:col-span-2">
-                  <Alert variant="danger" description="End date must be the same as or later than the start date." />
-                </div>
+                <Alert variant="danger" description="End date must be the same as or later than the start date." />
               )}
+            </FormSection>
 
-              <DirectoryPicker
-                label="Output Directory"
-                value={exportForm.output_dir}
-                onChange={(dir) => setExportForm({ ...exportForm, output_dir: dir })}
-              />
-              <TextInput
-                label="Output File Base Name"
-                value={exportForm.filename}
-                onChange={(e) => setExportForm({ ...exportForm, filename: e.target.value })}
-              />
-              <Select
-                label="Extraction Protocol"
-                value={exportForm.extraction_mode}
-                onChange={(e) => setExportForm({ ...exportForm, extraction_mode: e.target.value })}
-                options={[
-                  { value: 'auto', label: 'Auto (FHIR R4 + OpenMRS REST v1)' },
-                  { value: 'fhir', label: 'FHIR R4 Only (/ws/fhir2/R4)' },
-                  { value: 'rest', label: 'OpenMRS REST v1 Only' },
-                ]}
-              />
-              <Select
-                label="Output Format"
-                tooltip="Choose FHIR R4 JSON, CSV, or both (recommended for offline LAN sharing)."
-                value={exportForm.output_format}
-                onChange={(e) => setExportForm({ ...exportForm, output_format: e.target.value })}
-                options={[
-                  { value: 'both', label: 'HL7 FHIR R4 Bundle (.fhir.json) + CSV (Recommended)' },
-                  { value: 'fhir_json', label: 'HL7 FHIR R4 Transaction Bundle (.fhir.json) Only' },
-                  { value: 'fhir_ndjson', label: 'HL7 FHIR R4 Bulk NDJSON (.fhir.ndjson.zip)' },
-                  { value: 'csv', label: 'CSV Only (Legacy)' },
-                ]}
-              />
-            </div>
+            <FormSection step="2" title="Output Destination & Format">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where exported OpenMRS 3 files will be saved."
+                  value={exportForm.output_dir}
+                  onChange={(dir) => setExportForm({ ...exportForm, output_dir: dir })}
+                />
+                <TextInput
+                  label="Output File Base Name"
+                  tooltip="Base filename for the exported files (without extension)."
+                  value={exportForm.filename}
+                  onChange={(e) => setExportForm({ ...exportForm, filename: e.target.value })}
+                />
+                <Select
+                  label="Extraction Protocol"
+                  tooltip="Choose FHIR R4, OpenMRS REST v1, or Auto (recommended)."
+                  value={exportForm.extraction_mode}
+                  onChange={(e) => setExportForm({ ...exportForm, extraction_mode: e.target.value })}
+                  options={[
+                    { value: 'auto', label: 'Auto (FHIR R4 + OpenMRS REST v1)' },
+                    { value: 'fhir', label: 'FHIR R4 Only (/ws/fhir2/R4)' },
+                    { value: 'rest', label: 'OpenMRS REST v1 Only' },
+                  ]}
+                />
+                <Select
+                  label="Output Format"
+                  tooltip="Choose FHIR R4 JSON, CSV, or both (recommended for offline LAN sharing)."
+                  value={exportForm.output_format}
+                  onChange={(e) => setExportForm({ ...exportForm, output_format: e.target.value })}
+                  options={[
+                    { value: 'both', label: 'HL7 FHIR R4 Bundle (.fhir.json) + CSV (Recommended)' },
+                    { value: 'fhir_json', label: 'HL7 FHIR R4 Transaction Bundle (.fhir.json) Only' },
+                    { value: 'fhir_ndjson', label: 'HL7 FHIR R4 Bulk NDJSON (.fhir.ndjson.zip)' },
+                    { value: 'csv', label: 'CSV Only (Legacy)' },
+                  ]}
+                />
+              </div>
+            </FormSection>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -553,29 +552,29 @@ const Openmrs3Page = () => {
           <CardHeader>
             <CardTitle>Part 2: Transform O3 Data to DHIS2 Tracker Format</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <FileUploadField
-              label="Exported O3 File"
-              tooltip="Exported FHIR R4 (.json) or CSV data produced in Part 1."
-              value={transformForm.input_csv}
-              onChange={(val) => setTransformForm({ ...transformForm, input_csv: val })}
-              placeholder="/data/exports/openmrs3_export.fhir.json"
-              accept=".json,.csv"
-            />
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              <DirectoryPicker
-                label="Output Directory"
-                value={transformForm.output_dir}
-                onChange={(dir) => setTransformForm({ ...transformForm, output_dir: dir })}
-              />
-              <TextInput
-                label="Output Filename"
-                tooltip="Base filename used for generated transformed files (without file extension)."
-                value={transformForm.filename}
-                onChange={(e) => setTransformForm({ ...transformForm, filename: e.target.value })}
-              />
-              <div className="col-span-1 md:col-span-2">
+          <CardContent className="space-y-5">
+            <FormSection step="1" title="Source & Output Configuration">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <FileUploadField
+                  label="Exported O3 File"
+                  tooltip="Exported FHIR R4 (.json) or CSV data produced in Part 1."
+                  value={transformForm.input_csv}
+                  onChange={(val) => setTransformForm({ ...transformForm, input_csv: val })}
+                  placeholder="/data/exports/openmrs3_export.fhir.json"
+                  accept=".json,.csv"
+                />
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where transformed DHIS2 files will be saved."
+                  value={transformForm.output_dir}
+                  onChange={(dir) => setTransformForm({ ...transformForm, output_dir: dir })}
+                />
+                <TextInput
+                  label="Output Filename"
+                  tooltip="Base filename used for generated transformed files (without file extension)."
+                  value={transformForm.filename}
+                  onChange={(e) => setTransformForm({ ...transformForm, filename: e.target.value })}
+                />
                 <Select
                   label="Output Format"
                   tooltip="Choose whether to save DHIS2 Tracker JSON, companion CSV, or both formats."
@@ -588,7 +587,7 @@ const Openmrs3Page = () => {
                   ]}
                 />
               </div>
-            </div>
+            </FormSection>
 
             {/* Packaged Mapping Files Verification */}
             <div className="p-3.5 bg-slate-50 dark:bg-slate-850/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2.5">
@@ -666,29 +665,36 @@ const Openmrs3Page = () => {
           <CardHeader>
             <CardTitle>Part 3: Import Transformed Data into DHIS2 Tracker</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <Dhis2TargetSelector
-              target={importTarget}
-              setTarget={setImportTarget}
-              vaultConns={vaultConns}
-            />
+          <CardContent className="space-y-5">
+            <FormSection step="1" title="Destination & Transformed File">
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+                <div className="xl:col-span-2">
+                  <Dhis2TargetSelector
+                    target={importTarget}
+                    setTarget={setImportTarget}
+                    vaultConns={vaultConns}
+                  />
+                </div>
+                <FileUploadField
+                  label="Transformed Tracker File"
+                  tooltip="Converted .dhis2.json or .csv file from Part 2 ready to import into DHIS2."
+                  value={importForm.input_csv}
+                  onChange={(val) => setImportForm({ ...importForm, input_csv: val })}
+                  placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
+                  accept=".json,.csv"
+                />
+              </div>
+            </FormSection>
 
-            <FileUploadField
-              label="Transformed Tracker File"
-              tooltip="Converted .dhis2.json or .csv file from Part 2 ready to import into DHIS2."
-              value={importForm.input_csv}
-              onChange={(val) => setImportForm({ ...importForm, input_csv: val })}
-              placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
-              accept=".json,.csv"
-            />
-
-            <TrackerEngineOptionsPanel
-              form={importForm}
-              setForm={setImportForm}
-              isOpen={showAdvancedOptions}
-              onToggle={() => setShowAdvancedOptions((v) => !v)}
-              idPrefix="o3-import"
-            />
+            <FormSection step="2" title="Import Engine">
+              <TrackerEngineOptionsPanel
+                form={importForm}
+                setForm={setImportForm}
+                isOpen={showAdvancedOptions}
+                onToggle={() => setShowAdvancedOptions((v) => !v)}
+                idPrefix="o3-import"
+              />
+            </FormSection>
 
             <RunSummaryBar
               items={[
@@ -781,172 +787,183 @@ const Openmrs3Page = () => {
               </div>
             )}
 
-            <Dhis2TargetSelector
-              target={syncTarget}
-              setTarget={setSyncTarget}
-              vaultConns={vaultConns}
-            />
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SearchableFacilitySelect
-                id="o3-sync-facility"
-                label="Target Facility"
-                value={syncForm.facility_name}
-                facilities={facilities}
-                onSelect={(fac) => {
-                  const keepNid = canUseNeonatalNidTarget({
-                    facilities,
-                    facilityCode: fac.code || '',
-                    facilityName: fac.name,
-                    visitTypeName: syncForm.visit_type_name,
-                  });
-                  setSyncForm({
-                    ...syncForm,
-                    facility_name: fac.name,
-                    facility_code: fac.code || '',
-                    neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
-                  });
-                }}
+            <FormSection step="1" title="Source & Destination">
+              <Dhis2TargetSelector
+                target={syncTarget}
+                setTarget={setSyncTarget}
+                vaultConns={vaultConns}
               />
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label htmlFor="o3-sync-visit-type-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300">Visit Type</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleLoadVisitTypes(
-                        'o3',
-                        showCredsOverride
-                          ? {
-                              url: syncForm.emr_base_url,
-                              username: syncForm.emr_username,
-                              password: syncForm.emr_password,
-                            }
-                          : null
-                      )
-                    }
-                    disabled={loadingVisitTypes}
-                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
-                    Reload from EMR
-                  </button>
-                </div>
-                <Select
-                  id="o3-sync-visit-type-select"
-                  aria-label="Visit Type"
-                  value={syncForm.visit_type_name}
-                  onChange={(e) => {
-                    const nextVt = e.target.value;
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <SearchableFacilitySelect
+                  id="o3-sync-facility"
+                  label="Target Facility"
+                  tooltip="Choose the facility to synchronize from OpenMRS 3 into DHIS2 Tracker."
+                  value={syncForm.facility_name}
+                  facilities={facilities}
+                  onSelect={(fac) => {
                     const keepNid = canUseNeonatalNidTarget({
                       facilities,
-                      facilityCode: syncForm.facility_code,
-                      facilityName: syncForm.facility_name,
-                      visitTypeName: nextVt,
+                      facilityCode: fac.code || '',
+                      facilityName: fac.name,
+                      visitTypeName: syncForm.visit_type_name,
                     });
                     setSyncForm({
                       ...syncForm,
-                      visit_type_name: nextVt,
+                      facility_name: fac.name,
+                      facility_code: fac.code || '',
                       neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
                     });
                   }}
-                  options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
                 />
-              </div>
-              {/* Date Presets Row */}
-              <div className="col-span-1 md:col-span-2 flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-3">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Visit Date Range Filter
-                </span>
-                <div className="flex items-center gap-1.5 text-xs">
-                  <span className="text-slate-400 mr-0.5 text-[11px]">Presets:</span>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('all', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    All Time
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('last30', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    Last 30 Days
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('month', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Month
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('year', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Year
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center gap-2 min-h-[20px]">
+                    <FieldLabel
+                      htmlFor="o3-sync-visit-type-select"
+                      label="Visit Type"
+                      tooltip="OpenMRS 3 visit type to synchronize (such as Delivery or NICU)."
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleLoadVisitTypes(
+                          'o3',
+                          showCredsOverride
+                            ? {
+                                url: syncForm.emr_base_url,
+                                username: syncForm.emr_username,
+                                password: syncForm.emr_password,
+                              }
+                            : null
+                        )
+                      }
+                      disabled={loadingVisitTypes}
+                      className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
+                      Reload from EMR
+                    </button>
+                  </div>
+                  <Select
+                    id="o3-sync-visit-type-select"
+                    aria-label="Visit Type"
+                    value={syncForm.visit_type_name}
+                    onChange={(e) => {
+                      const nextVt = e.target.value;
+                      const keepNid = canUseNeonatalNidTarget({
+                        facilities,
+                        facilityCode: syncForm.facility_code,
+                        facilityName: syncForm.facility_name,
+                        visitTypeName: nextVt,
+                      });
+                      setSyncForm({
+                        ...syncForm,
+                        visit_type_name: nextVt,
+                        neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
+                      });
+                    }}
+                    options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+                  />
                 </div>
               </div>
 
-              <DateInput
-                label="Start Date"
-                value={syncForm.start_date}
-                onChange={(e) => setSyncForm({ ...syncForm, start_date: e.target.value })}
-              />
-              <DateInput
-                label="End Date"
-                value={syncForm.end_date}
-                onChange={(e) => setSyncForm({ ...syncForm, end_date: e.target.value })}
-              />
-              {syncDateInvalid && (
-                <div className="col-span-1 md:col-span-2">
-                  <Alert variant="danger" description="End date must be the same as or later than the start date." />
-                </div>
+              {canUseNeonatalNidTarget({
+                facilities,
+                facilityCode: syncForm.facility_code,
+                facilityName: syncForm.facility_name,
+                visitTypeName: syncForm.visit_type_name,
+              }) && (
+                <NeonatalTargetSelector
+                  value={syncForm.neonatal_target}
+                  onChange={(val) => setSyncForm({ ...syncForm, neonatal_target: val })}
+                  facilities={facilities}
+                  facilityCode={syncForm.facility_code}
+                  facilityName={syncForm.facility_name}
+                  visitTypeName={syncForm.visit_type_name}
+                  namePrefix="o3_sync"
+                />
               )}
-              <Select
-                label="Extraction Protocol"
-                value={syncForm.extraction_mode}
-                onChange={(e) => setSyncForm({ ...syncForm, extraction_mode: e.target.value })}
-                options={[
-                  { value: 'auto', label: 'Auto (FHIR R4 + OpenMRS REST v1)' },
-                  { value: 'fhir', label: 'FHIR R4 Only (/ws/fhir2/R4)' },
-                  { value: 'rest', label: 'OpenMRS REST v1 Only' },
-                ]}
-              />
-              <div className="col-span-1 md:col-span-2 space-y-2.5 pt-1">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <OptionCard
-                    id="o3-sync-incremental"
-                    title="Incremental Delta Sync"
-                    description="Sync only records created or updated since the last facility watermark"
-                    tooltip="Speeds up repeat runs by resuming from the last clean facility checkpoint."
-                    checked={Boolean(syncForm.incremental)}
-                    onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
-                  />
-                  <OptionCard
-                    id="o3-sync-emit-fhir"
-                    title="Emit FHIR R4 Bundle"
-                    description="Generate a validated HL7 FHIR R4 transaction bundle alongside DHIS2 sync"
-                    tooltip="Includes Patient, Encounter, Observation, Condition, MedicationRequest & Provenance."
-                    badge="Recommended"
-                    checked={Boolean(syncForm.emit_fhir_bundle)}
-                    onChange={(e) =>
-                      setSyncForm({
-                        ...syncForm,
-                        emit_fhir_bundle: e.target.checked,
-                        push_fhir_shr: e.target.checked ? syncForm.push_fhir_shr : false,
-                      })
-                    }
-                  />
-                </div>
+            </FormSection>
+
+            <FormSection
+              step="2"
+              title="Date Range & Protocol"
+              action={
+                <>
+                  <span className="text-slate-400 text-[11px]">Presets:</span>
+                  {[
+                    { key: 'all', label: 'All Time' },
+                    { key: 'last30', label: 'Last 30 Days' },
+                    { key: 'month', label: 'This Month' },
+                    { key: 'year', label: 'This Year' },
+                  ].map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => applyDatePreset(p.key, 'sync')}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </>
+              }
+            >
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                <DateInput
+                  label="Start Date"
+                  value={syncForm.start_date}
+                  onChange={(e) => setSyncForm({ ...syncForm, start_date: e.target.value })}
+                />
+                <DateInput
+                  label="End Date"
+                  value={syncForm.end_date}
+                  onChange={(e) => setSyncForm({ ...syncForm, end_date: e.target.value })}
+                />
+                <Select
+                  label="Extraction Protocol"
+                  tooltip="Choose FHIR R4, OpenMRS REST v1, or Auto (recommended)."
+                  value={syncForm.extraction_mode}
+                  onChange={(e) => setSyncForm({ ...syncForm, extraction_mode: e.target.value })}
+                  options={[
+                    { value: 'auto', label: 'Auto (FHIR R4 + OpenMRS REST v1)' },
+                    { value: 'fhir', label: 'FHIR R4 Only (/ws/fhir2/R4)' },
+                    { value: 'rest', label: 'OpenMRS REST v1 Only' },
+                  ]}
+                />
+              </div>
+              {syncDateInvalid && (
+                <Alert variant="danger" description="End date must be the same as or later than the start date." />
+              )}
+            </FormSection>
+
+            <FormSection step="3" title="Sync Options & Engine">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+                <OptionCard
+                  id="o3-sync-incremental"
+                  title="Incremental Delta Sync"
+                  tooltip="Sync only records created or updated since the last facility watermark, speeding up repeat runs."
+                  checked={Boolean(syncForm.incremental)}
+                  onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
+                />
+                <OptionCard
+                  id="o3-sync-emit-fhir"
+                  title="Emit FHIR R4 Bundle"
+                  tooltip="Generate a validated HL7 FHIR R4 transaction bundle (Patient, Encounter, Observation, Condition, MedicationRequest & Provenance) alongside DHIS2 sync."
+                  badge="Recommended"
+                  checked={Boolean(syncForm.emit_fhir_bundle)}
+                  onChange={(e) =>
+                    setSyncForm({
+                      ...syncForm,
+                      emit_fhir_bundle: e.target.checked,
+                      push_fhir_shr: e.target.checked ? syncForm.push_fhir_shr : false,
+                    })
+                  }
+                />
                 <OptionCard
                   id="o3-sync-push-shr"
-                  indented={true}
                   title="Push to External FHIR SHR"
-                  description="Auto-enables FHIR bundle export and forwards it to your External SHR server"
+                  tooltip="Auto-enables FHIR bundle export and forwards it to your External SHR server."
                   badge={shrConfigured ? 'SHR Ready' : 'Not Configured'}
                   badgeVariant={shrConfigured ? 'primary' : 'warning'}
                   checked={Boolean(syncForm.push_fhir_shr)}
@@ -959,62 +976,49 @@ const Openmrs3Page = () => {
                   }
                   footer={
                     !shrConfigured ? (
-                      <span>
-                        Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">External FHIR R4 Server (fhir_shr) in Settings</Link> to push externally (currently skipped if unchecked).
-                      </span>
+                      <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">
+                        Configure fhir_shr in Settings
+                      </Link>
                     ) : null
                   }
                 />
               </div>
-              <div className="col-span-1 md:col-span-2">
-                <NeonatalTargetSelector
-                  value={syncForm.neonatal_target}
-                  onChange={(val) => setSyncForm({ ...syncForm, neonatal_target: val })}
-                  facilities={facilities}
-                  facilityCode={syncForm.facility_code}
-                  facilityName={syncForm.facility_name}
-                  visitTypeName={syncForm.visit_type_name}
-                  namePrefix="o3_sync"
-                />
-              </div>
-              <div className="col-span-1 md:col-span-2">
-                <TrackerEngineOptionsPanel
-                  form={syncForm}
-                  setForm={setSyncForm}
-                  isOpen={showAdvancedOptions}
-                  onToggle={() => setShowAdvancedOptions((v) => !v)}
-                  idPrefix="o3-sync"
-                />
-              </div>
-              <div className="col-span-1 md:col-span-2">
-                <RunSummaryBar
-                  items={[
-                    {
-                      label: 'Target',
-                      value: syncTarget === 'offline' ? 'Offline DHIS2' : syncTarget === 'online' ? 'Online DHIS2' : 'Select destination',
-                      tone: syncTarget ? 'accent' : 'warning',
-                    },
-                    { label: 'Facility', value: syncForm.facility_code || syncForm.facility_name },
-                    { label: 'Visit', value: syncForm.visit_type_name },
-                    ...(canUseNeonatalNidTarget({
-                      facilities,
-                      facilityCode: syncForm.facility_code,
-                      facilityName: syncForm.facility_name,
-                      visitTypeName: syncForm.visit_type_name,
-                    })
-                      ? [{ label: 'Neonatal Target', value: syncForm.neonatal_target === 'nid' ? 'EMR -> NID (2-Stage)' : 'To NCF', tone: syncForm.neonatal_target === 'nid' ? 'accent' : 'default' }]
-                      : []),
-                    { label: 'Window', value: syncForm.incremental ? 'Incremental Delta' : `${syncForm.start_date}..${syncForm.end_date}` },
-                    { label: 'Engine', value: `Batch ${syncForm.batch_size} · ${syncForm.atomic_mode}` },
-                  ]}
-                  warnings={[
-                    syncForm.push_fhir_shr && !shrConfigured
-                      ? 'External SHR push enabled but fhir_shr is not configured in Settings (push will be skipped).'
-                      : '',
-                  ]}
-                />
-              </div>
-            </div>
+
+              <TrackerEngineOptionsPanel
+                form={syncForm}
+                setForm={setSyncForm}
+                isOpen={showAdvancedOptions}
+                onToggle={() => setShowAdvancedOptions((v) => !v)}
+                idPrefix="o3-sync"
+              />
+            </FormSection>
+
+            <RunSummaryBar
+              items={[
+                {
+                  label: 'Target',
+                  value: syncTarget === 'offline' ? 'Offline DHIS2' : syncTarget === 'online' ? 'Online DHIS2' : 'Select destination',
+                  tone: syncTarget ? 'accent' : 'warning',
+                },
+                { label: 'Facility', value: syncForm.facility_code || syncForm.facility_name },
+                { label: 'Visit', value: syncForm.visit_type_name },
+                ...(canUseNeonatalNidTarget({
+                  facilities,
+                  facilityCode: syncForm.facility_code,
+                  facilityName: syncForm.facility_name,
+                  visitTypeName: syncForm.visit_type_name,
+                })
+                  ? [{ label: 'Neonatal Target', value: syncForm.neonatal_target === 'nid' ? 'EMR -> NID (2-Stage)' : 'To NCF', tone: syncForm.neonatal_target === 'nid' ? 'accent' : 'default' }]
+                  : []),
+                { label: 'Window', value: syncForm.incremental ? 'Incremental Delta' : `${syncForm.start_date}..${syncForm.end_date}` },
+                { label: 'Engine', value: `Batch ${syncForm.batch_size} · ${syncForm.atomic_mode}` },
+              ]}
+              warnings={[
+                syncForm.push_fhir_shr && !shrConfigured
+                  ? 'External SHR push enabled but fhir_shr is not configured in Settings (push will be skipped).'
+                  : '',
+              ]}
+            />
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button

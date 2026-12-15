@@ -142,7 +142,7 @@ const FileDropzone = ({
                 </div>
               ) : (
                 <span className="text-slate-500 dark:text-slate-400 text-sm">
-                  {activeHint || 'Choose a file or drag & drop'}
+                  Choose a file or drag &amp; drop
                 </span>
               )}
             </div>
@@ -186,13 +186,12 @@ const FileDropzone = ({
   }
 
   return (
-    <div className={`space-y-2 ${className}`}>
+    <div className={`space-y-1.5 ${className}`}>
       {label && (
         <FieldLabel
           htmlFor={id}
           label={label}
           tooltip={tooltip || description || activeHint}
-          className="block font-semibold text-sm text-slate-800 dark:text-slate-200 select-none"
         />
       )}
 

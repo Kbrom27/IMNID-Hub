@@ -13,8 +13,6 @@ import {
   HardDrive,
   Globe,
   X,
-  ChevronDown,
-  ChevronUp,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -25,6 +23,8 @@ import {
   TextInput,
   Select,
   FieldLabel,
+  FormSection,
+  AdvancedOptionsPanel,
   JobPanel,
   ConfirmDialog,
   Badge,
@@ -299,13 +299,12 @@ const MotherNeonateLinkerPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Target Instance Selection Header */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                Target DHIS2 Instance
-              </label>
+        <CardContent className="space-y-5">
+          {/* Step 1: Target Instance, Facility & Relationship */}
+          <FormSection
+            step="1"
+            title="DHIS2 Instance, Facility & Relationship"
+            action={
               <Button
                 variant="ghost"
                 size="sm"
@@ -317,28 +316,28 @@ const MotherNeonateLinkerPage = () => {
               >
                 Reload Metadata
               </Button>
-            </div>
-
+            }
+          >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setDhis2Instance('dhis2_offline')}
                 className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
                   dhis2Instance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <HardDrive className="w-4 h-4 text-amber-500 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
                     <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
                       {offlineInfo?.effective_url || offlineInfo?.base_url || 'http://localhost:8080'}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -348,20 +347,20 @@ const MotherNeonateLinkerPage = () => {
                 onClick={() => setDhis2Instance('dhis2_online')}
                 className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
                   dhis2Instance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
                     <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
                       {onlineInfo?.effective_url || onlineInfo?.base_url || 'https://imnid.online/dhis'}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -381,55 +380,58 @@ const MotherNeonateLinkerPage = () => {
                 <span>{connState.error}</span>
               </div>
             ) : null}
-          </div>
 
-          {/* Facility & Relationship Type Grid */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <FieldLabel
-              label="Facility & Link Type"
-              tooltip="Choose the hospital or health center and the DHIS2 relationship linking mothers to newborns."
-            />
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <TextInput
-                  placeholder="Filter facility by name or UID..."
-                  leadingIcon={<Search className="w-4 h-4 text-teal-600" />}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  disabled={connecting || orgUnits.length === 0}
-                  trailingIcon={
-                    searchQuery ? (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    ) : null
-                  }
-                />
-                <Select
-                  value={selectedOu}
-                  onChange={(e) => setSelectedOu(e.target.value)}
-                  disabled={connecting || orgUnits.length === 0}
-                  placeholder={
-                    connecting
-                      ? 'Loading facilities...'
-                      : filteredOrgUnits.length === 0
-                      ? 'No matching facilities found'
-                      : '-- Select Facility (Required) --'
-                  }
-                  options={filteredOrgUnits.map((ou) => ({
-                    value: ou.id,
-                    label: ou.display || ou.name,
-                  }))}
-                />
-              </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <TextInput
+                label="Filter Facilities"
+                tooltip="Type a hospital name or UID to narrow the facility dropdown."
+                placeholder="Filter facility by name or UID..."
+                leadingIcon={<Search className="w-4 h-4 text-teal-600" />}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                disabled={connecting || orgUnits.length === 0}
+                trailingIcon={
+                  searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null
+                }
+              />
+
+              <Select
+                label="Target Facility"
+                required
+                tooltip="Choose the hospital or health center to link mothers and newborns."
+                value={selectedOu}
+                onChange={(e) => setSelectedOu(e.target.value)}
+                disabled={connecting || orgUnits.length === 0}
+                options={
+                  filteredOrgUnits.length > 0
+                    ? [
+                        { value: '', label: '-- Select Facility (Required) --' },
+                        ...filteredOrgUnits.map((ou) => ({
+                          value: ou.id,
+                          label: ou.display || ou.name,
+                        })),
+                      ]
+                    : [
+                        {
+                          value: '',
+                          label: connecting ? 'Loading facilities...' : 'No matching facilities found',
+                        },
+                      ]
+                }
+              />
 
               <div className="space-y-1.5">
                 <Select
                   label="Relationship Type"
+                  tooltip="DHIS2 relationship linking mothers to newborns (default: Mother - Neonate)."
                   value={selectedRelType}
                   onChange={(e) => setSelectedRelType(e.target.value)}
                   disabled={connecting || relationshipTypes.length === 0}
@@ -441,154 +443,139 @@ const MotherNeonateLinkerPage = () => {
                 {selectedRelType !== RELATIONSHIP_TYPE_MOTHER_NEONATE && (
                   <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    Standard matching algorithm applies to "Mother - Neonate"
+                    Standard matching algorithm applies to &quot;Mother - Neonate&quot;
                   </p>
                 )}
               </div>
             </div>
-          </div>
+          </FormSection>
 
-          {/* Date Range Filtering */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-              <FieldLabel
-                label="Enrollment Dates"
-                leadingIcon={<Calendar className="w-3.5 h-3.5 text-teal-600" />}
-                tooltip="Optional date range to limit which mother and neonate enrollments are checked for linking."
-              />
-              <div className="flex items-center gap-1 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('all')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  All Time
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('last30')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  Last 30 Days
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('month')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  This Month
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('year')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  This Year
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Step 2: Enrollment Dates & Fuzzy Matching Threshold */}
+          <FormSection
+            step="2"
+            title="Enrollment Dates & Match Threshold"
+            icon={<Calendar className="w-3.5 h-3.5" />}
+            action={
+              <>
+                <span className="text-slate-400 text-[11px] font-medium">Presets:</span>
+                {['all', 'last30', 'month', 'year'].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => applyDatePreset(p)}
+                    className="px-2 py-0.5 rounded text-[11px] bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition cursor-pointer"
+                  >
+                    {p === 'all' ? 'All Time' : p === 'last30' ? 'Last 30 Days' : p === 'month' ? 'This Month' : 'This Year'}
+                  </button>
+                ))}
+              </>
+            }
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
               <TextInput
                 type="date"
                 label="Start Date"
+                tooltip="Optional earliest enrollment date to include for linking."
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
               />
               <TextInput
                 type="date"
                 label="End Date"
+                tooltip="Optional latest enrollment date to include for linking."
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
               />
             </div>
-          </div>
 
-          {/* Fuzzy Matching Threshold */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex justify-between items-center">
-              <FieldLabel
-                htmlFor="fuzzy-match-threshold"
-                label="Match Threshold"
-                tooltip="Minimum name similarity score (0.10 to 1.00) required to link a mother and newborn record. Higher values require closer spelling."
-                className="text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
-              />
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0.10"
-                  max="1.00"
-                  step="0.05"
-                  value={threshold}
-                  onChange={(e) => setThreshold(e.target.value)}
-                  className="w-16 px-1.5 py-0.5 text-xs font-mono font-bold text-teal-700 dark:text-teal-400 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 rounded text-center"
+            <div className="space-y-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+              <div className="flex justify-between items-center">
+                <FieldLabel
+                  htmlFor="fuzzy-match-threshold"
+                  label="Match Threshold"
+                  tooltip={`Minimum name similarity score (0.10–1.00). Matching priority: 1) Maternal MRN Match, 2) Exact Full-Name Match, 3) Fuzzy Name Match ≥ ${threshold} with Delivery Date confirmation, 4) First-Name Fallback.`}
                 />
-                <button
-                  type="button"
-                  onClick={() => setThreshold(DEFAULT_FUZZY_THRESHOLD)}
-                  className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 underline"
-                >
-                  Reset (0.85)
-                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0.10"
+                    max="1.00"
+                    step="0.05"
+                    value={threshold}
+                    onChange={(e) => setThreshold(e.target.value)}
+                    className="w-16 px-1.5 py-0.5 text-xs font-mono font-bold text-teal-700 dark:text-teal-400 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 rounded text-center"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setThreshold(DEFAULT_FUZZY_THRESHOLD)}
+                    className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 underline"
+                  >
+                    Reset (0.85)
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <input
-              id="fuzzy-match-threshold"
-              aria-label="Fuzzy Match Threshold"
-              type="range"
-              min="0.50"
-              max="1.00"
-              step="0.01"
-              value={threshold}
-              onChange={(e) => setThreshold(parseFloat(e.target.value))}
-              className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-teal-600"
-            />
-
-            <div className="p-3 rounded-lg bg-slate-50/70 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                Pipeline Priority:
-              </div>
-              <p>1. Maternal MRN Match (Priority 0) &bull; 2. Exact Full-Name Match (Priority 1) &bull; 3. Fuzzy Name Match &ge; {threshold} with Delivery Date confirmation &bull; 4. First-Name Fallback</p>
+              <input
+                id="fuzzy-match-threshold"
+                aria-label="Fuzzy Match Threshold"
+                type="range"
+                min="0.50"
+                max="1.00"
+                step="0.01"
+                value={threshold}
+                onChange={(e) => setThreshold(parseFloat(e.target.value))}
+                className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-teal-600"
+              />
             </div>
-          </div>
+          </FormSection>
 
           {/* Overrides Accordion */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setShowOverrides(!showOverrides)}
-              className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
-            >
-              {showOverrides ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              <span>Advanced: Custom DHIS2 Endpoint Overrides</span>
-            </button>
-
-            {showOverrides && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3">
-                <TextInput
-                  label="Custom DHIS2 URL"
-                  placeholder={activeDhisConn?.base_url || 'http://localhost:8080'}
-                  value={customUrl}
-                  onChange={(e) => setCustomUrl(e.target.value)}
-                />
-                <TextInput
-                  label="Custom DHIS2 Username"
-                  placeholder={activeDhisConn?.username || 'admin'}
-                  value={customUser}
-                  onChange={(e) => setCustomUser(e.target.value)}
-                />
-                <TextInput
-                  type="password"
-                  label="Custom DHIS2 Password"
-                  placeholder="••••••••"
-                  value={customPass}
-                  onChange={(e) => setCustomPass(e.target.value)}
-                />
-              </div>
-            )}
-          </div>
+          <AdvancedOptionsPanel
+            title="Custom DHIS2 Endpoint Overrides"
+            hint="Optional per-run DHIS2 URL and credentials override. Uses your Settings vault connection by default."
+            isOpen={showOverrides}
+            onToggle={setShowOverrides}
+            isModified={Boolean(customUrl || customUser || customPass)}
+            onReset={() => {
+              setCustomUrl('');
+              setCustomUser('');
+              setCustomPass('');
+            }}
+            summaryChips={[
+              {
+                label: 'DHIS2 URL',
+                value: customUrl || activeDhisConn?.base_url || 'Settings Vault',
+                modified: Boolean(customUrl),
+              },
+              {
+                label: 'Username',
+                value: customUser || activeDhisConn?.username || 'Saved',
+                modified: Boolean(customUser || customPass),
+              },
+            ]}
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <TextInput
+                label="Custom DHIS2 URL"
+                placeholder={activeDhisConn?.base_url || 'http://localhost:8080'}
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+              />
+              <TextInput
+                label="Custom DHIS2 Username"
+                placeholder={activeDhisConn?.username || 'admin'}
+                value={customUser}
+                onChange={(e) => setCustomUser(e.target.value)}
+              />
+              <TextInput
+                type="password"
+                label="Custom DHIS2 Password"
+                placeholder="••••••••"
+                value={customPass}
+                onChange={(e) => setCustomPass(e.target.value)}
+              />
+            </div>
+          </AdvancedOptionsPanel>
 
           {/* Action Buttons Centered */}
           <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">

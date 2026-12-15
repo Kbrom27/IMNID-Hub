@@ -403,11 +403,20 @@ def update_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optional[Dict[
         if norm_updates.get("visit_type_name") is not None
         else existing.get("visit_type_name", "")
     )
+    eff_vtypes_list = normalize_visit_type_names(
+        visit_type_name=eff_vtype,
+        visit_type_names=(
+            json.loads(norm_updates["visit_type_names_json"])
+            if norm_updates.get("visit_type_names_json")
+            else existing.get("visit_type_names")
+        ),
+    )
     validated_target = validate_neonatal_target_for_run(
         eff_target,
         facility_code=str(eff_fcode or ""),
         facility_name=str(eff_fname or ""),
         visit_type_name=str(eff_vtype or ""),
+        visit_type_names=eff_vtypes_list,
     )
     if "neonatal_target" in norm_updates and norm_updates["neonatal_target"] is not None:
         norm_updates["neonatal_target"] = validated_target

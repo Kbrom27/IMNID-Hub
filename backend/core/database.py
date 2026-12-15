@@ -341,7 +341,10 @@ def init_db():
     CREATE TABLE IF NOT EXISTS db_backup_schedules (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        emr_system TEXT NOT NULL DEFAULT 'openmrs3',
+        deployment_type TEXT NOT NULL DEFAULT 'auto',
         target_mode TEXT NOT NULL DEFAULT 'local',
+        use_vault_ssh INTEGER NOT NULL DEFAULT 0,
         container_name TEXT DEFAULT '',
         project_dir TEXT DEFAULT '',
         db_name TEXT DEFAULT 'openmrs',
@@ -369,6 +372,16 @@ def init_db():
         updated_at TEXT NOT NULL
     );
     """)
+
+    for _bkp_sched_col in (
+        "ALTER TABLE db_backup_schedules ADD COLUMN emr_system TEXT NOT NULL DEFAULT 'openmrs3'",
+        "ALTER TABLE db_backup_schedules ADD COLUMN deployment_type TEXT NOT NULL DEFAULT 'auto'",
+        "ALTER TABLE db_backup_schedules ADD COLUMN use_vault_ssh INTEGER NOT NULL DEFAULT 0",
+    ):
+        try:
+            cursor.execute(_bkp_sched_col)
+        except Exception:
+            pass
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS security_audit_logs (

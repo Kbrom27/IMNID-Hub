@@ -16,6 +16,7 @@ import {
   Button,
   TextInput,
   DirectoryPicker,
+  FormSection,
   JobPanel,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
@@ -142,134 +143,132 @@ const MohAggregatePage = () => {
 
       {/* Analytics Configuration Card */}
       <Card>
-        <CardContent className="space-y-6">
-          <MohDataElementSelect
-            system={dhis2System}
-            value={dataElementUid}
-            onChange={setDataElementUid}
-            label="Data Element"
-            tooltip="Search and select the MOH DHIS2 aggregate data element to export."
-          />
+        <CardContent className="space-y-5">
+          {/* Step 1: Indicator & Facility Scope */}
+          <FormSection step="1" title="Indicator & Facility Scope">
+            <MohDataElementSelect
+              system={dhis2System}
+              value={dataElementUid}
+              onChange={setDataElementUid}
+              label="Data Element"
+              tooltip="Search and select the MOH DHIS2 aggregate data element to export."
+            />
 
-          {/* Facility Scope Selection */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
-              Facility Scope
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label
-                className={`p-3.5 rounded-xl border cursor-pointer flex items-center gap-3.5 transition-colors ${
-                  facilityScope === 'imnid'
-                    ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 ring-1 ring-teal-500/30'
-                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-850'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="facility-scope"
-                  value="imnid"
-                  checked={facilityScope === 'imnid'}
-                  onChange={() => handleFacilityScopeChange('imnid')}
-                  className="w-4 h-4 text-teal-600 focus:ring-teal-500"
-                />
-                <div>
-                  <span className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
-                    IMNID Facilities
-                  </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Filter using IMNID facility mapping (99 facilities)
-                  </span>
-                </div>
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                Facility Scope
               </label>
-
-              <label
-                className={`p-3.5 rounded-xl border cursor-pointer flex items-center gap-3.5 transition-colors ${
-                  facilityScope === 'all'
-                    ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 ring-1 ring-teal-500/30'
-                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-850'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="facility-scope"
-                  value="all"
-                  checked={facilityScope === 'all'}
-                  onChange={() => handleFacilityScopeChange('all')}
-                  className="w-4 h-4 text-teal-600 focus:ring-teal-500"
-                />
-                <div>
-                  <span className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
-                    All Facilities
-                  </span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Export all DHIS2 facilities without facility filtering
-                  </span>
-                </div>
-              </label>
-            </div>
-          </div>
-
-          {/* Auto-configured Bundled Facility Mapping (IMNID scope only) */}
-          {facilityScope === 'imnid' && (
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="p-3.5 rounded-xl border border-teal-200 dark:border-teal-850 bg-teal-50/50 dark:bg-teal-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 flex items-center justify-center font-bold text-sm shrink-0">
-                    <FileSpreadsheet className="w-4 h-4" />
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label
+                  className={`p-3.5 rounded-xl border cursor-pointer flex items-center gap-3.5 transition-colors ${
+                    facilityScope === 'imnid'
+                      ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500/30'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-850'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="facility-scope"
+                    value="imnid"
+                    checked={facilityScope === 'imnid'}
+                    onChange={() => handleFacilityScopeChange('imnid')}
+                    className="w-4 h-4 text-teal-600 focus:ring-teal-500"
+                  />
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        IMNID Facility Mapping
-                      </span>
-                      <span className="px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
-                        <ShieldCheck className="w-3.5 h-3.5" /> 99 Facilities Auto-Configured
-                      </span>
+                    <span className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
+                      IMNID Facilities
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      Filter using IMNID facility mapping (99 facilities)
+                    </span>
+                  </div>
+                </label>
+
+                <label
+                  className={`p-3.5 rounded-xl border cursor-pointer flex items-center gap-3.5 transition-colors ${
+                    facilityScope === 'all'
+                      ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500/30'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-850'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="facility-scope"
+                    value="all"
+                    checked={facilityScope === 'all'}
+                    onChange={() => handleFacilityScopeChange('all')}
+                    className="w-4 h-4 text-teal-600 focus:ring-teal-500"
+                  />
+                  <div>
+                    <span className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
+                      All Facilities
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      Export all DHIS2 facilities without facility filtering
+                    </span>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            {facilityScope === 'imnid' && (
+              <div>
+                <div className="p-3.5 rounded-xl border border-teal-200 dark:border-teal-850 bg-teal-50/50 dark:bg-teal-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 flex items-center justify-center font-bold text-sm shrink-0">
+                      <FileSpreadsheet className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          IMNID Facility Mapping
+                        </span>
+                        <span className="px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
+                          <ShieldCheck className="w-3.5 h-3.5" /> 99 Facilities Auto-Configured
+                        </span>
+                      </div>
                     </div>
                   </div>
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                    <a
+                      href="/api/hmis/templates/Maternal aggregate.xlsx"
+                      download
+                      className="px-3 py-1.5 text-xs rounded-lg font-semibold border border-teal-300 dark:border-teal-700 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/40 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download Template (.xlsx)
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomMapping(!showCustomMapping)}
+                      className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 underline font-medium px-1"
+                    >
+                      {showCustomMapping ? 'Hide Custom' : 'Custom file?'}
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
-                  <a
-                    href="/api/hmis/templates/Maternal aggregate.xlsx"
-                    download
-                    className="px-3 py-1.5 text-xs rounded-lg font-semibold border border-teal-300 dark:border-teal-700 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/40 inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download Template (.xlsx)
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setShowCustomMapping(!showCustomMapping)}
-                    className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 underline font-medium px-1"
-                  >
-                    {showCustomMapping ? 'Hide Custom' : 'Custom file?'}
-                  </button>
-                </div>
+
+                {showCustomMapping && (
+                  <div className="mt-3 p-3 bg-white dark:bg-slate-900/60 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Override Mapping File:</span>
+                    <MappingFileSelect
+                      value={mappingFilePath}
+                      onChange={setMappingFilePath}
+                      label="Custom Mapping"
+                    />
+                  </div>
+                )}
               </div>
+            )}
+          </FormSection>
 
-              {showCustomMapping && (
-                <div className="mt-3 p-3 bg-slate-50 dark:bg-slate-850 rounded-lg border border-slate-200 dark:border-slate-700 space-y-2">
-                  <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Override Mapping File:</span>
-                  <MappingFileSelect
-                    value={mappingFilePath}
-                    onChange={setMappingFilePath}
-                    label="Custom Mapping"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Period Range Configuration */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="text-sm font-bold text-slate-800 dark:text-slate-200 block">
-              Reporting Periods
-            </label>
+          {/* Step 2: Period Range Configuration */}
+          <FormSection step="2" title="Reporting Periods">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label
                 className={`p-3.5 rounded-xl border cursor-pointer flex items-center gap-3.5 transition-colors ${
                   periodMode === 'all'
-                    ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 ring-1 ring-teal-500/30'
-                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-850'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500/30'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-850'
                 }`}
               >
                 <input
@@ -292,8 +291,8 @@ const MohAggregatePage = () => {
               <label
                 className={`p-3.5 rounded-xl border cursor-pointer flex items-center gap-3.5 transition-colors ${
                   periodMode === 'specific'
-                    ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 ring-1 ring-teal-500/30'
-                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-850'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500/30'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-850'
                 }`}
               >
                 <input
@@ -315,7 +314,7 @@ const MohAggregatePage = () => {
             </div>
 
             {periodMode === 'specific' && (
-              <div className="p-3.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg space-y-3 mt-2">
+              <div className="p-3.5 bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg space-y-3">
                 <div className="flex flex-wrap items-end gap-4">
                   <div className="w-36">
                     <TextInput
@@ -326,7 +325,7 @@ const MohAggregatePage = () => {
                       placeholder="2018"
                     />
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pb-2">
+                  <div className="min-h-[42px] flex flex-wrap items-center gap-1.5">
                     <span className="text-xs text-slate-500 mr-1">Quick Select:</span>
                     {[
                       { y: '2018', label: '2018 (Baseline)' },
@@ -349,7 +348,7 @@ const MohAggregatePage = () => {
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2 pb-2 ml-auto">
+                  <div className="min-h-[42px] flex items-center gap-2 ml-auto">
                     <button
                       type="button"
                       onClick={() => setSelectedMonths([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])}
@@ -389,30 +388,34 @@ const MohAggregatePage = () => {
                 </div>
               </div>
             )}
-          </div>
+          </FormSection>
 
-          {/* Output Directory & Filename */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <DirectoryPicker
-              label="Output Directory"
-              tooltip="Folder where the exported MOH aggregate workbook will be saved."
-              value={outputDir}
-              onChange={setOutputDir}
-            />
-            <TextInput
-              label="Workbook Name"
-              tooltip="Filename created for the exported Excel report."
-              value={outputFilename}
-              onChange={(e) => setOutputFilename(e.target.value)}
-              placeholder={
-                facilityScope === 'all'
-                  ? 'N_NICU_admissions_all_facilities'
-                  : 'N_NICU_admissions_imnid_only'
-              }
-            />
-          </div>
+          {/* Step 3: Output Destination */}
+          <FormSection step="3" title="Output Destination">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="md:col-span-2">
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where the exported MOH aggregate workbook will be saved."
+                  value={outputDir}
+                  onChange={setOutputDir}
+                />
+              </div>
+              <TextInput
+                label="Workbook Name"
+                tooltip="Filename created for the exported Excel report."
+                value={outputFilename}
+                onChange={(e) => setOutputFilename(e.target.value)}
+                placeholder={
+                  facilityScope === 'all'
+                    ? 'N_NICU_admissions_all_facilities'
+                    : 'N_NICU_admissions_imnid_only'
+                }
+              />
+            </div>
+          </FormSection>
 
-          <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center justify-center gap-3 pt-2">
             <Button
               variant="primary"
               onClick={handleRunPipeline}

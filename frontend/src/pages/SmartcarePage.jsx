@@ -43,6 +43,7 @@ import {
   Switch,
   Tabs,
   FieldLabel,
+  AdvancedOptionsPanel,
 } from '../ui';
 import StatusBadge from '../ui/StatusBadge';
 import { useToast } from '../ui/ToastProvider';
@@ -603,7 +604,7 @@ const SmartcarePage = () => {
             {/* Row with Preset on left and Dropzone on right */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
               {/* Preset Selector */}
-              <div className="p-4 bg-slate-50 dark:bg-slate-850/60 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between min-h-[130px]">
+              <div className="p-4 bg-slate-50 dark:bg-slate-850/60 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-center gap-3 min-h-[136px]">
                 <FieldLabel
                   htmlFor="smartcare-preset-select"
                   label="Preset File"
@@ -615,7 +616,7 @@ const SmartcarePage = () => {
                   aria-label="Select Available File"
                   value={uploadedInfo?.filepath || ''}
                   onChange={(e) => handleSelectPresetFile(e.target.value)}
-                  className="h-10 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 px-3 font-medium text-slate-800 dark:text-slate-200 w-full focus:outline-hidden focus:ring-2 focus:ring-teal-500 shadow-xs"
+                  className="h-[42px] text-sm rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900/90 px-3.5 font-medium text-slate-800 dark:text-slate-200 w-full focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 shadow-xs"
                 >
                   <option value="">-- Choose preset CSV --</option>
                   {availableFiles.map((f) => (
@@ -723,24 +724,16 @@ const SmartcarePage = () => {
         /* Full Step 2 Card */
         <Card>
           <CardHeader>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <span className="w-6 h-6 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center justify-center">
-                  2
-                </span>
-                Migration Configuration & Dry-Run Audit
-              </CardTitle>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Audits Luhn MRN, 36-char UUID normalization & OpenMRS payload
+            <CardTitle className="flex items-center gap-2 text-base">
+              <span className="w-6 h-6 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-xs font-bold flex items-center justify-center">
+                2
               </span>
-            </div>
-            <CardDescription>
-              Specify testing limits, optional facility location overrides, and execute a non-destructive dry-run.
-            </CardDescription>
+              Migration Configuration &amp; Dry-Run Audit
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-6">
-            {/* Aligned 3-Column Controls Grid (Requirement E9: Align Legacy UUID label/toggle with other 2 columns) */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {/* Aligned 3-Column Controls Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-stretch">
               {/* Row Limit */}
               <div className="p-3.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between shadow-xs">
                 <FieldLabel
@@ -754,7 +747,7 @@ const SmartcarePage = () => {
                     aria-label="Row Limit for Testing"
                     value={rowLimit}
                     onChange={(e) => setRowLimit(e.target.value)}
-                    className="w-full h-10 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500 shadow-xs"
+                    className="w-full h-[42px] text-sm rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900/90 px-3 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 shadow-xs"
                   >
                     <option value="10">First 10 rows (Fast test)</option>
                     <option value="100">First 100 rows</option>
@@ -817,19 +810,15 @@ const SmartcarePage = () => {
             {/* Core SmartCare to OpenMRS 3.x Field Mappings */}
             <div className="p-4 bg-slate-50/90 dark:bg-slate-850/80 rounded-xl border border-slate-200 dark:border-slate-800 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700/60 pb-3">
-                <div>
-                  <div className="font-bold text-sm text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                    <Server className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                    <span>OpenMRS 3.x Patient Registration Field Mappings</span>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Target fields correspond directly to OpenMRS 3.x registration parts. Select which column from the uploaded SmartCare dataset syncs into each OpenMRS 3 field.
-                  </p>
-                </div>
+                <FieldLabel
+                  label="OpenMRS 3.x Patient Registration Field Mappings"
+                  leadingIcon={<Server className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+                  tooltip="Select which column from the uploaded SmartCare CSV maps into each OpenMRS 3.x registration field (audits Luhn MRN and 36-char UUID normalization)."
+                />
                 <div className="flex items-center gap-2">
                   <Button
                     variant="ghost"
-                    size="xs"
+                    size="sm"
                     onClick={() => detectInitialMappings(uploadedHeaders)}
                     icon={<RotateCcw className="w-3 h-3" />}
                   >
@@ -840,27 +829,24 @@ const SmartcarePage = () => {
 
               {/* OpenMRS 3 Registration Fields Grid */}
               <div className="space-y-4">
-                {/* Part 1: Basic Info (Demographics & Identifiers) */}
+                {/* Part 1: Basic Info (6 unified balanced cards: 2x3 or 3x2) */}
                 <div>
                   <div className="text-xs font-bold text-teal-800 dark:text-teal-300 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5" />
-                    <span>1. Basic Info (Demographics & Identifiers)</span>
+                    <span>1. Basic Info (Demographics &amp; Identifiers)</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
                     {/* Primary Identifier (MRN) */}
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <FieldLabel
-                          label="Primary ID (MRN)"
-                          required
-                          tooltip="Spreadsheet column holding each patient's primary Medical Record Number (validated with a Luhn check digit)."
-                        />
-                        <Badge variant="primary" size="xs">Luhn Check Digit</Badge>
-                      </div>
+                      <FieldLabel
+                        label="Primary ID (MRN)"
+                        required
+                        tooltip="Spreadsheet column holding each patient's primary Medical Record Number (validated with a Luhn check digit)."
+                      />
                       <select
                         value={fieldMappings.patient_id}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, patient_id: e.target.value }))}
-                        className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                        className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="">-- Select Uploaded Column --</option>
                         {uploadedHeaders.map((col) => (
@@ -871,17 +857,14 @@ const SmartcarePage = () => {
 
                     {/* Secondary / Legacy Identifier */}
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <FieldLabel
-                          label="Legacy ID"
-                          tooltip="Optional older identifier column from SmartCare to preserve as a secondary patient ID."
-                        />
-                        <Badge variant="neutral" size="xs">Optional</Badge>
-                      </div>
+                      <FieldLabel
+                        label="Legacy ID"
+                        tooltip="Optional older identifier column from SmartCare to preserve as a secondary patient ID."
+                      />
                       <select
                         value={fieldMappings.patient_guid}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, patient_guid: e.target.value }))}
-                        className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                        className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="">-- (Optional / None) --</option>
                         {uploadedHeaders.map((col) => (
@@ -900,7 +883,7 @@ const SmartcarePage = () => {
                       <select
                         value={fieldMappings.gender}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, gender: e.target.value }))}
-                        className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                        className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="">-- Select Uploaded Column --</option>
                         {uploadedHeaders.map((col) => (
@@ -908,10 +891,7 @@ const SmartcarePage = () => {
                         ))}
                       </select>
                     </div>
-                  </div>
 
-                  {/* Name Fields */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <FieldLabel
                         label="First Name"
@@ -921,7 +901,7 @@ const SmartcarePage = () => {
                       <select
                         value={fieldMappings.given_name}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, given_name: e.target.value }))}
-                        className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                        className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="">-- Select Uploaded Column --</option>
                         {uploadedHeaders.map((col) => (
@@ -938,7 +918,7 @@ const SmartcarePage = () => {
                       <select
                         value={fieldMappings.middle_name}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, middle_name: e.target.value }))}
-                        className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                        className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="">-- (Optional / None) --</option>
                         {uploadedHeaders.map((col) => (
@@ -956,7 +936,7 @@ const SmartcarePage = () => {
                       <select
                         value={fieldMappings.family_name}
                         onChange={(e) => setFieldMappings((prev) => ({ ...prev, family_name: e.target.value }))}
-                        className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
+                        className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                       >
                         <option value="">-- Select Uploaded Column --</option>
                         {uploadedHeaders.map((col) => (
@@ -1042,96 +1022,93 @@ const SmartcarePage = () => {
                       </div>
                     </div>
                   ) : (
-                    <div className="space-y-3 pt-1">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="space-y-1">
-                          <FieldLabel
-                            label="Birth Year"
-                            required
-                            tooltip="Column containing the patient's numeric birth year when dates are stored across separate columns."
-                          />
-                          <select
-                            value={fieldMappings.birth_year}
-                            onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_year: e.target.value }))}
-                            className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
-                          >
-                            <option value="">-- Select Uploaded Column --</option>
-                            {uploadedHeaders.map((col) => (
-                              <option key={col} value={col}>{col}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="space-y-1">
-                          <FieldLabel
-                            label="Birth Month"
-                            tooltip="Optional column containing the patient's birth month."
-                          />
-                          <select
-                            value={fieldMappings.birth_month}
-                            onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_month: e.target.value }))}
-                            className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
-                          >
-                            <option value="">-- Select Uploaded Column --</option>
-                            {uploadedHeaders.map((col) => (
-                              <option key={col} value={col}>{col}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="space-y-1">
-                          <FieldLabel
-                            label="Birth Day"
-                            tooltip="Optional column containing the patient's birth day of the month."
-                          />
-                          <select
-                            value={fieldMappings.birth_day}
-                            onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_day: e.target.value }))}
-                            className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
-                          >
-                            <option value="">-- Select Uploaded Column --</option>
-                            {uploadedHeaders.map((col) => (
-                              <option key={col} value={col}>{col}</option>
-                            ))}
-                          </select>
-                        </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start pt-1">
+                      <div className="space-y-1.5">
+                        <FieldLabel
+                          label="Birth Year"
+                          required
+                          tooltip="Column containing the patient's numeric birth year when dates are stored across separate columns."
+                        />
+                        <select
+                          value={fieldMappings.birth_year}
+                          onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_year: e.target.value }))}
+                          className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        >
+                          <option value="">-- Select Uploaded Column --</option>
+                          {uploadedHeaders.map((col) => (
+                            <option key={col} value={col}>{col}</option>
+                          ))}
+                        </select>
                       </div>
 
-                      <div className="pt-1">
-                        <div className="space-y-1">
-                          <FieldLabel
-                            label="Fallback Age"
-                            tooltip="Optional age column used to estimate birth year when birth year/date columns are blank."
-                          />
-                          <select
-                            value={fieldMappings.age_enrollment}
-                            onChange={(e) => setFieldMappings((prev) => ({ ...prev, age_enrollment: e.target.value }))}
-                            className="w-full h-9 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500"
-                          >
-                            <option value="">-- (Optional / None) --</option>
-                            {uploadedHeaders.map((col) => (
-                              <option key={col} value={col}>{col}</option>
-                            ))}
-                          </select>
-                        </div>
+                      <div className="space-y-1.5">
+                        <FieldLabel
+                          label="Birth Month"
+                          tooltip="Optional column containing the patient's birth month."
+                        />
+                        <select
+                          value={fieldMappings.birth_month}
+                          onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_month: e.target.value }))}
+                          className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        >
+                          <option value="">-- Select Uploaded Column --</option>
+                          {uploadedHeaders.map((col) => (
+                            <option key={col} value={col}>{col}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <FieldLabel
+                          label="Birth Day"
+                          tooltip="Optional column containing the patient's birth day of the month."
+                        />
+                        <select
+                          value={fieldMappings.birth_day}
+                          onChange={(e) => setFieldMappings((prev) => ({ ...prev, birth_day: e.target.value }))}
+                          className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        >
+                          <option value="">-- Select Uploaded Column --</option>
+                          {uploadedHeaders.map((col) => (
+                            <option key={col} value={col}>{col}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <FieldLabel
+                          label="Fallback Age"
+                          tooltip="Optional age column used to estimate birth year when birth year/date columns are blank."
+                        />
+                        <select
+                          value={fieldMappings.age_enrollment}
+                          onChange={(e) => setFieldMappings((prev) => ({ ...prev, age_enrollment: e.target.value }))}
+                          className="w-full h-9 text-xs rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 px-2.5 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        >
+                          <option value="">-- (Optional / None) --</option>
+                          {uploadedHeaders.map((col) => (
+                            <option key={col} value={col}>{col}</option>
+                          ))}
+                        </select>
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Part 3: OpenMRS 3 Contact Details (Progressive Disclosure Accordion) */}
-                <details className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/50 p-3.5">
-                  <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-teal-800 dark:text-teal-300 uppercase tracking-wider">
-                    <span className="flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5" />
-                      <span>2. Optional Contact Details (Phone &amp; Address Hierarchy)</span>
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold normal-case text-slate-500 dark:text-slate-400">
-                      {[fieldMappings.phone, fieldMappings.woreda, fieldMappings.zone, fieldMappings.region, fieldMappings.kebele, fieldMappings.house_number].filter(Boolean).length}/6 mapped
-                    </span>
-                  </summary>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 mt-3 pt-3 border-t border-slate-200/70 dark:border-slate-800">
+                {/* Part 3: OpenMRS 3 Contact Details */}
+                <AdvancedOptionsPanel
+                  title="2. Optional Contact Details (Phone & Address Hierarchy)"
+                  hint="Map optional patient telephone and Ethiopian address hierarchy columns (Region, Zone, Woreda, Kebele, House Number)."
+                  isModified={[fieldMappings.phone, fieldMappings.woreda, fieldMappings.zone, fieldMappings.region, fieldMappings.kebele, fieldMappings.house_number].some(Boolean)}
+                  summaryChips={[
+                    {
+                      label: 'Mapped Fields',
+                      value: `${[fieldMappings.phone, fieldMappings.woreda, fieldMappings.zone, fieldMappings.region, fieldMappings.kebele, fieldMappings.house_number].filter(Boolean).length} / 6`,
+                      modified: [fieldMappings.phone, fieldMappings.woreda, fieldMappings.zone, fieldMappings.region, fieldMappings.kebele, fieldMappings.house_number].some(Boolean),
+                    },
+                  ]}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="flex items-center justify-between">
                         <FieldLabel
@@ -1257,7 +1234,7 @@ const SmartcarePage = () => {
                       </select>
                     </div>
                   </div>
-                </details>
+                </AdvancedOptionsPanel>
               </div>
             </div>
 

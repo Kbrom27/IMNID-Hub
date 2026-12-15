@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Server,
   HardDrive,
+  RotateCcw,
   Database,
   RefreshCw,
   CheckCircle2,
@@ -27,12 +28,23 @@ import { fetchWithCache, readQueryCache } from '../../utils/queryCache';
 const SERVER_TOOLS = [
   {
     id: 'db-backup',
-    title: 'OpenMRS 3 Database Backup',
-    tag: 'Auto + Manual',
+    title: 'Database Backup',
+    tag: 'OpenMRS 3 + Bahmni',
     description:
-      'One-click and scheduled MariaDB/MySQL backups (.sql.gz or .sql) into /home/backup with auto-detection, retention pruning, missed-run catch-up, and remote SSH support.',
+      'Schedule automated backups (.sql.gz or .sql), run one-click dumps, manage retention, and download archives for OpenMRS 3 and Bahmni (Local or SSH).',
     icon: HardDrive,
+    accent: 'sky',
     path: '/server-management/db-backup',
+  },
+  {
+    id: 'db-restore',
+    title: 'Database Restore',
+    tag: 'Safe Restore',
+    description:
+      'Safely restore OpenMRS 3 or Bahmni databases from saved server backups or uploaded .sql/.sql.gz files with automatic pre-restore safety snapshots.',
+    icon: RotateCcw,
+    accent: 'amber',
+    path: '/server-management/db-restore',
   },
 ];
 
@@ -91,7 +103,7 @@ const ServerManagementIndex = () => {
         accent="sky"
         icon={<Server className="w-5 h-5" />}
         title="Server Management"
-        subtitle="Manage OpenMRS 3 server operations, container health, and automated hospital database backups."
+        subtitle="Manage OpenMRS 3 and Bahmni server operations, container health, automated database backups, and safe database restore."
         breadcrumbs={[
           { label: 'Overview', to: '/' },
           { label: 'Server Management', to: '/server-management' },
@@ -120,7 +132,7 @@ const ServerManagementIndex = () => {
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {SERVER_TOOLS.map((tool) => (
             <HubModuleCard
               key={tool.id}
@@ -128,7 +140,7 @@ const ServerManagementIndex = () => {
               title={tool.title}
               description={tool.description}
               icon={tool.icon}
-              accent="sky"
+              accent={tool.accent || 'sky'}
               tag={tool.tag}
             />
           ))}
@@ -210,9 +222,9 @@ const ServerManagementIndex = () => {
       {/* Recent Server Management Jobs */}
       {recentJobs.length > 0 && (
         <OperationsTable
-          title="Recent Server Backup Operations"
+          title="Recent Server Operations"
           jobs={recentJobs}
-          emptyMessage="No database backup jobs recorded yet."
+          emptyMessage="No database backup or restore jobs recorded yet."
         />
       )}
     </div>

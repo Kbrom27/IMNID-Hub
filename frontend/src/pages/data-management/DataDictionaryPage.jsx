@@ -8,6 +8,7 @@ import {
   Select,
   TextInput,
   DirectoryPicker,
+  FormSection,
   JobPanel,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
@@ -125,32 +126,29 @@ const DataDictionaryPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Source Instance Selector */}
-          <div className="space-y-2">
-            <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-              Source DHIS2 Instance
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <CardContent className="space-y-5">
+          {/* Step 1: Source Instance & Tracker Program */}
+          <FormSection step="1" title="Source DHIS2 & Program">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
               <button
                 type="button"
                 onClick={() => setSourceInstance('dhis2_offline')}
-                className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all ${
+                className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all h-full ${
                   sourceInstance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <Laptop className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
                     <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
                       {offlineInfo?.effective_url || 'http://localhost:8080'}
                     </span>
                   </div>
                 </div>
-                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -158,65 +156,71 @@ const DataDictionaryPage = () => {
               <button
                 type="button"
                 onClick={() => setSourceInstance('dhis2_online')}
-                className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all ${
+                className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all h-full ${
                   sourceInstance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <Globe className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
                     <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
                       {onlineInfo?.effective_url || 'https://central.dhis2.org'}
                     </span>
                   </div>
                 </div>
-                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
+
+              <Select
+                label="Tracker Program"
+                tooltip="Choose the DHIS2 tracker program whose attributes, stages, data elements, and option sets will be documented."
+                value={selectedProgramId}
+                onChange={(e) => setSelectedProgramId(e.target.value)}
+                disabled={!sourceInstance || loadingPrograms || programs.length === 0}
+                options={
+                  !sourceInstance
+                    ? [{ value: '', label: 'Select an instance to load programs' }]
+                    : loadingPrograms
+                    ? [{ value: '', label: 'Loading programs...' }]
+                    : programs.length === 0
+                    ? [{ value: '', label: 'No tracker programs found' }]
+                    : programs.map((p) => ({
+                        value: p.id,
+                        label: p.name ? `${p.name} (${p.id})` : p.id,
+                      }))
+                }
+              />
             </div>
-          </div>
+          </FormSection>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <Select
-              label="Tracker Program"
-              value={selectedProgramId}
-              onChange={(e) => setSelectedProgramId(e.target.value)}
-              disabled={!sourceInstance || loadingPrograms || programs.length === 0}
-              options={
-                !sourceInstance
-                  ? [{ value: '', label: 'Select an instance to load programs' }]
-                  : loadingPrograms
-                  ? [{ value: '', label: 'Loading programs...' }]
-                  : programs.length === 0
-                  ? [{ value: '', label: 'No tracker programs found' }]
-                  : programs.map((p) => ({
-                      value: p.id,
-                      label: p.name ? `${p.name} (${p.id})` : p.id,
-                    }))
-              }
-            />
+          {/* Step 2: Output Destination */}
+          <FormSection step="2" title="Output Destination">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="md:col-span-2">
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where the generated Data Dictionary Excel workbook will be saved."
+                  value={outputDir}
+                  onChange={setOutputDir}
+                />
+              </div>
 
-            <DirectoryPicker
-              label="Output Directory"
-              tooltip="Folder where the generated Data Dictionary Excel workbook will be saved."
-              value={outputDir}
-              onChange={setOutputDir}
-            />
+              <TextInput
+                label="Output Filename"
+                tooltip="Optional custom Excel filename (leave blank for automatic naming)."
+                value={filename}
+                onChange={(e) => setFilename(e.target.value)}
+                placeholder="e.g. data_dictionary.xlsx"
+              />
+            </div>
+          </FormSection>
 
-            <TextInput
-              label="Output Filename"
-              tooltip="Optional custom Excel filename (leave blank for automatic naming)."
-              value={filename}
-              onChange={(e) => setFilename(e.target.value)}
-              placeholder="e.g. data_dictionary.xlsx"
-            />
-          </div>
-
-          <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex justify-center pt-2">
             <Button
               variant="primary"
               icon={<BookOpen className="w-4 h-4 mr-1.5" />}

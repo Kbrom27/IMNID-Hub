@@ -18,10 +18,11 @@ const SYSTEM_NAMES = {
 
 /**
  * ConfirmDialog Component
- * Standard write confirmation dialog with target system verification.
- * Enforces requirement:
- * - Must state target system name, effective URL, and source ('Saved in vault' / 'From environment').
- * - If target cannot be determined or is unconfigured, blocks the confirm button and warns the user.
+ * Standard confirmation dialog.
+ * - When `targetSystem` or `targetServer` (or `requireTarget`) is provided, verifies the target
+ *   external system connection and blocks writes if that destination is unconfigured.
+ * - When no external target is specified (local IMNID Hub operations such as deleting a schedule
+ *   or local backup file), allows confirming directly without blocking on an external system.
  */
 const ConfirmDialog = ({
   isOpen,
@@ -34,6 +35,7 @@ const ConfirmDialog = ({
   message,
   targetServer,
   targetSystem,
+  requireTarget = false,
   writeScope,
   actionLabel,
   confirmLabel,
@@ -51,11 +53,12 @@ const ConfirmDialog = ({
   const [connectionStatus, setConnectionStatus] = useState(null);
   const [fetchingStatus, setFetchingStatus] = useState(false);
 
-  // Normalize target system key
+  // Normalize target system key — only verify external servers when a target is actually specified
   const normalizedKey = (targetSystem || targetServer || '').toLowerCase().trim();
+  const needsTargetCheck = Boolean(requireTarget || normalizedKey);
 
   useEffect(() => {
-    if (isVisible) {
+    if (isVisible && needsTargetCheck) {
       setFetchingStatus(true);
       fetch('/api/connections/status')
         .then((res) => (res.ok ? res.json() : null))
@@ -64,8 +67,10 @@ const ConfirmDialog = ({
         })
         .catch((e) => console.error('Failed to fetch connection status in ConfirmDialog:', e))
         .finally(() => setFetchingStatus(false));
+    } else if (!needsTargetCheck) {
+      setFetchingStatus(false);
     }
-  }, [isVisible]);
+  }, [isVisible, needsTargetCheck]);
 
   // Determine target info
   let targetInfo = null;
@@ -91,8 +96,8 @@ const ConfirmDialog = ({
     }
   }
 
-  // System configured check
-  const isTargetDetermined = Boolean(
+  // System configured check (only applies when an external target system is specified)
+  const isTargetDetermined = !needsTargetCheck || Boolean(
     targetInfo &&
     targetInfo.effective_url &&
     targetInfo.configured !== false &&
@@ -142,59 +147,63 @@ const ConfirmDialog = ({
       <div className="space-y-4 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
         {displayDescription && <p className="leading-relaxed">{displayDescription}</p>}
 
-        {/* Target Destination Server Verification Block */}
-        <div className="p-3.5 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Server className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-              Target Destination System
-            </span>
-            {targetInfo?.source && (
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                {targetInfo.source === 'vault' ? 'Saved in vault' : 'From environment'}
-              </span>
-            )}
-          </div>
-
-          {fetchingStatus ? (
-            <div className="text-xs text-slate-400 flex items-center gap-2 py-1">
-              <div className="w-3 h-3 border-2 border-teal-500 border-t-transparent rounded-full animate-spin"></div>
-              <span>Resolving effective connection...</span>
-            </div>
-          ) : targetInfo ? (
-            <div className="space-y-1 pt-0.5">
+        {/* Target Destination Server Verification Block (only shown when targeting an external system) */}
+        {needsTargetCheck && (
+          <>
+            <div className="p-3.5 bg-slate-50 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-800 dark:text-slate-100 text-xs sm:text-sm">
-                  {targetInfo.name || SYSTEM_NAMES[normalizedKey] || normalizedKey}
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  Target Destination System
                 </span>
-                {targetInfo.status === 'connected' ? (
-                  <Badge variant="success" size="sm">Connected</Badge>
-                ) : targetInfo.status === 'not_configured' ? (
-                  <Badge variant="neutral" size="sm">Not Configured</Badge>
-                ) : (
-                  <Badge variant="warning" size="sm">Unreachable</Badge>
+                {targetInfo?.source && (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                    {targetInfo.source === 'vault' ? 'Saved in vault' : 'From environment'}
+                  </span>
                 )}
               </div>
-              <div className="font-mono text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 truncate">
-                {targetInfo.effective_url || 'No URL configured'}
-              </div>
-            </div>
-          ) : (
-            <div className="p-2 text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 rounded border border-amber-200 dark:border-amber-800">
-              Target selector: <code className="font-mono">{normalizedKey || 'Unspecified'}</code>
-            </div>
-          )}
-        </div>
 
-        {/* Blocking Warning if Target Cannot Be Determined */}
-        {!fetchingStatus && !isTargetDetermined && (
-          <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 rounded-xl text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
-            <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold block">Write Action Blocked</span>
-              The destination system cannot be determined or is not configured. Real write operations require an active, configured target endpoint.
+              {fetchingStatus ? (
+                <div className="text-xs text-slate-400 flex items-center gap-2 py-1">
+                  <div className="w-3 h-3 border-2 border-teal-500 border-t-transparent rounded-full animate-spin"></div>
+                  <span>Resolving effective connection...</span>
+                </div>
+              ) : targetInfo ? (
+                <div className="space-y-1 pt-0.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100 text-xs sm:text-sm">
+                      {targetInfo.name || SYSTEM_NAMES[normalizedKey] || normalizedKey}
+                    </span>
+                    {targetInfo.status === 'connected' ? (
+                      <Badge variant="success" size="sm">Connected</Badge>
+                    ) : targetInfo.status === 'not_configured' ? (
+                      <Badge variant="neutral" size="sm">Not Configured</Badge>
+                    ) : (
+                      <Badge variant="warning" size="sm">Unreachable</Badge>
+                    )}
+                  </div>
+                  <div className="font-mono text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 truncate">
+                    {targetInfo.effective_url || 'No URL configured'}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-2 text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 rounded border border-amber-200 dark:border-amber-800">
+                  Target selector: <code className="font-mono">{normalizedKey || 'Unspecified'}</code>
+                </div>
+              )}
             </div>
-          </div>
+
+            {/* Blocking Warning if Target Cannot Be Determined */}
+            {!fetchingStatus && !isTargetDetermined && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 rounded-xl text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5">
+                <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold block">Write Action Blocked</span>
+                  The destination system cannot be determined or is not configured. Real write operations require an active, configured target endpoint.
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {writeScope && (

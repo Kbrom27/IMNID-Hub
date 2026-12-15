@@ -65,7 +65,7 @@ const TextInput = React.forwardRef(
           id={inputId}
           type={effectiveType}
           disabled={disabled}
-          className={`w-full rounded-xl border text-sm font-medium transition-all duration-150 py-2.5 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 disabled:opacity-50 disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:cursor-not-allowed ${
+          className={`w-full h-[42px] rounded-xl border text-sm font-medium transition-all duration-150 py-2.5 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 disabled:opacity-50 disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:cursor-not-allowed ${
             leadingIcon ? 'pl-10' : 'pl-3.5'
           } ${effectiveTrailing ? 'pr-10' : 'pr-3.5'} ${
             hasError

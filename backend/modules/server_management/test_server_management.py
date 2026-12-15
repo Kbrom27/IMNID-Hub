@@ -29,11 +29,17 @@ from backend.modules.server_management.scheduler import (
     update_backup_schedule,
 )
 from backend.modules.server_management.service import (
+    WINDOWS_DRIVES_ROOT,
     _select_openmrs_db_container,
+    create_host_directory,
     delete_backup_file,
+    get_default_backup_dir,
     list_backup_files,
+    list_server_subdirectories,
     prune_old_backups,
+    resolve_backup_directory,
     resolve_safe_backup_file,
+    run_emr_restore_worker,
     run_openmrs_backup_worker,
 )
 
@@ -48,9 +54,24 @@ FAKE_SQL_DUMP = (
 )
 
 
+class _CapturingBytesIO:
+    def __init__(self):
+        import io
+        self._buf = io.BytesIO()
+        self.captured = b""
+
+    def write(self, data: bytes):
+        return self._buf.write(data)
+
+    def close(self):
+        self.captured = self._buf.getvalue()
+        self._buf.close()
+
+
 class _FakePopen:
     def __init__(self, stdout_bytes: bytes, returncode: int = 0, stderr_bytes: bytes = b""):
         import io
+        self.stdin = _CapturingBytesIO()
         self.stdout = io.BytesIO(stdout_bytes)
         self.stderr = io.BytesIO(stderr_bytes)
         self._rc = returncode
@@ -326,6 +347,226 @@ class TestServerManagementBackups(unittest.TestCase):
             fs_data = r_fs.json()
             self.assertTrue(fs_data["current_path"].startswith("/"))
             self.assertIsInstance(fs_data["directories"], list)
+
+    def test_bahmni_bare_metal_backup_and_restore_with_safety_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+
+            # 1) Bahmni bare-metal backup (.sql.gz)
+            ctx_bkp = JobContext(job_id="bahmni_bkp_1", module="server_management", action="bahmni_db_backup")
+            with patch("subprocess.Popen", return_value=_FakePopen(FAKE_SQL_DUMP, 0)):
+                run_openmrs_backup_worker(
+                    ctx_bkp,
+                    emr_system="bahmni",
+                    deployment_type="bare_metal",
+                    target_mode="local",
+                    db_name="openmrs",
+                    output_dir=str(out_dir),
+                    filename_prefix="bahmni-backup",
+                    file_format="sql.gz",
+                    retention_count=10,
+                )
+            self.assertEqual(ctx_bkp.status, "completed", ctx_bkp.errors)
+            bkp_res = ctx_bkp.meta["backup_result"]
+            self.assertEqual(bkp_res["emr_system"], "bahmni")
+            self.assertEqual(bkp_res["deployment"], "bare_metal")
+            self.assertTrue(bkp_res["filename"].startswith("bahmni-backup-"))
+            self.assertTrue(bkp_res["filename"].endswith(".sql.gz"))
+
+            # 2) Restore Bahmni bare-metal from that .sql.gz dump with pre-restore safety snapshot
+            restore_stdin_capture = []
+
+            class _RestoreAwarePopen(_FakePopen):
+                def __init__(self, cmd, **kwargs):
+                    # First Popen is the safety snapshot dump (stdout=PIPE); second is restore (stdin=PIPE)
+                    is_restore = kwargs.get("stdin") is not None
+                    super().__init__(b"" if is_restore else FAKE_SQL_DUMP, 0)
+                    self._is_restore = is_restore
+
+                def wait(self, timeout=None):
+                    if self._is_restore:
+                        restore_stdin_capture.append(self.stdin.captured)
+                    return 0
+
+            ctx_res = JobContext(job_id="bahmni_res_1", module="server_management", action="bahmni_db_restore")
+            fake_env = {
+                "emr_system": "bahmni",
+                "effective_deployment": "bare_metal",
+                "docker_available": False,
+                "stack_containers": [],
+                "detected_db_name": "openmrs",
+            }
+            with (
+                patch("backend.modules.server_management.service.detect_openmrs_environment", return_value=fake_env),
+                patch("backend.modules.server_management.service.test_openmrs_backup_connection", return_value={"ok": True, "detail": "210 tables", "table_count": "210"}),
+                patch("subprocess.Popen", side_effect=lambda cmd, **kw: _RestoreAwarePopen(cmd, **kw)),
+                patch("subprocess.run"),
+            ):
+                run_emr_restore_worker(
+                    ctx_res,
+                    emr_system="bahmni",
+                    deployment_type="bare_metal",
+                    target_mode="local",
+                    db_name="openmrs",
+                    backup_file_path=bkp_res["path"],
+                    create_safety_backup=True,
+                    safety_backup_dir=str(out_dir),
+                    restart_emr_service=False,
+                )
+
+            self.assertEqual(ctx_res.status, "completed", ctx_res.errors)
+            res_meta = ctx_res.meta["restore_result"]
+            self.assertEqual(res_meta["emr_system"], "bahmni")
+            self.assertEqual(res_meta["tables_verified"], "210")
+            self.assertTrue(res_meta["safety_backup_file"].startswith("pre-restore-bahmni-"))
+            # Verify decompressed SQL was piped into mysql stdin
+            self.assertEqual(len(restore_stdin_capture), 1)
+            self.assertIn(b"CREATE TABLE `patient`", restore_stdin_capture[0])
+
+    def test_restore_api_requires_typed_confirm_and_accepts_uploaded_dump(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            dump_file = out_dir / "openmrs-backup-20261214-020000.sql.gz"
+            with gzip.open(dump_file, "wb") as gz:
+                gz.write(FAKE_SQL_DUMP)
+
+            with TestClient(app) as client:
+                # Wrong confirmation text must fail with 400
+                r_no = client.post(
+                    "/api/server-management/backups/restore",
+                    headers=self.admin_headers,
+                    json={
+                        "emr_system": "openmrs3",
+                        "source_type": "backup_dir",
+                        "backup_dir": str(out_dir),
+                        "filename": dump_file.name,
+                        "confirm_text": "YES",
+                    },
+                )
+                self.assertEqual(r_no.status_code, 400)
+
+                # Upload .sql.gz for restore succeeds and validates contents
+                with open(dump_file, "rb") as fh:
+                    r_up = client.post(
+                        "/api/server-management/backups/upload",
+                        headers=self.admin_headers,
+                        files={"file": (dump_file.name, fh, "application/gzip")},
+                    )
+                self.assertEqual(r_up.status_code, 200, r_up.text)
+                self.assertEqual(r_up.json()["file_format"], "sql.gz")
+
+                # Bahmni schedule creation via API
+                r_bahmni_sched = client.post(
+                    "/api/server-management/backups/schedules",
+                    headers=self.admin_headers,
+                    json={
+                        "name": "Nightly Bahmni CentOS Backup",
+                        "emr_system": "bahmni",
+                        "deployment_type": "bare_metal",
+                        "target_mode": "ssh",
+                        "ssh_host": "172.16.75.128",
+                        "ssh_username": "root",
+                        "output_dir": str(out_dir),
+                        "filename_prefix": "bahmni-backup",
+                        "file_format": "sql.gz",
+                        "cron_expr": "0 3 * * *",
+                    },
+                )
+                self.assertEqual(r_bahmni_sched.status_code, 200, r_bahmni_sched.text)
+                sched_out = r_bahmni_sched.json()["schedule"]
+                self.assertEqual(sched_out["emr_system"], "bahmni")
+                self.assertEqual(sched_out["deployment_type"], "bare_metal")
+
+                # Deleting backup files externally (or deleting the directory) must NEVER prevent
+                # deleting the backup schedule or cleaning up an already-removed file entry.
+                dump_file.unlink(missing_ok=True)
+                r_del_missing = client.request(
+                    "DELETE",
+                    "/api/server-management/backups/file",
+                    headers=self.admin_headers,
+                    json={"output_dir": str(out_dir), "filename": dump_file.name},
+                )
+                self.assertEqual(r_del_missing.status_code, 200, r_del_missing.text)
+                self.assertTrue(r_del_missing.json().get("deleted"))
+                self.assertTrue(r_del_missing.json().get("already_missing"))
+
+                r_del_sched = client.delete(
+                    f"/api/server-management/backups/schedules/{sched_out['id']}",
+                    headers=self.admin_headers,
+                )
+                self.assertEqual(r_del_sched.status_code, 200, r_del_sched.text)
+                self.assertTrue(r_del_sched.json().get("deleted"))
+
+    def test_any_host_directory_allowed_plus_mkdir_tilde_quotes_and_cross_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Nested non-existent custom folder + surrounding quotes should resolve & auto-create
+            nested = Path(tmp) / "custom_hospital_drive" / "2026_backups"
+            resolved_quoted = resolve_backup_directory(f'"{nested}"')
+            self.assertEqual(resolved_quoted, nested)
+
+            # 2) Home-relative '~/' path resolves cleanly to an absolute directory
+            tilde_resolved = resolve_backup_directory("~/imnid_custom_backups")
+            self.assertTrue(tilde_resolved.is_absolute())
+            self.assertTrue(str(tilde_resolved).endswith("imnid_custom_backups"))
+
+            # 3) mkdir endpoint creates arbitrary writable folder anywhere on host
+            with TestClient(app) as client:
+                r_mk = client.post(
+                    "/api/server-management/filesystem/mkdir",
+                    headers=self.admin_headers,
+                    json={"path": str(nested)},
+                )
+                self.assertEqual(r_mk.status_code, 200, r_mk.text)
+                self.assertTrue(r_mk.json()["created"])
+                self.assertTrue(r_mk.json()["writable"])
+                self.assertTrue(nested.is_dir())
+
+                # 4) filesystem/list returns host_info, Root (/) shortcut on Linux, and preserves non-existent requested_path
+                missing_sub = nested / "future_folder"
+                r_fs = client.get(
+                    f"/api/server-management/filesystem/list?path={missing_sub}",
+                    headers=self.admin_headers,
+                )
+                self.assertEqual(r_fs.status_code, 200, r_fs.text)
+                fs = r_fs.json()
+                self.assertEqual(fs["current_path"], str(nested.resolve()))
+                self.assertEqual(fs["requested_path"], str(missing_sub))
+                self.assertFalse(fs["requested_exists"])
+                self.assertIn("host_info", fs)
+                self.assertTrue(any(sc["path"] == "/" for sc in fs["shortcuts"]))
+
+                # 5) Submitting a Windows drive path on a Linux host explains clearly where backups save
+                r_win_on_linux = client.post(
+                    "/api/server-management/backups/schedules",
+                    headers=self.admin_headers,
+                    json={
+                        "name": "Wrong OS Path",
+                        "output_dir": r"D:\HospitalBackups",
+                        "cron_expr": "0 2 * * *",
+                    },
+                )
+                self.assertEqual(r_win_on_linux.status_code, 400)
+                self.assertIn("Windows path", r_win_on_linux.json()["detail"])
+
+        # 6) Cross-platform Windows host behavior: default dir + virtual All Drives browsing
+        fake_drives = [
+            {"name": "Local Disk (C:)", "path": "C:\\", "writable": True, "is_drive": True},
+            {"name": "Local Disk (D:)", "path": "D:\\", "writable": True, "is_drive": True},
+        ]
+        with (
+            patch("backend.modules.server_management.service.get_host_os", return_value="windows"),
+            patch("backend.modules.server_management.service._list_windows_drives", return_value=fake_drives),
+        ):
+            win_default = get_default_backup_dir()
+            self.assertTrue(win_default.endswith("IMNID-Backups"))
+            self.assertNotEqual(win_default, "/home/backup")
+
+            drives_view = list_server_subdirectories(WINDOWS_DRIVES_ROOT)
+            self.assertTrue(drives_view["is_virtual_root"])
+            self.assertEqual(len(drives_view["directories"]), 2)
+            self.assertEqual(drives_view["directories"][1]["path"], "D:\\")
+            self.assertTrue(any(sc["path"] == WINDOWS_DRIVES_ROOT for sc in drives_view["shortcuts"]))
+            self.assertTrue(drives_view["host_info"]["is_windows"])
 
 
 if __name__ == "__main__":

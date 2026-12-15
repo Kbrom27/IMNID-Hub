@@ -868,9 +868,10 @@ const Openmrs3xToolsPage = () => {
     const encField = `${prefix}_encounter_type`;
     return (
       <>
-        <div className="space-y-2">
-          <OptionCard
-            id={`${prefix}-use-dictionary`}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          <div className="space-y-2">
+            <OptionCard
+              id={`${prefix}-use-dictionary`}
             title="Use DHIS2 Data Dictionary (.xlsx)"
             description="Match against DHIS2 data element UIDs & codes; uncheck to match using Concepts CSV names only"
             checked={Boolean(inputs[useDictField])}
@@ -922,16 +923,17 @@ const Openmrs3xToolsPage = () => {
                 </div>
               ) : null
             }
+            />
+          </div>
+
+          <DirectoryPicker
+            label="Output Directory"
+            tooltip="Folder where generated OpenMRS 3.x form schema JSON files will be saved."
+            value={inputs[outputField]}
+            onChange={(val) => handleInputChange(outputField, val)}
+            helperText={outputHint}
           />
         </div>
-
-        <DirectoryPicker
-          label="Output Directory"
-          tooltip="Folder where generated OpenMRS 3.x form schema JSON files will be saved."
-          value={inputs[outputField]}
-          onChange={(val) => handleInputChange(outputField, val)}
-          helperText={outputHint}
-        />
         <AdvancedOptionsPanel
           title="Schema Overrides"
           hint={overrideHint}
@@ -1073,7 +1075,7 @@ const Openmrs3xToolsPage = () => {
             {/* CM-01: Bahmni Concept Converter */}
             {selectedToolId === 'cm01_bahmni' && (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                   <div className="space-y-1">
                     <FieldLabel
                       htmlFor="cm01_concepts_csv_input"
@@ -1107,15 +1109,14 @@ const Openmrs3xToolsPage = () => {
                       helperText="Optional Bahmni Concept Sets CSV file"
                     />
                   </div>
+                  <DirectoryPicker
+                    label="Output Directory"
+                    tooltip="Folder where the converted OpenMRS 3.x JSON files and ZIP bundle will be saved."
+                    value={inputs.cm01_output_dir}
+                    onChange={(val) => handleInputChange('cm01_output_dir', val)}
+                    helperText="Select or browse the target directory where the converted JSON files and zip bundle will be saved"
+                  />
                 </div>
-
-                <DirectoryPicker
-                  label="Output Directory"
-                  tooltip="Folder where the converted OpenMRS 3.x JSON files and ZIP bundle will be saved."
-                  value={inputs.cm01_output_dir}
-                  onChange={(val) => handleInputChange('cm01_output_dir', val)}
-                  helperText="Select or browse the target directory where the converted JSON files and zip bundle will be saved"
-                />
               </div>
             )}
 
@@ -1126,7 +1127,7 @@ const Openmrs3xToolsPage = () => {
                   <Server className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                   <div className="space-y-1">
                     <FieldLabel
                       htmlFor="cm02_concepts_file_input"
@@ -1160,6 +1161,13 @@ const Openmrs3xToolsPage = () => {
                       helperText="Optional Concept Sets JSON file"
                     />
                   </div>
+                  <DirectoryPicker
+                    label="Report Directory"
+                    tooltip="Folder where the CSV import audit report will be saved."
+                    value={inputs.cm02_output_dir}
+                    onChange={(val) => handleInputChange('cm02_output_dir', val)}
+                    helperText="Select or browse the target directory where the import CSV report will be saved"
+                  />
                 </div>
                 <div className="flex items-center justify-center pt-1">
                   <Button
@@ -1186,13 +1194,6 @@ const Openmrs3xToolsPage = () => {
                     )}
                   </div>
                 )}
-                <DirectoryPicker
-                  label="Report Directory"
-                  tooltip="Folder where the CSV import audit report will be saved."
-                  value={inputs.cm02_output_dir}
-                  onChange={(val) => handleInputChange('cm02_output_dir', val)}
-                  helperText="Select or browse the target directory where the import CSV report will be saved"
-                />
               </div>
             )}
 
@@ -1204,47 +1205,54 @@ const Openmrs3xToolsPage = () => {
                   <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
                 </div>
 
-                <div className="space-y-2">
-                  <FieldLabel
-                    htmlFor="cm03_concept_set_input"
-                    label="Concept Set"
-                    required
-                    tooltip="Enter or search by name or UUID for the OpenMRS 3.x concept set to export."
-                  />
-                  <div className="flex gap-2">
-                    <div className="flex-1">
-                      <TextInput
-                        id="cm03_concept_set_input"
-                        value={inputs.cm03_concept_set_name || inputs.cm03_concept_set_uuid || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          handleInputChange('cm03_concept_set_name', val);
-                          handleInputChange('cm03_concept_set_uuid', val);
-                          setSelectedSet(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleSearchConceptSets();
-                          }
-                        }}
-                        placeholder="Search by name (e.g. Heparins, Antenatal Care) or enter UUID..."
-                      />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-1.5">
+                    <FieldLabel
+                      htmlFor="cm03_concept_set_input"
+                      label="Concept Set"
+                      required
+                      tooltip="Type a concept set name and click Search OpenMRS to look up matching sets on your live server, or enter the name/UUID directly."
+                    />
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1">
+                        <TextInput
+                          id="cm03_concept_set_input"
+                          value={inputs.cm03_concept_set_name || inputs.cm03_concept_set_uuid || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            handleInputChange('cm03_concept_set_name', val);
+                            handleInputChange('cm03_concept_set_uuid', val);
+                            setSelectedSet(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSearchConceptSets();
+                            }
+                          }}
+                          placeholder="Search by name (e.g. Heparins, Antenatal Care) or enter UUID..."
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="md"
+                        onClick={() => handleSearchConceptSets()}
+                        loading={searchSetLoading}
+                        icon={<Search className="w-4 h-4" />}
+                        className="shrink-0"
+                      >
+                        Search OpenMRS
+                      </Button>
                     </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => handleSearchConceptSets()}
-                      loading={searchSetLoading}
-                      className="shrink-0 flex items-center gap-1.5"
-                    >
-                      <Search className="w-4 h-4" />
-                      <span>Search OpenMRS</span>
-                    </Button>
                   </div>
-                  <p className="text-xs text-slate-500">
-                    Type a concept set name and click <strong>Search OpenMRS</strong> to look up matching sets on your live server, or enter the name/UUID directly.
-                  </p>
+                  <DirectoryPicker
+                    label="Output Directory"
+                    tooltip="Folder where the exported JSON files and ZIP bundle will be saved."
+                    value={inputs.cm03_output_dir}
+                    onChange={(val) => handleInputChange('cm03_output_dir', val)}
+                    helperText="Select or browse the target directory where the exported JSON files and zip bundle will be saved"
+                  />
                 </div>
 
                 {/* Search Results Display */}
@@ -1334,13 +1342,6 @@ const Openmrs3xToolsPage = () => {
                   </div>
                 )}
 
-                <DirectoryPicker
-                  label="Output Directory"
-                  tooltip="Folder where the exported JSON files and ZIP bundle will be saved."
-                  value={inputs.cm03_output_dir}
-                  onChange={(val) => handleInputChange('cm03_output_dir', val)}
-                  helperText="Select or browse the target directory where the exported JSON files and zip bundle will be saved"
-                />
               </div>
             )}
 
@@ -1415,44 +1416,53 @@ const Openmrs3xToolsPage = () => {
                   </div>
                 </div>
 
-                {/* 2. Single File Upload / Browse Input based on chosen option */}
-                <div className="p-3 bg-slate-50 dark:bg-slate-850 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2">
-                  <FieldLabel
-                    htmlFor="cm04_file_upload"
-                    label={inputs.cm04_source_type === 'dictionary' ? 'Data Dictionary File' : 'Metadata JSON File'}
-                    required
-                    tooltip={
-                      inputs.cm04_source_type === 'dictionary'
-                        ? 'Spreadsheet (.csv, .xlsx) containing Data Dictionary elements and options.'
-                        : 'DHIS2 Metadata JSON export file containing programs, data elements, and option sets.'
-                    }
+                {/* 2. Single File Upload / Browse Input + Output Destination */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-850 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2">
+                    <FieldLabel
+                      htmlFor="cm04_file_upload"
+                      label={inputs.cm04_source_type === 'dictionary' ? 'Data Dictionary File' : 'Metadata JSON File'}
+                      required
+                      tooltip={
+                        inputs.cm04_source_type === 'dictionary'
+                          ? 'Spreadsheet (.csv, .xlsx) containing Data Dictionary elements and options.'
+                          : 'DHIS2 Metadata JSON export file containing programs, data elements, and option sets.'
+                      }
+                    />
+                    <FileDropzone
+                      id="cm04_file_upload"
+                      accept={inputs.cm04_source_type === 'dictionary' ? '.csv,.xlsx,.xls,.tsv' : '.json'}
+                      filePath={inputs.cm04_file_path}
+                      uploading={uploadingField === 'cm04_file_path'}
+                      onFileSelect={(selectedFile) => handleFileUpload(selectedFile, 'cm04_file_path')}
+                      onRemove={() => {
+                        handleInputChange('cm04_file_path', '');
+                        setCm04Programs([]);
+                      }}
+                      helperText={inputs.cm04_source_type === 'dictionary' ? 'Data dictionary spreadsheet (.csv, .xlsx)' : 'DHIS2 metadata export (.json)'}
+                    />
+                    {inputs.cm04_file_path && !cm04LoadingPrograms && (
+                      <div className="pt-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => handleFetchPrograms(inputs.cm04_file_path)}
+                          loading={cm04LoadingPrograms}
+                          className="shrink-0"
+                        >
+                          Re-scan Programs
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  <DirectoryPicker
+                    label="Output Directory"
+                    tooltip="Folder where converted program concept folders and the ZIP archive will be saved."
+                    value={inputs.cm04_output_dir}
+                    onChange={(val) => handleInputChange('cm04_output_dir', val)}
+                    helperText="Select or browse the target directory where the converted program concept folders and zip archive will be saved"
                   />
-                  <FileDropzone
-                    id="cm04_file_upload"
-                    accept={inputs.cm04_source_type === 'dictionary' ? '.csv,.xlsx,.xls,.tsv' : '.json'}
-                    filePath={inputs.cm04_file_path}
-                    uploading={uploadingField === 'cm04_file_path'}
-                    onFileSelect={(selectedFile) => handleFileUpload(selectedFile, 'cm04_file_path')}
-                    onRemove={() => {
-                      handleInputChange('cm04_file_path', '');
-                      setCm04Programs([]);
-                    }}
-                    helperText={inputs.cm04_source_type === 'dictionary' ? 'Data dictionary spreadsheet (.csv, .xlsx)' : 'DHIS2 metadata export (.json)'}
-                  />
-                  {inputs.cm04_file_path && !cm04LoadingPrograms && (
-                    <div className="pt-1">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="secondary"
-                        onClick={() => handleFetchPrograms(inputs.cm04_file_path)}
-                        loading={cm04LoadingPrograms}
-                        className="shrink-0"
-                      >
-                        Re-scan Programs
-                      </Button>
-                    </div>
-                  )}
                 </div>
 
                 {/* Loading indicator while inspecting */}
@@ -1534,26 +1544,18 @@ const Openmrs3xToolsPage = () => {
                   </div>
                 )}
 
-                {/* 4. Output Destination */}
-                <DirectoryPicker
-                  label="Output Directory"
-                  tooltip="Folder where converted program concept folders and the ZIP archive will be saved."
-                  value={inputs.cm04_output_dir}
-                  onChange={(val) => handleInputChange('cm04_output_dir', val)}
-                  helperText="Select or browse the target directory where the converted program concept folders and zip archive will be saved"
-                />
               </div>
             )}
 
             {/* CM-05: Bulk Folder Importer */}
             {selectedToolId === 'cm05_bulk_import' && (
               <div className="space-y-4">
-                {/* 1. Folder Path Selector & Scan */}
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
-                  <div className="md:col-span-3">
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+                  {/* 1. Folder Path Selector & Scan */}
+                  <div className="space-y-2">
                     <DirectoryPicker
                       label="Program Folder"
-                      tooltip="Folder path containing stage subfolders with concept CSV or JSON files to import."
+                      tooltip="Select or enter any parent, program, or stage folder. The importer recursively navigates all subfolders and imports concepts and sets in order."
                       value={inputs.cm05_folder_path}
                       onChange={(val) => {
                         handleInputChange('cm05_folder_path', val);
@@ -1569,37 +1571,44 @@ const Openmrs3xToolsPage = () => {
                         '/data/exports/Tests',
                         '/data/exports',
                       ]}
-                      helperText="Select or enter any folder (e.g. a parent folder, a program folder, or a stage folder). The importer will recursively navigate all folder levels inside it and import concepts and sets in order."
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={<RotateCcw className={`w-3.5 h-3.5 ${cm05Scanning ? 'animate-spin' : ''}`} />}
+                        disabled={cm05Scanning || !inputs.cm05_folder_path}
+                        onClick={() => handleScanBulkFolder(inputs.cm05_folder_path, true)}
+                      >
+                        {cm05Scanning ? 'Scanning...' : 'Scan Folder'}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* 2. Or Upload ZIP archive of concepts */}
+                  <div className="space-y-1.5">
+                    <FieldLabel
+                      label="Concept Archive (.zip)"
+                      tooltip="Upload a concept ZIP archive exported from CM-04 to extract and import automatically."
+                    />
+                    <FileDropzone
+                      id="cm05_zip_upload"
+                      accept=".zip"
+                      filePath={inputs.cm05_folder_path?.endsWith('.zip') ? inputs.cm05_folder_path : ''}
+                      uploading={uploadingField === 'cm05_folder_path'}
+                      onFileSelect={(selectedFile) => handleFileUpload(selectedFile, 'cm05_folder_path')}
+                      onRemove={() => handleInputChange('cm05_folder_path', '')}
+                      helperText="Upload a concept zip exported from CM-04 to automatically extract and import"
                     />
                   </div>
-                  <div className="pb-1">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="w-full h-10 flex items-center justify-center gap-1.5"
-                      disabled={cm05Scanning || !inputs.cm05_folder_path}
-                      onClick={() => handleScanBulkFolder(inputs.cm05_folder_path, true)}
-                    >
-                      <RotateCcw className={`w-3.5 h-3.5 ${cm05Scanning ? 'animate-spin' : ''}`} />
-                      {cm05Scanning ? 'Scanning...' : 'Scan Folder'}
-                    </Button>
-                  </div>
-                </div>
 
-                {/* 3. Or Upload ZIP archive of concepts */}
-                <div className="space-y-1">
-                  <FieldLabel
-                    label="Concept Archive (.zip)"
-                    tooltip="Upload a concept ZIP archive exported from CM-04 to extract and import automatically."
-                  />
-                  <FileDropzone
-                    id="cm05_zip_upload"
-                    accept=".zip"
-                    filePath={inputs.cm05_folder_path?.endsWith('.zip') ? inputs.cm05_folder_path : ''}
-                    uploading={uploadingField === 'cm05_folder_path'}
-                    onFileSelect={(selectedFile) => handleFileUpload(selectedFile, 'cm05_folder_path')}
-                    onRemove={() => handleInputChange('cm05_folder_path', '')}
-                    helperText="Upload a concept zip exported from CM-04 to automatically extract and import"
+                  {/* 3. Report Directory */}
+                  <DirectoryPicker
+                    label="Report Directory"
+                    tooltip="Folder where the bulk import CSV audit report will be saved."
+                    value={inputs.cm05_output_dir}
+                    onChange={(val) => handleInputChange('cm05_output_dir', val)}
+                    helperText="Select or browse the target directory where the bulk import CSV report will be saved"
                   />
                 </div>
 
@@ -1657,20 +1666,13 @@ const Openmrs3xToolsPage = () => {
                   <Server className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
                 </div>
-
-                <DirectoryPicker
-                  label="Report Directory"
-                  tooltip="Folder where the bulk import CSV audit report will be saved."
-                  value={inputs.cm05_output_dir}
-                  onChange={(val) => handleInputChange('cm05_output_dir', val)}
-                  helperText="Select or browse the target directory where the bulk import CSV report will be saved"
-                />
               </div>
             )}
 
             {/* CM-06: Generate Form Schemas */}
             {selectedToolId === 'cm06_gen_schemas' && (
               <div className="space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                 {/* 1. DHIS2 Metadata JSON (required) */}
                 <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60 bg-white dark:bg-slate-900/40 space-y-2">
                   <div className="flex items-center justify-between">
@@ -1791,6 +1793,7 @@ const Openmrs3xToolsPage = () => {
                     </button>
                   </div>
                 </div>
+                </div>
 
                 {/* 3, 4 & 5. Data Dictionary, Output Directory & Schema Overrides */}
                 {renderSchemaDictionaryAndOverrides('cm06', {
@@ -1801,6 +1804,7 @@ const Openmrs3xToolsPage = () => {
 
                 <div className="border-t border-slate-200 dark:border-slate-700/60 my-2" />
 
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                 {/* 6. Select Program */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -1880,6 +1884,7 @@ const Openmrs3xToolsPage = () => {
                       </div>
                     )}
                   </div>
+                </div>
                 </div>
               </div>
             )}
@@ -1987,26 +1992,20 @@ const Openmrs3xToolsPage = () => {
                   <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <DirectoryPicker
-                      label="Output Directory"
-                      tooltip="Folder where the exported server concepts file will be saved."
-                      value={inputs.cm07_output_dir}
-                      onChange={(val) => handleInputChange('cm07_output_dir', val)}
-                      helperText="Directory where the exported concept file will be saved"
-                    />
-                  </div>
-                  <div>
-                    <TextInput
-                      label="Output Filename"
-                      tooltip="Name of the file saved inside the output folder."
-                      value={inputs.cm07_output_filename || (inputs.cm07_format === 'json' ? 'openmrs_all_concepts.json' : 'openmrs_all_concepts.csv')}
-                      onChange={(e) => handleInputChange('cm07_output_filename', e.target.value)}
-                      placeholder={inputs.cm07_format === 'json' ? 'openmrs_all_concepts.json' : 'openmrs_all_concepts.csv'}
-                      helperText={`Target: ${inputs.cm07_output_dir || '/data/exports'}/${inputs.cm07_output_filename || (inputs.cm07_format === 'json' ? 'openmrs_all_concepts.json' : 'openmrs_all_concepts.csv')}`}
-                    />
-                  </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <DirectoryPicker
+                    label="Output Directory"
+                    tooltip="Folder where the exported server concepts file will be saved."
+                    value={inputs.cm07_output_dir}
+                    onChange={(val) => handleInputChange('cm07_output_dir', val)}
+                  />
+                  <TextInput
+                    label="Output Filename"
+                    tooltip={`Name of the exported file saved inside ${inputs.cm07_output_dir || '/data/exports'}.`}
+                    value={inputs.cm07_output_filename || (inputs.cm07_format === 'json' ? 'openmrs_all_concepts.json' : 'openmrs_all_concepts.csv')}
+                    onChange={(e) => handleInputChange('cm07_output_filename', e.target.value)}
+                    placeholder={inputs.cm07_format === 'json' ? 'openmrs_all_concepts.json' : 'openmrs_all_concepts.csv'}
+                  />
                 </div>
               </div>
             )}
@@ -2014,6 +2013,7 @@ const Openmrs3xToolsPage = () => {
             {/* CM-08: Enhanced Form Generator */}
             {selectedToolId === 'cm08_enhanced_gen' && (
               <div className="space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                 {/* 1. DHIS2 Metadata JSON */}
                 <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60 bg-white dark:bg-slate-900/40 space-y-2">
                   <FieldLabel
@@ -2146,6 +2146,7 @@ const Openmrs3xToolsPage = () => {
                     </button>
                   </div>
                 </div>
+                </div>
 
                 {/* 3, 4 & 5. Data Dictionary, Output Directory & Schema Overrides */}
                 {renderSchemaDictionaryAndOverrides('cm08', {
@@ -2156,6 +2157,7 @@ const Openmrs3xToolsPage = () => {
 
                 <div className="border-t border-slate-200 dark:border-slate-700/60 my-2" />
 
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                 {/* 6. Select Program */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -2236,6 +2238,7 @@ const Openmrs3xToolsPage = () => {
                     )}
                   </div>
                 </div>
+                </div>
               </div>
             )}
 
@@ -2244,57 +2247,61 @@ const Openmrs3xToolsPage = () => {
             {/* CM-09: Export Form Concepts */}
             {selectedToolId === 'cm09_export_form_concepts' && (
               <div className="space-y-4">
-                <DirectoryPicker
-                  label="Forms Folder"
-                  tooltip="Folder containing .form.json schemas from which concepts will be extracted."
-                  value={inputs.cm09_forms_dir}
-                  onChange={(val) => handleInputChange('cm09_forms_dir', val)}
-                  helperText="Select or browse the directory containing .form.json schemas"
-                  presetDirs={[
-                    '/data/schemas/Maternal Inpatient Data',
-                    '/data/schemas/Neonatal Care Form',
-                    '/data/schemas',
-                    '/data/schemas/enhanced',
-                  ]}
-                />
                 <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400">
                   <Server className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
                 </div>
-                <DirectoryPicker
-                  label="Output Directory"
-                  tooltip="Folder where extracted concept JSON files will be saved."
-                  value={inputs.cm09_output_dir}
-                  onChange={(val) => handleInputChange('cm09_output_dir', val)}
-                  helperText="Select or browse the destination directory where extracted concept JSON files will be saved"
-                  presetDirs={[
-                    '/data/exports/form-concepts',
-                    '/data/exports',
-                  ]}
-                />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <DirectoryPicker
+                    label="Forms Folder"
+                    tooltip="Folder containing .form.json schemas from which concepts will be extracted."
+                    value={inputs.cm09_forms_dir}
+                    onChange={(val) => handleInputChange('cm09_forms_dir', val)}
+                    helperText="Select or browse the directory containing .form.json schemas"
+                    presetDirs={[
+                      '/data/schemas/Maternal Inpatient Data',
+                      '/data/schemas/Neonatal Care Form',
+                      '/data/schemas',
+                      '/data/schemas/enhanced',
+                    ]}
+                  />
+                  <DirectoryPicker
+                    label="Output Directory"
+                    tooltip="Folder where extracted concept JSON files will be saved."
+                    value={inputs.cm09_output_dir}
+                    onChange={(val) => handleInputChange('cm09_output_dir', val)}
+                    helperText="Select or browse the destination directory where extracted concept JSON files will be saved"
+                    presetDirs={[
+                      '/data/exports/form-concepts',
+                      '/data/exports',
+                    ]}
+                  />
+                </div>
               </div>
             )}
 
             {/* CM-10: Batch Import Form Schemas */}
             {selectedToolId === 'cm10_import_schemas' && (
               <div className="space-y-4">
-                <DirectoryPicker
-                  label="Forms Path"
-                  tooltip="Folder or .form.json file containing form schemas to import into OpenMRS 3.x."
-                  value={inputs.cm10_forms_dir}
-                  onChange={(val) => handleInputChange('cm10_forms_dir', val)}
-                  helperText="Select or browse the directory or JSON file containing form schema(s) to import into OpenMRS 3.x"
-                  allowFileUpload={true}
-                  presetDirs={[
-                    '/data/schemas/Maternal Inpatient Data',
-                    '/data/schemas/Neonatal Care Form',
-                    '/data/schemas',
-                    '/data/schemas/enhanced',
-                  ]}
-                />
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400">
-                  <Server className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                  <DirectoryPicker
+                    label="Forms Path"
+                    tooltip="Folder or .form.json file containing form schemas to import into OpenMRS 3.x."
+                    value={inputs.cm10_forms_dir}
+                    onChange={(val) => handleInputChange('cm10_forms_dir', val)}
+                    helperText="Select or browse the directory or JSON file containing form schema(s) to import into OpenMRS 3.x"
+                    allowFileUpload={true}
+                    presetDirs={[
+                      '/data/schemas/Maternal Inpatient Data',
+                      '/data/schemas/Neonatal Care Form',
+                      '/data/schemas',
+                      '/data/schemas/enhanced',
+                    ]}
+                  />
+                  <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400">
+                    <Server className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
+                  </div>
                 </div>
               </div>
             )}
@@ -2309,11 +2316,11 @@ const Openmrs3xToolsPage = () => {
                     required
                     tooltip="Choose whether your drug formulations upload uses OpenMRS Initializer CSV or JSON format."
                   />
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-lg">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <button
                       type="button"
                       onClick={() => handleInputChange('cm14_format', 'csv')}
-                      className={`flex items-center gap-3 p-3 rounded-xl border text-left transition-all ${
+                      className={`flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer ${
                         inputs.cm14_format === 'csv'
                           ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 text-teal-800 dark:text-teal-200 shadow-2xs ring-1 ring-teal-500/30'
                           : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -2322,15 +2329,12 @@ const Openmrs3xToolsPage = () => {
                       <div className={`p-2 rounded-lg ${inputs.cm14_format === 'csv' ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
                         <FileSpreadsheet className="w-4 h-4" />
                       </div>
-                      <div>
-                        <div className="text-xs font-bold text-slate-800 dark:text-slate-200">CSV Formulations</div>
-                        <div className="text-[11px] text-slate-500">OpenMRS Initializer drug_formulations.csv</div>
-                      </div>
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-200">CSV Formulations (.csv)</div>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleInputChange('cm14_format', 'json')}
-                      className={`flex items-center gap-3 p-3 rounded-xl border text-left transition-all ${
+                      className={`flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer ${
                         inputs.cm14_format === 'json'
                           ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 text-teal-800 dark:text-teal-200 shadow-2xs ring-1 ring-teal-500/30'
                           : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -2339,214 +2343,201 @@ const Openmrs3xToolsPage = () => {
                       <div className={`p-2 rounded-lg ${inputs.cm14_format === 'json' ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
                         <Code className="w-4 h-4" />
                       </div>
-                      <div>
-                        <div className="text-xs font-bold text-slate-800 dark:text-slate-200">JSON Formulations</div>
-                        <div className="text-[11px] text-slate-500">Array of drug formulation definitions</div>
-                      </div>
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-200">JSON Formulations (.json)</div>
                     </button>
                   </div>
                 </div>
 
                 {/* 2. Unified File Upload / Dropzone */}
-                <div className="space-y-1.5">
-                  <FieldLabel
-                    htmlFor="cm14_file_input"
-                    label={inputs.cm14_format === 'json' ? 'Formulations JSON' : 'Formulations CSV'}
-                    required
-                    tooltip="Upload or choose a drug formulations spreadsheet or JSON file matching the selected format."
-                  />
-                  <FileDropzone
-                    id="cm14_file_input"
-                    accept={inputs.cm14_format === 'json' ? '.json,.zip' : '.csv,.zip'}
-                    filePath={inputs.cm14_path}
-                    uploading={uploadingField === 'cm14_path'}
-                    onFileSelect={(selectedFile) => handleFileUpload(selectedFile, 'cm14_path')}
-                    onRemove={() => handleInputChange('cm14_path', '')}
-                    helperText={
-                      inputs.cm14_format === 'json'
-                        ? 'Drag & drop JSON file with drug formulations or click to upload'
-                        : 'Drag & drop CSV file with Initializer drug formulations or click to upload'
-                    }
-                  />
-
-                  {/* Server quick-pick shortcuts */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 pt-0.5">
-                    <span className="font-medium">Quick Pick:</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleInputChange(
-                          'cm14_path',
-                          inputs.cm14_format === 'json'
-                            ? '/data/uploads/drug_formulations.json'
-                            : '/data/uploads/drugs/drug_formulations.csv'
-                        )
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-1.5">
+                    <FieldLabel
+                      htmlFor="cm14_file_input"
+                      label={inputs.cm14_format === 'json' ? 'Formulations JSON' : 'Formulations CSV'}
+                      required
+                      tooltip="Upload or choose a drug formulations spreadsheet or JSON file matching the selected format."
+                    />
+                    <FileDropzone
+                      id="cm14_file_input"
+                      accept={inputs.cm14_format === 'json' ? '.json,.zip' : '.csv,.zip'}
+                      filePath={inputs.cm14_path}
+                      uploading={uploadingField === 'cm14_path'}
+                      onFileSelect={(selectedFile) => handleFileUpload(selectedFile, 'cm14_path')}
+                      onRemove={() => handleInputChange('cm14_path', '')}
+                      helperText={
+                        inputs.cm14_format === 'json'
+                          ? 'Drag & drop JSON file with drug formulations or click to upload'
+                          : 'Drag & drop CSV file with Initializer drug formulations or click to upload'
                       }
-                      className="font-mono text-teal-600 dark:text-teal-400 hover:underline"
-                    >
-                      {inputs.cm14_format === 'json'
-                        ? '/data/uploads/drug_formulations.json'
-                        : '/data/uploads/drugs/drug_formulations.csv'}
-                    </button>
+                    />
+
+                    {/* Server quick-pick shortcuts */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 pt-0.5">
+                      <span className="font-medium">Quick Pick:</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleInputChange(
+                            'cm14_path',
+                            inputs.cm14_format === 'json'
+                              ? '/data/uploads/drug_formulations.json'
+                              : '/data/uploads/drugs/drug_formulations.csv'
+                          )
+                        }
+                        className="font-mono text-teal-600 dark:text-teal-400 hover:underline"
+                      >
+                        {inputs.cm14_format === 'json'
+                          ? '/data/uploads/drug_formulations.json'
+                          : '/data/uploads/drugs/drug_formulations.csv'}
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Custom server path manual input */}
-                  <div className="pt-1.5">
+                  {/* Custom server path & Report Directory */}
+                  <div className="space-y-3">
                     <TextInput
                       label="Custom Server Path"
                       tooltip="Optional server file or directory path for drug formulations instead of uploading a file."
                       value={inputs.cm14_path}
-                      onChange={(val) => handleInputChange('cm14_path', val)}
+                      onChange={(e) => handleInputChange('cm14_path', e.target.value)}
                       placeholder={
                         inputs.cm14_format === 'json'
                           ? '/data/uploads/drug_formulations.json'
                           : '/data/uploads/drugs/drug_formulations.csv'
                       }
-                      size="sm"
+                    />
+                    <DirectoryPicker
+                      label="Report Directory"
+                      tooltip="Folder where the drug import execution audit CSV report will be saved."
+                      value={inputs.cm14_output_dir}
+                      onChange={(val) => handleInputChange('cm14_output_dir', val)}
+                      presetDirs={[
+                        '/data/exports/drug-reports',
+                        '/data/exports',
+                      ]}
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400">
-                  <Server className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Using saved <strong>OpenMRS 3.x</strong> connection credentials from Settings & Connections.</span>
-                </div>
-
-                {/* 3. Expected Schema Guide */}
-                {inputs.cm14_format === 'json' ? (
-                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                      <Code className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                      <span>Expected JSON Structure (Array of Formulations)</span>
-                    </div>
-                    <pre className="font-mono text-[11px] text-teal-600 dark:text-teal-400 bg-slate-100 dark:bg-slate-800/80 p-2.5 rounded-lg overflow-x-auto">
+                {/* 3. Expected Schema Guide (collapsible to avoid form clutter) */}
+                <AdvancedOptionsPanel
+                  title={inputs.cm14_format === 'json' ? 'Expected JSON Schema Reference' : 'Expected CSV Columns Reference'}
+                  hint="Click Customize Options to inspect required drug formulation column names and example format."
+                  defaultOpen={false}
+                  summaryChips={[
+                    { label: 'Format', value: inputs.cm14_format === 'json' ? 'JSON Array' : 'Initializer CSV' },
+                    { label: 'Required', value: inputs.cm14_format === 'json' ? 'name, concept, dosageForm' : 'Name, Concept Drug, Dosage Form' },
+                  ]}
+                >
+                  {inputs.cm14_format === 'json' ? (
+                    <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                      <pre className="font-mono text-[11px] text-teal-600 dark:text-teal-400 bg-slate-100 dark:bg-slate-800/80 p-2.5 rounded-lg overflow-x-auto">
 {`[
   {
     "name": "Oxytocin 10 IU/mL injection",
-    "concept": "Oxytocin",                  // Concept name or UUID or "@Drug|Oxytocin"
-    "dosageForm": "Solution for injection", // Dosage form name or UUID or "@Drug form|..."
+    "concept": "Oxytocin",
+    "dosageForm": "Solution for injection",
     "strength": "10 IU/mL",
-    "combination": false                    // optional
+    "combination": false
   }
 ]`}
-                    </pre>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Supports direct property names (<code className="font-mono">name, concept, dosageForm, strength, description, combination</code>) or Initializer CSV column names (<code className="font-mono">Uuid, Name, Concept Drug, Concept Dosage Form, Strength</code>). Missing dosage form concepts are automatically resolved or created.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                      <Pill className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                      <span>Expected CSV Columns (OpenMRS Initializer Format)</span>
+                      </pre>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Supports direct properties (<code className="font-mono">name, concept, dosageForm, strength, description, combination</code>) or Initializer columns. Missing dosage forms are auto-created.
+                      </p>
                     </div>
-                    <p>
-                      <code className="text-teal-600 dark:text-teal-400 font-mono">Uuid, Name, Concept Drug, Concept Dosage Form, Strength</code>
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Optional: <code className="font-mono">Description, Void/Retire, Maximum daily dose, Minimum daily dose</code>.
-                      <br />
-                      <span className="text-slate-700 dark:text-slate-300 font-medium">Concept Drug</span> and <span className="text-slate-700 dark:text-slate-300 font-medium">Concept Dosage Form</span> accept concept UUIDs, exact concept names (e.g. <code>Oxytocin</code>, <code>Solution for injection</code>), or <code>@Class|Name</code> references. Missing dosage forms are automatically created.
-                    </p>
-                  </div>
-                )}
-
-                {/* 4. Destination Directory for audit report */}
-                <DirectoryPicker
-                  label="Report Directory"
-                  tooltip="Folder where the drug import execution audit CSV report will be saved."
-                  value={inputs.cm14_output_dir}
-                  onChange={(val) => handleInputChange('cm14_output_dir', val)}
-                  helperText="Directory where the execution audit report (CSV) will be saved"
-                  presetDirs={[
-                    '/data/exports/drug-reports',
-                    '/data/exports',
-                  ]}
-                />
+                  ) : (
+                    <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      <p>
+                        <code className="text-teal-600 dark:text-teal-400 font-mono">Uuid, Name, Concept Drug, Concept Dosage Form, Strength</code>
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Optional: <code className="font-mono">Description, Void/Retire, Maximum daily dose, Minimum daily dose</code>. Accepts UUIDs, exact names, or <code>@Class|Name</code> references.
+                      </p>
+                    </div>
+                  )}
+                </AdvancedOptionsPanel>
               </div>
             )}
 
             {/* CM-18: OpenMRS 3 Tabular Form & Live In-Form Table Importer */}
             {selectedToolId === 'cm18_o3_tabular' && (
               <div className="space-y-4">
-                <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/70 text-xs text-teal-900 dark:text-teal-200 space-y-1">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <Table2 className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                    <span>OpenMRS 3 Tabular Form &amp; Live In-Form Table (WHO LCG + Generic Charts)</span>
-                  </div>
-                  <p className="text-[11px] text-teal-800/90 dark:text-teal-300/90">
-                    Accepts OpenMRS 3 packages (<code>LCG_openmrs3_import.zip</code>) or Bahmni CSV tabular ZIPs (<code>LCG_bahmni_import.zip</code>, APH, Preeclampsia, CPAP, etc.). Imports concepts non-destructively, publishes a repeating O3 Form Engine schema with WHO/normal-range alerts, and generates <code>imnid-tabular-o3.js</code> so the live table displays inside the open O3 Form Workspace and updates as values are entered.
-                  </p>
-                </div>
-
                 {/* 1. Scope selector */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleInputChange('cm18_config_only', false)}
-                    className={`p-3 rounded-xl border text-left transition-all ${
-                      !inputs.cm18_config_only
-                        ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 ring-1 ring-teal-500/30'
-                        : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">Full Import (Recommended)</div>
-                    <div className="text-[11px] text-slate-500">Import concepts &amp; sets, publish O3 form, and deploy live in-form table</div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleInputChange('cm18_config_only', true)}
-                    className={`p-3 rounded-xl border text-left transition-all ${
-                      inputs.cm18_config_only
-                        ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 ring-1 ring-teal-500/30'
-                        : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">Form &amp; Live Table Only</div>
-                    <div className="text-[11px] text-slate-500">Reuse existing O3 concepts and only update the form schema + live table</div>
-                  </button>
-                </div>
-
-                {/* 2. Package Upload */}
                 <div className="space-y-1.5">
                   <FieldLabel
-                    htmlFor="cm18_package_input"
-                    label="Tabular Package"
-                    required
-                    tooltip="Upload LCG_openmrs3_import.zip, any OpenMRS 3 concept/form ZIP, or any Bahmni CSV tabular chart ZIP."
+                    label="Import Scope"
+                    tooltip="Accepts OpenMRS 3 packages (LCG_openmrs3_import.zip) or Bahmni CSV tabular ZIPs (LCG_bahmni_import.zip, APH, Preeclampsia, CPAP). Full Import imports concepts, publishes the O3 form, and deploys the live in-form table."
                   />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleInputChange('cm18_config_only', false)}
+                      className={`px-3.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        !inputs.cm18_config_only
+                          ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 ring-1 ring-teal-500/30'
+                          : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-200">Full Import (Concepts + Form + Table)</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInputChange('cm18_config_only', true)}
+                      className={`px-3.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        inputs.cm18_config_only
+                          ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 ring-1 ring-teal-500/30'
+                          : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-200">Form &amp; Live Table Only</div>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. Package Upload, Server Path & Output Directory */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
                   <FileDropzone
                     id="cm18_package_input"
+                    label="Tabular Package"
+                    tooltip="Upload LCG_openmrs3_import.zip, LCG_bahmni_import.zip, or any tabular chart ZIP / .form.json."
                     accept=".zip,.json"
                     filePath={inputs.cm18_folder}
                     uploading={uploadingField === 'cm18_folder'}
                     onFileSelect={(file) => handleFileUpload(file, 'cm18_folder')}
                     onRemove={() => handleInputChange('cm18_folder', '')}
-                    helperText="Upload LCG_openmrs3_import.zip, LCG_bahmni_import.zip, or any tabular chart ZIP / .form.json"
                   />
-                  <TextInput
-                    label="Package Path"
-                    tooltip="Optional local server path to a ZIP archive or folder instead of uploading."
-                    value={inputs.cm18_folder}
-                    onChange={(e) => handleInputChange('cm18_folder', e.target.value)}
-                    placeholder="/data/uploads/LCG_openmrs3_import.zip"
-                    size="sm"
-                  />
+                  <div className="space-y-3">
+                    <TextInput
+                      label="Package Path"
+                      tooltip="Optional local server path to a ZIP archive or folder instead of uploading."
+                      value={inputs.cm18_folder}
+                      onChange={(e) => handleInputChange('cm18_folder', e.target.value)}
+                      placeholder="/data/uploads/LCG_openmrs3_import.zip"
+                    />
+                    <DirectoryPicker
+                      label="Output Directory"
+                      tooltip="Folder where the generated O3 form schema, uuid_map.csv, imnid-tabular-o3.js, and result ZIP are saved."
+                      value={inputs.cm18_output_dir}
+                      onChange={(val) => handleInputChange('cm18_output_dir', val)}
+                      presetDirs={['/data/exports/openmrs3-tabular-import', '/data/exports']}
+                    />
+                  </div>
                 </div>
 
                 {/* 3. Core Options */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
                   <OptionCard
                     id="cm18-publish-form"
                     title="Auto-Publish O3 Form"
-                    description="Publish immediately so it appears in Patient Chart -> Forms"
+                    tooltip="Publish immediately so it appears in Patient Chart → Forms."
                     checked={Boolean(inputs.cm18_publish_form)}
                     onChange={(e) => handleInputChange('cm18_publish_form', e.target.checked)}
                   />
                   <OptionCard
                     id="cm18-allow-decimal"
                     title="Auto-Enable Allow Decimal"
-                    description="Enables decimal input on numeric concepts like Temperature (36.5 °C)"
+                    tooltip="Enables decimal input on numeric concepts like Temperature (36.5 °C)."
                     disabled={inputs.cm18_config_only}
                     checked={Boolean(inputs.cm18_auto_allow_decimal)}
                     onChange={(e) => handleInputChange('cm18_auto_allow_decimal', e.target.checked)}
@@ -2557,31 +2548,29 @@ const Openmrs3xToolsPage = () => {
                 <OptionCard
                   id="cm18-deploy-spa"
                   title="Deploy Live In-Form Table to O3 SPA"
-                  description="Auto-injects imnid-tabular-o3.js into OpenMRS 3 SPA index.html via SSH/Docker with backup & rollback (also saved in ZIP for manual install)"
+                  tooltip="Auto-injects imnid-tabular-o3.js into OpenMRS 3 SPA index.html via SSH/Docker with backup & rollback (also saved in ZIP for manual install)."
                   checked={Boolean(inputs.cm18_deploy_spa_ssh)}
                   onChange={(e) => handleInputChange('cm18_deploy_spa_ssh', e.target.checked)}
                   footer={
                     inputs.cm18_deploy_spa_ssh ? (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
-                        <div className="space-y-1">
-                          <FieldLabel label="O3 Host Platform" tooltip="Choose whether OpenMRS 3 frontend SPA runs in Ubuntu Docker, Windows Docker, or Linux Bare-Metal." />
-                          <select
-                            value={inputs.cm18_deployment_type}
-                            onChange={(e) => handleInputChange('cm18_deployment_type', e.target.value)}
-                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                          >
-                            <option value="docker">Ubuntu / Linux Docker (Recommended)</option>
-                            <option value="centos">Linux Bare-Metal (Nginx / Apache)</option>
-                            <option value="windows_docker">Windows Docker Desktop</option>
-                          </select>
-                        </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 items-start">
+                        <Select
+                          label="O3 Host Platform"
+                          tooltip="Choose whether OpenMRS 3 frontend SPA runs in Ubuntu Docker, Windows Docker, or Linux Bare-Metal."
+                          value={inputs.cm18_deployment_type}
+                          onChange={(e) => handleInputChange('cm18_deployment_type', e.target.value)}
+                          options={[
+                            { value: 'docker', label: 'Ubuntu / Linux Docker (Recommended)' },
+                            { value: 'centos', label: 'Linux Bare-Metal (Nginx / Apache)' },
+                            { value: 'windows_docker', label: 'Windows Docker Desktop' },
+                          ]}
+                        />
                         <TextInput
                           label="Container Name"
                           tooltip="Optional O3 frontend Docker container name (leave blank to auto-discover frontend/nginx container)."
                           value={inputs.cm18_docker_container}
                           onChange={(e) => handleInputChange('cm18_docker_container', e.target.value)}
                           placeholder="Blank = Auto-Discover"
-                          size="sm"
                         />
                         <TextInput
                           label="SPA Directory"
@@ -2589,22 +2578,13 @@ const Openmrs3xToolsPage = () => {
                           value={inputs.cm18_spa_dir}
                           onChange={(e) => handleInputChange('cm18_spa_dir', e.target.value)}
                           placeholder="Blank = Auto-Discover"
-                          size="sm"
                         />
                       </div>
                     ) : null
                   }
                 />
 
-                {/* 5. Output Directory & Advanced Overrides */}
-                <DirectoryPicker
-                  label="Output Directory"
-                  tooltip="Folder where the generated O3 form schema, uuid_map.csv, imnid-tabular-o3.js, and result ZIP are saved."
-                  value={inputs.cm18_output_dir}
-                  onChange={(val) => handleInputChange('cm18_output_dir', val)}
-                  presetDirs={['/data/exports/openmrs3-tabular-import', '/data/exports']}
-                />
-
+                {/* 5. Advanced Overrides */}
                 <AdvancedOptionsPanel
                   title="Encounter Type & Server Overrides"
                   hint="Leave blank to auto-detect encounterType and use saved OpenMRS 3 & SSH vault connections"
@@ -2625,55 +2605,49 @@ const Openmrs3xToolsPage = () => {
                     }))
                   }
                 >
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <TextInput
-                      label="Encounter Type"
-                      tooltip="Optional Encounter Type name or UUID (leave blank to auto-select Delivery Encounter for WHO LCG, or Consultation for other charts)."
-                      value={inputs.cm18_encounter_type}
-                      onChange={(e) => handleInputChange('cm18_encounter_type', e.target.value)}
-                      placeholder="Blank = Delivery Encounter (LCG) / Auto"
-                      size="sm"
-                    />
-                    <TextInput
-                      label="O3 Server URL"
-                      tooltip="Optional OpenMRS 3 base URL override (blank uses saved OpenMRS 3 connection)."
-                      value={inputs.cm18_base_url}
-                      onChange={(e) => handleInputChange('cm18_base_url', e.target.value)}
-                      placeholder="Blank = saved OpenMRS 3 URL"
-                      size="sm"
-                    />
-                    <TextInput
-                      label="SSH Host Override"
-                      tooltip="Optional SSH host[:port] for deploying imnid-tabular-o3.js to O3 SPA (blank uses saved SSH vault)."
-                      value={inputs.cm18_ssh_host}
-                      onChange={(e) => handleInputChange('cm18_ssh_host', e.target.value)}
-                      placeholder="Blank = saved SSH host"
-                      size="sm"
-                    />
-                    <TextInput
-                      label="SSH Username"
-                      tooltip="Optional SSH username override for O3 SPA host."
-                      value={inputs.cm18_ssh_user}
-                      onChange={(e) => handleInputChange('cm18_ssh_user', e.target.value)}
-                      placeholder="Blank = saved SSH user"
-                      size="sm"
-                    />
-                    <TextInput
-                      label="SSH Password"
-                      type="password"
-                      tooltip="Optional SSH password override for O3 SPA host (never saved to disk)."
-                      value={inputs.cm18_ssh_password}
-                      onChange={(e) => handleInputChange('cm18_ssh_password', e.target.value)}
-                      placeholder="Blank = saved SSH password"
-                      size="sm"
-                    />
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                      <TextInput
+                        label="Encounter Type"
+                        tooltip="Optional Encounter Type name or UUID (leave blank to auto-select Delivery Encounter for WHO LCG, or Consultation for other charts)."
+                        value={inputs.cm18_encounter_type}
+                        onChange={(e) => handleInputChange('cm18_encounter_type', e.target.value)}
+                        placeholder="Blank = Delivery Encounter (LCG) / Auto"
+                      />
+                      <TextInput
+                        label="O3 Server URL"
+                        tooltip="Optional OpenMRS 3 base URL override (blank uses saved OpenMRS 3 connection)."
+                        value={inputs.cm18_base_url}
+                        onChange={(e) => handleInputChange('cm18_base_url', e.target.value)}
+                        placeholder="Blank = saved OpenMRS 3 URL"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+                      <TextInput
+                        label="SSH Host Override"
+                        tooltip="Optional SSH host[:port] for deploying imnid-tabular-o3.js to O3 SPA (blank uses saved SSH vault)."
+                        value={inputs.cm18_ssh_host}
+                        onChange={(e) => handleInputChange('cm18_ssh_host', e.target.value)}
+                        placeholder="Blank = saved SSH host"
+                      />
+                      <TextInput
+                        label="SSH Username"
+                        tooltip="Optional SSH username override for O3 SPA host."
+                        value={inputs.cm18_ssh_user}
+                        onChange={(e) => handleInputChange('cm18_ssh_user', e.target.value)}
+                        placeholder="Blank = saved SSH user"
+                      />
+                      <TextInput
+                        label="SSH Password"
+                        type="password"
+                        tooltip="Optional SSH password override for O3 SPA host (never saved to disk)."
+                        value={inputs.cm18_ssh_password}
+                        onChange={(e) => handleInputChange('cm18_ssh_password', e.target.value)}
+                        placeholder="Blank = saved SSH password"
+                      />
+                    </div>
                   </div>
                 </AdvancedOptionsPanel>
-
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-600 dark:text-emerald-400">
-                  <Server className="w-4 h-4 shrink-0" />
-                  <span>Using saved <strong>OpenMRS 3.x</strong> REST credentials (and optional SSH vault) from Settings &amp; Connections.</span>
-                </div>
               </div>
             )}
 

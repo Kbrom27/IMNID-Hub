@@ -64,7 +64,7 @@ export const FileUploadField = ({
           tooltip={tooltip || description || hint}
         />
       </div>
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2">
         <input
           type="text"
           aria-label={label}
@@ -72,7 +72,7 @@ export const FileUploadField = ({
           disabled={isDisabled}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="flex-1 text-sm font-mono font-medium border border-slate-300 dark:border-slate-700 rounded-lg py-2.5 px-3.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:opacity-60"
+          className="flex-1 h-[42px] text-sm font-mono font-medium border border-slate-200/90 dark:border-slate-700/90 hover:border-slate-300 dark:hover:border-slate-600 rounded-xl px-3.5 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all disabled:opacity-60"
         />
         <input
           type="file"
@@ -86,13 +86,12 @@ export const FileUploadField = ({
           type="button"
           onClick={() => fileInputRef.current?.click()}
           disabled={uploading || isDisabled}
-          className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2 transition shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          className="h-[42px] px-4 bg-white hover:bg-slate-50 dark:bg-slate-800/90 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700/80 hover:border-slate-300 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex items-center gap-2 transition shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <UploadCloud className={`w-4 h-4 text-teal-600 dark:text-teal-400 ${uploading ? 'animate-bounce' : ''}`} />
           <span>{uploading ? 'Uploading...' : 'Browse / Upload'}</span>
         </button>
       </div>
-      {hint && <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
     </div>
   );
 };

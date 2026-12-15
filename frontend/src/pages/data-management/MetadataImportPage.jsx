@@ -21,6 +21,7 @@ import {
   Switch,
   FileDropzone,
   FieldLabel,
+  FormSection,
   JobPanel,
   ConfirmDialog,
   Modal,
@@ -257,71 +258,13 @@ const MetadataImportPage = () => {
 
       {/* Unified Configuration Card */}
       <Card>
-        <CardContent className="space-y-6">
-          {/* Target Instance Selection */}
-          <div className="space-y-2">
-            <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-              Target DHIS2 Instance
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setTargetInstance('dhis2_online')}
-                className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
-                  targetInstance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Globe className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div>
-                    <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
-                    <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
-                      {onlineInfo?.effective_url || 'https://central.dhis2.org'}
-                    </span>
-                  </div>
-                </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                  {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTargetInstance('dhis2_offline')}
-                className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
-                  targetInstance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Laptop className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <div>
-                    <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
-                    <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
-                      {offlineInfo?.effective_url || 'http://localhost:8080'}
-                    </span>
-                  </div>
-                </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                  {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Metadata File Selection */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center justify-between">
-              <FieldLabel
-                htmlFor="metadata-file-dropzone"
-                label="Metadata File"
-                tooltip="Select or drop a DHIS2 metadata package (.json or .zip) containing programs, data elements, and option sets."
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
-              />
-              {file && (
+        <CardContent className="space-y-5">
+          {/* Step 1: Target DHIS2 Instance & Package File */}
+          <FormSection
+            step="1"
+            title="Target DHIS2 & Metadata Package"
+            action={
+              file && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -331,30 +274,81 @@ const MetadataImportPage = () => {
                 >
                   Inspect Contents ({file.name})
                 </Button>
-              )}
-            </div>
-            <FileDropzone
-              id="metadata-file-dropzone"
-              accept=".json,.zip"
-              maxSize={150 * 1024 * 1024}
-              file={file}
-              value={file}
-              onFileSelect={handleFileChange}
-              onChange={handleFileChange}
-              onRemove={() => handleFileChange(null)}
-              uploading={fileUploading}
-              error={fileUploadError}
-            />
-          </div>
+              )
+            }
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setTargetInstance('dhis2_online')}
+                className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
+                  targetInstance === 'dhis2_online'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
+                    <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
+                      {onlineInfo?.effective_url || 'https://central.dhis2.org'}
+                    </span>
+                  </div>
+                </div>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
+                  {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
+                </span>
+              </button>
 
-          {/* Import Options Grid */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Import Options
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => setTargetInstance('dhis2_offline')}
+                className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
+                  targetInstance === 'dhis2_offline'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Laptop className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
+                    <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
+                      {offlineInfo?.effective_url || 'http://localhost:8080'}
+                    </span>
+                  </div>
+                </div>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
+                  {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <FileDropzone
+                id="metadata-file-dropzone"
+                label="Metadata File"
+                tooltip="Select or drop a DHIS2 metadata package (.json or .zip) containing programs, data elements, and option sets."
+                accept=".json,.zip"
+                maxSize={150 * 1024 * 1024}
+                file={file}
+                value={file}
+                onFileSelect={handleFileChange}
+                onChange={handleFileChange}
+                onRemove={() => handleFileChange(null)}
+                uploading={fileUploading}
+                error={fileUploadError}
+              />
+            </div>
+          </FormSection>
+
+          {/* Step 2: Import Options Grid */}
+          <FormSection step="2" title="Import Options">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
               <Select
                 label="Import Mode"
+                tooltip="COMMIT writes metadata to DHIS2; VALIDATE checks for errors without making changes."
                 value={importMode}
                 onChange={(e) => setImportMode(e.target.value)}
                 options={[
@@ -365,6 +359,7 @@ const MetadataImportPage = () => {
 
               <Select
                 label="Import Strategy"
+                tooltip="Whether to create new objects, update existing ones, or both."
                 value={strategy}
                 onChange={(e) => setStrategy(e.target.value)}
                 options={[
@@ -376,6 +371,7 @@ const MetadataImportPage = () => {
 
               <Select
                 label="Identifier"
+                tooltip="Match incoming objects against existing DHIS2 metadata by UID or CODE."
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 options={[
@@ -386,6 +382,7 @@ const MetadataImportPage = () => {
 
               <Select
                 label="Merge Mode"
+                tooltip="MERGE preserves existing associations; REPLACE overwrites collections."
                 value={mergeMode}
                 onChange={(e) => setMergeMode(e.target.value)}
                 options={[
@@ -396,6 +393,7 @@ const MetadataImportPage = () => {
 
               <Select
                 label="API Version"
+                tooltip="Target DHIS2 Web API version (Auto-detect is recommended)."
                 value={apiVersion}
                 onChange={(e) => setApiVersion(e.target.value)}
                 options={[
@@ -411,6 +409,7 @@ const MetadataImportPage = () => {
 
               <Select
                 label="Execution"
+                tooltip="Run synchronously for immediate response or asynchronously in DHIS2 background tasks."
                 value={execMode}
                 onChange={(e) => setExecMode(e.target.value)}
                 options={[
@@ -423,14 +422,15 @@ const MetadataImportPage = () => {
             <div className="pt-1">
               <Switch
                 label="Atomic Mode"
+                tooltip="When enabled, rolls back the entire metadata import if any single object fails validation."
                 checked={atomic}
                 onChange={setAtomic}
               />
             </div>
-          </div>
+          </FormSection>
 
           {/* Action Buttons Centered */}
-          <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center justify-center gap-3 pt-2">
             {importMode === 'COMMIT' && (
               <Button
                 variant="secondary"

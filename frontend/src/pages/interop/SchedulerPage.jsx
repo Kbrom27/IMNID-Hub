@@ -29,6 +29,8 @@ import {
   Select,
   TextInput,
   OptionCard,
+  FieldLabel,
+  FormSection,
   ScheduleBuilder,
   describeCronExpression,
   formatScheduleTimestamp,
@@ -40,6 +42,7 @@ import { useVisitTypes } from './useVisitTypes';
 import NeonatalTargetSelector, {
   canUseNeonatalNidTarget,
   classifyVisitTypesProgram,
+  isNeonatalVisitType,
   normalizeVisitTypeList,
 } from './NeonatalTargetSelector';
 import SearchableFacilitySelect from './SearchableFacilitySelect';
@@ -53,12 +56,17 @@ const SCHEDULER_MODULES = [
   'interop_o3',
 ];
 
-const defaultScheduleForm = (system = 'bahmni', facilityName = 'Adama Teaching Hospital') => ({
+const defaultScheduleForm = (
+  system = 'bahmni',
+  facilityName = 'Adama Teaching Hospital',
+  facilityCode = 'ADMT'
+) => ({
   name: system === 'o3' ? 'Nightly OpenMRS 3 Sync' : 'Nightly Bahmni Sync',
   system,
   extraction_mode: 'auto',
   mapping_mode: 'system',
   facility_name: facilityName,
+  facility_code: facilityCode,
   visit_type_name: 'Delivery',
   visit_type_names: ['Delivery'],
   dhis2_target: 'online',
@@ -134,14 +142,23 @@ const SchedulerPage = () => {
     }
   }, [searchParams, editingId]);
 
-  // Default facility to first registered facility if default name isn't present
+  // Default facility (and facility_code) from registered facilities
   useEffect(() => {
     if (!facilities || facilities.length === 0 || editingId) return;
-    setForm((prev) =>
-      facilities.some((f) => f.name === prev.facility_name)
-        ? prev
-        : { ...prev, facility_name: facilities[0].name }
-    );
+    setForm((prev) => {
+      const matched = facilities.find((f) => f.name === prev.facility_name);
+      if (matched) {
+        return prev.facility_code === (matched.code || '')
+          ? prev
+          : { ...prev, facility_code: matched.code || '' };
+      }
+      const first = facilities[0];
+      return {
+        ...prev,
+        facility_name: first.name,
+        facility_code: first.code || '',
+      };
+    });
   }, [facilities, editingId]);
 
   const fetchSchedules = useCallback(async ({ silent = false } = {}) => {
@@ -174,13 +191,22 @@ const SchedulerPage = () => {
 
   const resetForm = () => {
     setEditingId(null);
-    const defaultFac = facilities?.[0]?.name || 'Adama Teaching Hospital';
-    setForm(defaultScheduleForm(initialSystem, defaultFac));
+    const defaultFac = facilities?.[0];
+    setForm(
+      defaultScheduleForm(
+        initialSystem,
+        defaultFac?.name || 'Adama Teaching Hospital',
+        defaultFac?.code || 'ADMT'
+      )
+    );
   };
 
   const handleStartEdit = (sched) => {
     const parsedVts = normalizeVisitTypeList(sched.visit_type_name, sched.visit_type_names);
     const effectiveVts = parsedVts.length > 0 ? parsedVts : ['Delivery'];
+    const matchedFac = (facilities || []).find(
+      (f) => f.name === sched.facility_name || (sched.facility_code && f.code === sched.facility_code)
+    );
     setEditingId(sched.id);
     setForm({
       name: sched.name || '',
@@ -188,6 +214,7 @@ const SchedulerPage = () => {
       extraction_mode: sched.extraction_mode || 'auto',
       mapping_mode: sched.mapping_mode || 'system',
       facility_name: sched.facility_name || '',
+      facility_code: sched.facility_code || matchedFac?.code || '',
       visit_type_name: effectiveVts.join(', '),
       visit_type_names: effectiveVts,
       dhis2_target: sched.dhis2_target || 'online',
@@ -232,14 +259,20 @@ const SchedulerPage = () => {
     try {
       const effectiveVts = form.system === 'o3' ? [selectedVts[0]] : selectedVts;
       const effectiveVtLabel = effectiveVts.join(', ');
+      const matchedFac = (facilities || []).find(
+        (f) => f.name === form.facility_name || (form.facility_code && f.code === form.facility_code)
+      );
+      const effectiveFacCode = form.facility_code || matchedFac?.code || '';
       const eligibleNid = canUseNeonatalNidTarget({
         facilities,
+        facilityCode: effectiveFacCode,
         facilityName: form.facility_name,
         visitTypeName: effectiveVtLabel,
         visitTypeNames: effectiveVts,
       });
       const payload = {
         ...form,
+        facility_code: effectiveFacCode,
         visit_type_name: effectiveVtLabel,
         visit_type_names: effectiveVts,
         neonatal_target: eligibleNid && form.neonatal_target === 'nid' ? 'nid' : 'ncf',
@@ -436,175 +469,260 @@ const SchedulerPage = () => {
             )}
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              <TextInput
-                label="Schedule Name"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="Nightly Facility Sync"
-              />
-              <Select
-                label="EMR System"
-                value={form.system}
-                onChange={(e) => setForm({ ...form, system: e.target.value })}
-                options={[
-                  { value: 'bahmni', label: 'Bahmni (OpenMRS 2.x)' },
-                  { value: 'o3', label: 'OpenMRS 3.x (FHIR R4 / REST)' },
-                ]}
-              />
-              <SearchableFacilitySelect
-                id="scheduler-facility-select"
-                label="Target Facility"
-                value={form.facility_name}
-                facilities={facilities}
-                onSelect={(fac) => {
-                  const keepNid = canUseNeonatalNidTarget({
-                    facilities,
-                    facilityCode: fac.code || '',
-                    facilityName: fac.name,
-                    visitTypeName: form.visit_type_name,
-                  });
-                  setForm({
-                    ...form,
-                    facility_name: fac.name,
-                    neonatal_target: keepNid ? form.neonatal_target : 'ncf',
-                  });
-                }}
-              />
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="scheduler-visit-type" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Visit Type
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadVisitTypes(form.system, null)}
-                    disabled={loadingVisitTypes}
-                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
-                    Load from EMR
-                  </button>
+            <FormSection step="1" title="Schedule Identity & Source">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <TextInput
+                  label="Schedule Name"
+                  tooltip="Short name identifying this recurring sync job."
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  placeholder="Nightly Facility Sync"
+                />
+                <Select
+                  label="EMR System"
+                  tooltip="Choose Bahmni (OpenMRS 2.x) or OpenMRS 3.x as the source EMR."
+                  value={form.system}
+                  onChange={(e) => {
+                    const nextSys = e.target.value;
+                    const nextVts =
+                      nextSys === 'o3'
+                        ? [(form.visit_type_names || [])[0] || form.visit_type_name || 'Delivery']
+                        : (form.visit_type_names && form.visit_type_names.length > 0
+                            ? form.visit_type_names
+                            : [form.visit_type_name || 'Delivery']);
+                    const nextVtLabel = nextVts.join(', ');
+                    const keepNid = canUseNeonatalNidTarget({
+                      facilities,
+                      facilityCode: form.facility_code,
+                      facilityName: form.facility_name,
+                      visitTypeName: nextVtLabel,
+                      visitTypeNames: nextVts,
+                    });
+                    setForm({
+                      ...form,
+                      system: nextSys,
+                      visit_type_names: nextVts,
+                      visit_type_name: nextVtLabel,
+                      neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                    });
+                  }}
+                  options={[
+                    { value: 'bahmni', label: 'Bahmni (OpenMRS 2.x)' },
+                    { value: 'o3', label: 'OpenMRS 3.x (FHIR R4 / REST)' },
+                  ]}
+                />
+                <SearchableFacilitySelect
+                  id="scheduler-facility-select"
+                  label="Target Facility"
+                  tooltip="Choose the hospital or health center to sync."
+                  value={form.facility_name}
+                  facilities={facilities}
+                  onSelect={(fac) => {
+                    const keepNid = canUseNeonatalNidTarget({
+                      facilities,
+                      facilityCode: fac.code || '',
+                      facilityName: fac.name,
+                      visitTypeName: form.visit_type_name,
+                      visitTypeNames: form.visit_type_names,
+                    });
+                    setForm({
+                      ...form,
+                      facility_name: fac.name,
+                      facility_code: fac.code || '',
+                      neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                    });
+                  }}
+                />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 min-h-[20px]">
+                    <FieldLabel
+                      htmlFor="scheduler-visit-type"
+                      label="Visit Type"
+                      tooltip="Visit type(s) to sync from the EMR (such as Delivery or NICU)."
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleLoadVisitTypes(form.system, null)}
+                      disabled={loadingVisitTypes}
+                      className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
+                      Load from EMR
+                    </button>
+                  </div>
+                  {form.system === 'bahmni' ? (
+                    <MultiVisitTypeSelect
+                      id="scheduler-visit-type"
+                      ariaLabel="Visit Type"
+                      value={form.visit_type_names}
+                      onChange={(nextList) => {
+                        const nextLabel = nextList.join(', ');
+                        const keepNid = canUseNeonatalNidTarget({
+                          facilities,
+                          facilityCode: form.facility_code,
+                          facilityName: form.facility_name,
+                          visitTypeName: nextLabel,
+                          visitTypeNames: nextList,
+                        });
+                        setForm({
+                          ...form,
+                          visit_type_names: nextList,
+                          visit_type_name: nextLabel,
+                          neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                        });
+                      }}
+                      options={visitTypeOptions}
+                    />
+                  ) : (
+                    <Select
+                      id="scheduler-visit-type"
+                      aria-label="Visit Type"
+                      value={(form.visit_type_names || [])[0] || form.visit_type_name}
+                      onChange={(e) => {
+                        const nextVt = e.target.value;
+                        const keepNid = canUseNeonatalNidTarget({
+                          facilities,
+                          facilityCode: form.facility_code,
+                          facilityName: form.facility_name,
+                          visitTypeName: nextVt,
+                          visitTypeNames: nextVt ? [nextVt] : [],
+                        });
+                        setForm({
+                          ...form,
+                          visit_type_name: nextVt,
+                          visit_type_names: nextVt ? [nextVt] : [],
+                          neonatal_target: keepNid ? form.neonatal_target : 'ncf',
+                        });
+                      }}
+                      options={visitTypeOptions}
+                    />
+                  )}
                 </div>
-                {form.system === 'bahmni' ? (
-                  <MultiVisitTypeSelect
-                    id="scheduler-visit-type"
-                    ariaLabel="Visit Type"
-                    value={form.visit_type_names}
-                    onChange={(nextList) => {
-                      const nextLabel = nextList.join(', ');
-                      const keepNid = canUseNeonatalNidTarget({
-                        facilities,
-                        facilityName: form.facility_name,
-                        visitTypeName: nextLabel,
-                        visitTypeNames: nextList,
-                      });
-                      setForm({
-                        ...form,
-                        visit_type_names: nextList,
-                        visit_type_name: nextLabel,
-                        neonatal_target: keepNid ? form.neonatal_target : 'ncf',
-                      });
-                    }}
-                    options={visitTypeOptions}
+              </div>
+
+              {/* Conditional Neonatal Destination Selector (To NCF vs To NID) */}
+              {(() => {
+                const progClass = classifyVisitTypesProgram(form.visit_type_name, form.visit_type_names);
+                const eligibleNid = canUseNeonatalNidTarget({
+                  facilities,
+                  facilityCode: form.facility_code,
+                  facilityName: form.facility_name,
+                  visitTypeName: form.visit_type_name,
+                  visitTypeNames: form.visit_type_names,
+                });
+                if (eligibleNid) {
+                  return (
+                    <NeonatalTargetSelector
+                      value={form.neonatal_target}
+                      onChange={(val) => setForm({ ...form, neonatal_target: val })}
+                      facilities={facilities}
+                      facilityCode={form.facility_code}
+                      facilityName={form.facility_name}
+                      visitTypeName={form.visit_type_name}
+                      visitTypeNames={form.visit_type_names}
+                      namePrefix="scheduler"
+                    />
+                  );
+                }
+                if (progClass === 'mixed') {
+                  const neoOnly = (form.visit_type_names || []).filter((vt) =>
+                    /(nicu|neonatal|ncu|newborn)/i.test(String(vt || ''))
+                  );
+                  return (
+                    <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                      <span>
+                        Maternal and Neonatal visit types cannot be combined in one schedule. Keep only NICU/neonatal visit types to choose NCF or NID destination.
+                      </span>
+                      {neoOnly.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setForm({
+                              ...form,
+                              visit_type_names: neoOnly,
+                              visit_type_name: neoOnly.join(', '),
+                            })
+                          }
+                        >
+                          Keep NICU Only
+                        </Button>
+                      )}
+                    </div>
+                  );
+                }
+                if (progClass === 'neonatal') {
+                  return (
+                    <div className="px-3.5 py-2 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+                      <strong className="text-slate-800 dark:text-slate-200">Neonatal Destination: To NCF</strong> — Standard facilities sync NICU visits to Neonatal Care Form (NCF). The{' '}
+                      <span className="font-semibold">EMR to NID</span> option appears automatically when a Phase 1 Learning Site is selected.
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+            </FormSection>
+
+            <FormSection step="2" title="Sync Window, Target & Options">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                <TextInput
+                  label="Lookback Days"
+                  tooltip="Number of past days of EMR visits to scan on each scheduled run (0 = today only)."
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={String(form.lookback_days)}
+                  onChange={(e) => setForm({ ...form, lookback_days: Math.max(0, Number(e.target.value) || 0) })}
+                />
+                <Select
+                  label="DHIS2 Target"
+                  tooltip="Destination DHIS2 Tracker instance (Online central or Offline local)."
+                  value={form.dhis2_target}
+                  onChange={(e) => setForm({ ...form, dhis2_target: e.target.value })}
+                  options={[
+                    { value: 'online', label: 'Online DHIS2 (Central)' },
+                    { value: 'offline', label: 'Offline DHIS2 (Local)' },
+                  ]}
+                />
+
+                {form.system === 'o3' ? (
+                  <Select
+                    label="O3 Extraction Mode"
+                    tooltip="Choose FHIR R4, REST v1, or Auto (recommended)."
+                    value={form.extraction_mode}
+                    onChange={(e) => setForm({ ...form, extraction_mode: e.target.value })}
+                    options={[
+                      { value: 'auto', label: 'Auto (FHIR R4 + REST)' },
+                      { value: 'fhir', label: 'FHIR R4 Only' },
+                      { value: 'rest', label: 'REST v1 Only' },
+                    ]}
                   />
                 ) : (
                   <Select
-                    id="scheduler-visit-type"
-                    aria-label="Visit Type"
-                    value={(form.visit_type_names || [])[0] || form.visit_type_name}
-                    onChange={(e) => {
-                      const nextVt = e.target.value;
-                      const keepNid = canUseNeonatalNidTarget({
-                        facilities,
-                        facilityName: form.facility_name,
-                        visitTypeName: nextVt,
-                      });
-                      setForm({
-                        ...form,
-                        visit_type_name: nextVt,
-                        visit_type_names: nextVt ? [nextVt] : [],
-                        neonatal_target: keepNid ? form.neonatal_target : 'ncf',
-                      });
-                    }}
-                    options={visitTypeOptions}
+                    label="Bahmni Mapping Mode"
+                    tooltip="Use the built-in IMNID system mapping or custom uploaded mapping."
+                    value={form.mapping_mode}
+                    onChange={(e) => setForm({ ...form, mapping_mode: e.target.value })}
+                    options={[
+                      { value: 'system', label: 'System Mapping (Built-in)' },
+                      { value: 'upload', label: 'Default / Custom Mapping' },
+                    ]}
                   />
                 )}
               </div>
 
-              <div className="md:col-span-2 lg:col-span-3">
-                <ScheduleBuilder
-                  value={form.cron_expr}
-                  onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
-                  timezoneLabel="Local server time (Africa/Addis_Ababa)"
-                  idPrefix="interop-sched"
-                />
-              </div>
-              <TextInput
-                label="Lookback Days"
-                type="number"
-                min={0}
-                max={365}
-                value={String(form.lookback_days)}
-                onChange={(e) => setForm({ ...form, lookback_days: Math.max(0, Number(e.target.value) || 0) })}
-              />
-              <Select
-                label="DHIS2 Target"
-                value={form.dhis2_target}
-                onChange={(e) => setForm({ ...form, dhis2_target: e.target.value })}
-                options={[
-                  { value: 'online', label: 'Online DHIS2 (Central)' },
-                  { value: 'offline', label: 'Offline DHIS2 (Local)' },
-                ]}
-              />
-
-              {form.system === 'o3' ? (
-                <Select
-                  label="O3 Extraction Mode"
-                  value={form.extraction_mode}
-                  onChange={(e) => setForm({ ...form, extraction_mode: e.target.value })}
-                  options={[
-                    { value: 'auto', label: 'Auto (FHIR R4 + REST)' },
-                    { value: 'fhir', label: 'FHIR R4 Only' },
-                    { value: 'rest', label: 'REST v1 Only' },
-                  ]}
-                />
-              ) : (
-                <Select
-                  label="Bahmni Mapping Mode"
-                  value={form.mapping_mode}
-                  onChange={(e) => setForm({ ...form, mapping_mode: e.target.value })}
-                  options={[
-                    { value: 'system', label: 'System Mapping (Built-in)' },
-                    { value: 'upload', label: 'Default / Custom Mapping' },
-                  ]}
-                />
-              )}
-
-              <div className="md:col-span-2 lg:col-span-3">
-                <NeonatalTargetSelector
-                  value={form.neonatal_target}
-                  onChange={(val) => setForm({ ...form, neonatal_target: val })}
-                  facilities={facilities}
-                  facilityName={form.facility_name}
-                  visitTypeName={form.visit_type_name}
-                  visitTypeNames={form.visit_type_names}
-                  namePrefix="scheduler"
-                />
-              </div>
-
-              <div className="md:col-span-2 lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
                 <OptionCard
                   id="sched-opt-incremental"
                   title="Incremental Delta"
-                  description="Resume from last synced watermark"
+                  tooltip="Resume from the last synced watermark to skip already-processed encounters."
                   checked={Boolean(form.incremental)}
                   onChange={(e) => setForm({ ...form, incremental: e.target.checked })}
                 />
                 <OptionCard
                   id="sched-opt-emit-fhir"
                   title="Emit FHIR R4 Bundle"
-                  description="Generate HL7 FHIR bundle artifact"
+                  tooltip="Generate a validated HL7 FHIR R4 bundle artifact alongside DHIS2 sync."
                   checked={Boolean(form.emit_fhir_bundle)}
                   onChange={(e) =>
                     setForm({
@@ -617,7 +735,7 @@ const SchedulerPage = () => {
                 <OptionCard
                   id="sched-opt-push-shr"
                   title="Push to FHIR SHR"
-                  description="Forward bundle to External SHR"
+                  tooltip="Automatically enables FHIR R4 bundle export and forwards it to your External SHR server."
                   badge="Auto-enables FHIR"
                   checked={Boolean(form.push_fhir_shr)}
                   onChange={(e) =>
@@ -631,21 +749,28 @@ const SchedulerPage = () => {
                 <OptionCard
                   id="sched-opt-dry-run"
                   title="Dry-Run Only"
-                  description="Validate without writing to DHIS2"
+                  tooltip="Validate extraction and mapping without writing any records to DHIS2."
                   checked={Boolean(form.dry_run)}
                   onChange={(e) => setForm({ ...form, dry_run: e.target.checked })}
                 />
               </div>
-              <div className="md:col-span-2 lg:col-span-4">
-                <TrackerEngineOptionsPanel
-                  form={form}
-                  setForm={setForm}
-                  isOpen={showEngineOptions}
-                  onToggle={() => setShowEngineOptions((v) => !v)}
-                  idPrefix="sched"
-                />
-              </div>
-            </div>
+            </FormSection>
+
+            <FormSection step="3" title="Recurrence & Engine Tuning">
+              <ScheduleBuilder
+                value={form.cron_expr}
+                onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
+                timezoneLabel="Local server time (Africa/Addis_Ababa)"
+                idPrefix="interop-sched"
+              />
+              <TrackerEngineOptionsPanel
+                form={form}
+                setForm={setForm}
+                isOpen={showEngineOptions}
+                onToggle={() => setShowEngineOptions((v) => !v)}
+                idPrefix="sched"
+              />
+            </FormSection>
 
             <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -708,7 +833,11 @@ const SchedulerPage = () => {
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           {s.dhis2_target === 'offline' ? 'Offline DHIS2' : 'Online DHIS2'}
                           {s.use_tracker_api === false ? ' · Legacy 2.3x' : ''}
-                          {s.neonatal_target === 'nid' ? ' · EMR → NID' : ''}
+                          {s.neonatal_target === 'nid'
+                            ? ' · EMR → NID'
+                            : isNeonatalVisitType(s.visit_type_name, s.visit_type_names)
+                            ? ' · To NCF'
+                            : ''}
                           {s.incremental ? ' · Incremental' : ' · Full'}
                           {s.dry_run ? ' · Dry-Run' : ''}
                         </div>

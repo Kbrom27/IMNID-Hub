@@ -5,6 +5,7 @@ export { default as PageHeader } from './PageHeader';
 export { default as Tabs } from './Tabs';
 export { default as Stepper } from './Stepper';
 export { default as FormField } from './FormField';
+export { default as FormSection } from './FormSection';
 export { default as FieldLabel } from './FieldLabel';
 export { default as TextInput } from './TextInput';
 export { default as Select } from './Select';

@@ -120,7 +120,7 @@ const HmisIndex = () => {
                 </h2>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+              <div className={group.tools.length === 2 ? 'grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5' : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5'}>
                 {group.tools.map((item) => (
                   <HubModuleCard
                     key={item.id}

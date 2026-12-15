@@ -25,7 +25,7 @@ import {
   Zap,
   Settings,
 } from 'lucide-react';
-import { Button, Badge, Modal, TextInput, Select, Checkbox, Skeleton } from '../ui';
+import { Button, Badge, Modal, TextInput, Select, Checkbox, FieldLabel, Skeleton } from '../ui';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../ui/ToastProvider';
 import { useI18n } from '../context/I18nContext';
@@ -118,15 +118,12 @@ const ModulePermissionMatrix = ({ role, permissions, onChangeRoleAndPermissions 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-            Module Access &amp; Privileges
-          </span>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Grant View-only or Edit/Sync rights per module, or start from a role template below.
-          </p>
-        </div>
+        <FieldLabel
+          label="Module Access & Privileges"
+          leadingIcon={<ShieldCheck className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />}
+          tooltip="Grant View-only or Edit/Sync rights per module, or start from a quick role template below."
+          className="text-xs font-bold text-slate-800 dark:text-slate-200 select-none"
+        />
         {!isAdminRole && (
           <div className="flex items-center gap-1 text-[11px]">
             <button
@@ -198,22 +195,21 @@ const ModulePermissionMatrix = ({ role, permissions, onChangeRoleAndPermissions 
                 key={mod.key}
                 className="px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-900/50 transition-colors"
               >
-                <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${iconStyle}`}>
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${iconStyle}`}>
                     <Icon className="w-3.5 h-3.5" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
-                      {mod.label}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
-                      {currentLevel === 'edit'
+                  <FieldLabel
+                    label={mod.label}
+                    tooltip={
+                      currentLevel === 'edit'
                         ? mod.editSummary
                         : currentLevel === 'view'
                         ? mod.viewSummary
-                        : 'Hidden from navigation & blocked on API'}
-                    </div>
-                  </div>
+                        : `Hidden from navigation & blocked on API. View: ${mod.viewSummary}. Edit: ${mod.editSummary}.`
+                    }
+                    className="text-xs font-bold text-slate-900 dark:text-slate-100 select-none"
+                  />
                 </div>
 
                 {/* 3-State Access Segmented Toggle */}
@@ -821,7 +817,7 @@ const UserManagementPanel = () => {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('users.searchPlaceholder', 'Search users...')}
               aria-label="Search users"
-              className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+              className="h-[34px] pl-8 pr-3 text-xs rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
             />
           </div>
           <Button
@@ -972,7 +968,7 @@ const UserManagementPanel = () => {
         size="lg"
       >
         <form onSubmit={handleCreate} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
             <TextInput
               label="Username"
               required
@@ -994,14 +990,13 @@ const UserManagementPanel = () => {
               />
               {createForm.password.length > 0 && renderStrengthBar(createPwStrength)}
             </div>
+            <Select
+              label="Assigned Role"
+              value={createForm.role}
+              onChange={(e) => handleCreateRoleSelect(e.target.value)}
+              options={ROLE_OPTIONS}
+            />
           </div>
-
-          <Select
-            label="Assigned Role"
-            value={createForm.role}
-            onChange={(e) => handleCreateRoleSelect(e.target.value)}
-            options={ROLE_OPTIONS}
-          />
 
           <ModulePermissionMatrix
             role={createForm.role}
@@ -1054,12 +1049,26 @@ const UserManagementPanel = () => {
         size="lg"
       >
         <form onSubmit={handleUpdate} className="space-y-4">
-          <Select
-            label="Assigned Role"
-            value={editForm.role}
-            onChange={(e) => handleEditRoleSelect(e.target.value)}
-            options={ROLE_OPTIONS}
-          />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+            <Select
+              label="Assigned Role"
+              value={editForm.role}
+              onChange={(e) => handleEditRoleSelect(e.target.value)}
+              options={ROLE_OPTIONS}
+            />
+            <div>
+              <TextInput
+                label="New Password"
+                tooltip="Optional. Leave blank to keep the user's current password unchanged."
+                type="password"
+                value={editForm.new_password}
+                onChange={(e) => setEditForm({ ...editForm, new_password: e.target.value })}
+                placeholder="New password (min 8 chars)"
+                error={editPwError || undefined}
+              />
+              {editForm.new_password.length > 0 && renderStrengthBar(editPwStrength)}
+            </div>
+          </div>
 
           <ModulePermissionMatrix
             role={editForm.role}
@@ -1078,19 +1087,6 @@ const UserManagementPanel = () => {
             onChange={(next) => setEditForm({ ...editForm, allowed_facilities: next })}
             facilities={facilities}
           />
-
-          <div>
-            <TextInput
-              label="New Password"
-              tooltip="Optional. Leave blank to keep the user's current password unchanged."
-              type="password"
-              value={editForm.new_password}
-              onChange={(e) => setEditForm({ ...editForm, new_password: e.target.value })}
-              placeholder="New password (min 8 chars)"
-              error={editPwError || undefined}
-            />
-            {editForm.new_password.length > 0 && renderStrengthBar(editPwStrength)}
-          </div>
 
           <Checkbox
             label="Force Password Change"

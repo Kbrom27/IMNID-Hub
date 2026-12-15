@@ -34,6 +34,7 @@ import {
   Select,
   TextInput,
   Checkbox,
+  FormSection,
   ScheduleBuilder,
   describeCronExpression,
   formatScheduleTimestamp,
@@ -472,158 +473,155 @@ const Dhis2SyncSchedulerPage = () => {
             )}
           </CardHeader>
 
-          <CardContent className="space-y-5">
-            {/* Pipeline Type Selector Tabs */}
-            <div className="flex flex-wrap gap-2 p-1 bg-slate-100 dark:bg-slate-800/70 rounded-xl border border-slate-200/80 dark:border-slate-700/80 w-fit">
-              {[
-                { key: 'dhis2_sync', label: 'Offline ↔ Online DHIS2', icon: ArrowRightLeft },
-                { key: 'ncf_to_nid', label: 'NCF → NID Sync', icon: Layers },
-                { key: 'dhis2_to_redcap', label: 'DHIS2 Tracker → REDCap', icon: Database },
-              ].map(({ key, label, icon: Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => handleTaskTypeChange(key)}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all ${
-                    form.task_type === key
-                      ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs border border-slate-200 dark:border-slate-700'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
+          <CardContent className="space-y-4">
+            <FormSection step="1" title="Pipeline & Target Scope">
+              {/* Pipeline Type Selector Tabs */}
+              <div className="flex flex-wrap gap-2 p-1 bg-white dark:bg-slate-800/70 rounded-xl border border-slate-200/80 dark:border-slate-700/80 w-fit">
+                {[
+                  { key: 'dhis2_sync', label: 'Offline ↔ Online DHIS2', icon: ArrowRightLeft },
+                  { key: 'ncf_to_nid', label: 'NCF → NID Sync', icon: Layers },
+                  { key: 'dhis2_to_redcap', label: 'DHIS2 Tracker → REDCap', icon: Database },
+                ].map(({ key, label, icon: Icon }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleTaskTypeChange(key)}
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      form.task_type === key
+                        ? 'bg-teal-50 dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-2xs border border-teal-200 dark:border-teal-800'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              <TextInput
-                label="Schedule Name"
-                tooltip="Short friendly name to identify this recurring sync schedule in the table below."
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="Nightly Offline → Online DHIS2 Sync"
-              />
-              {form.task_type === 'dhis2_sync' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <TextInput
+                  label="Schedule Name"
+                  tooltip="Short friendly name to identify this recurring sync schedule in the table below."
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  placeholder="Nightly Offline → Online DHIS2 Sync"
+                />
+                {form.task_type === 'dhis2_sync' ? (
+                  <Select
+                    label="Sync Direction"
+                    tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
+                    value={form.direction}
+                    onChange={(e) => {
+                      const nextDir = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        direction: nextDir,
+                        source_system: nextDir === 'online_to_offline' ? 'dhis2_online' : 'dhis2_offline',
+                        org_unit_id: 'ALL',
+                        org_unit_name: 'All Accessible Units',
+                      }));
+                    }}
+                    options={[
+                      { value: 'offline_to_online', label: 'Push: Offline → Online DHIS2' },
+                      { value: 'online_to_offline', label: 'Pull: Online → Offline DHIS2' },
+                    ]}
+                  />
+                ) : (
+                  <Select
+                    label={form.task_type === 'ncf_to_nid' ? 'DHIS2 Instance' : 'Source DHIS2 Instance'}
+                    tooltip="Choose whether to run this sync against your local Offline DHIS2 or central Online DHIS2 instance."
+                    value={form.source_system}
+                    onChange={(e) => {
+                      const nextSys = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        source_system: nextSys,
+                        org_unit_id: 'ALL',
+                        org_unit_name: 'All Accessible Units',
+                      }));
+                    }}
+                    options={[
+                      { value: 'dhis2_offline', label: 'Offline DHIS2' },
+                      { value: 'dhis2_online', label: 'Online DHIS2' },
+                    ]}
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                 <Select
-                  label="Sync Direction"
-                  tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
-                  value={form.direction}
+                  label="Organisation Unit Scope"
+                  tooltip="Sync all facilities accessible to the account or restrict to one specific facility."
+                  value={orgScope}
                   onChange={(e) => {
-                    const nextDir = e.target.value;
-                    setForm((prev) => ({
-                      ...prev,
-                      direction: nextDir,
-                      source_system: nextDir === 'online_to_offline' ? 'dhis2_online' : 'dhis2_offline',
-                      org_unit_id: 'ALL',
-                      org_unit_name: 'All Accessible Units',
-                    }));
+                    const nextScope = e.target.value;
+                    if (nextScope === 'ALL') {
+                      setForm((prev) => ({
+                        ...prev,
+                        org_unit_id: 'ALL',
+                        org_unit_name: 'All Accessible Units',
+                      }));
+                    } else {
+                      const firstOu = orgUnits[0];
+                      setForm((prev) => ({
+                        ...prev,
+                        org_unit_id: firstOu?.id || '',
+                        org_unit_name: firstOu ? (firstOu.display || firstOu.displayName || firstOu.name || firstOu.id) : '',
+                      }));
+                    }
                   }}
                   options={[
-                    { value: 'offline_to_online', label: 'Push: Offline → Online DHIS2' },
-                    { value: 'online_to_offline', label: 'Pull: Online → Offline DHIS2' },
+                    { value: 'ALL', label: 'All Accessible Units' },
+                    { value: 'SPECIFIC', label: 'Specific Facility' },
                   ]}
                 />
-              ) : (
+
                 <Select
-                  label={form.task_type === 'ncf_to_nid' ? 'DHIS2 Instance' : 'Source DHIS2 Instance'}
-                  tooltip="Choose whether to run this sync against your local Offline DHIS2 or central Online DHIS2 instance."
-                  value={form.source_system}
-                  onChange={(e) => {
-                    const nextSys = e.target.value;
-                    setForm((prev) => ({
-                      ...prev,
-                      source_system: nextSys,
-                      org_unit_id: 'ALL',
-                      org_unit_name: 'All Accessible Units',
-                    }));
-                  }}
+                  label="Date Window Mode"
+                  tooltip="Sync recent rolling lookback days or all records with no date filter."
+                  value={form.date_window_mode}
+                  onChange={(e) => setForm({ ...form, date_window_mode: e.target.value })}
                   options={[
-                    { value: 'dhis2_offline', label: 'Offline DHIS2' },
-                    { value: 'dhis2_online', label: 'Online DHIS2' },
+                    { value: 'lookback', label: 'Rolling Lookback Days' },
+                    { value: 'all', label: 'All Time (No Date Filter)' },
                   ]}
                 />
-              )}
-              <div className="md:col-span-2 lg:col-span-3">
-                <ScheduleBuilder
-                  value={form.cron_expr}
-                  onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
-                  timezoneLabel="Local server time (Africa/Addis_Ababa)"
-                  idPrefix="dhis2-sched"
+
+                <TextInput
+                  label="Lookback Days"
+                  tooltip="Number of days back from today to include when Date Window Mode is Rolling Lookback."
+                  type="number"
+                  min={0}
+                  max={3650}
+                  disabled={form.date_window_mode === 'all'}
+                  value={String(form.lookback_days)}
+                  onChange={(e) => setForm({ ...form, lookback_days: Math.max(0, Number(e.target.value) || 0) })}
                 />
               </div>
 
-              <Select
-                label="Date Window Mode"
-                value={form.date_window_mode}
-                onChange={(e) => setForm({ ...form, date_window_mode: e.target.value })}
-                options={[
-                  { value: 'lookback', label: 'Rolling Lookback Days' },
-                  { value: 'all', label: 'All Time (No Date Filter)' },
-                ]}
-              />
-
-              <TextInput
-                label="Lookback Days"
-                type="number"
-                min={0}
-                max={3650}
-                disabled={form.date_window_mode === 'all'}
-                value={String(form.lookback_days)}
-                onChange={(e) => setForm({ ...form, lookback_days: Math.max(0, Number(e.target.value) || 0) })}
-              />
-
-              <Select
-                label="Organisation Unit Scope"
-                value={orgScope}
-                onChange={(e) => {
-                  const nextScope = e.target.value;
-                  if (nextScope === 'ALL') {
-                    setForm((prev) => ({
-                      ...prev,
-                      org_unit_id: 'ALL',
-                      org_unit_name: 'All Accessible Units',
-                    }));
-                  } else {
-                    const firstOu = orgUnits[0];
-                    setForm((prev) => ({
-                      ...prev,
-                      org_unit_id: firstOu?.id || '',
-                      org_unit_name: firstOu ? (firstOu.display || firstOu.displayName || firstOu.name || firstOu.id) : '',
-                    }));
-                  }
-                }}
-                options={[
-                  { value: 'ALL', label: 'All Accessible Units' },
-                  { value: 'SPECIFIC', label: 'Specific Facility' },
-                ]}
-              />
-
               {orgScope === 'SPECIFIC' && (
-                <TextInput
-                  id="dhis2_sched_facility_search"
-                  label="Filter Facilities"
-                  placeholder="Type to filter..."
-                  leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
-                  trailingIcon={
-                    orgSearchQuery ? (
-                      <button
-                        type="button"
-                        onClick={() => setOrgSearchQuery('')}
-                        className="text-slate-400 hover:text-slate-600 p-0.5"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    ) : null
-                  }
-                  value={orgSearchQuery}
-                  onChange={(e) => setOrgSearchQuery(e.target.value)}
-                  disabled={loadingMetadata}
-                />
-              )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <TextInput
+                    id="dhis2_sched_facility_search"
+                    label="Filter Facilities"
+                    placeholder="Type to filter..."
+                    leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
+                    trailingIcon={
+                      orgSearchQuery ? (
+                        <button
+                          type="button"
+                          onClick={() => setOrgSearchQuery('')}
+                          className="text-slate-400 hover:text-slate-600 p-0.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null
+                    }
+                    value={orgSearchQuery}
+                    onChange={(e) => setOrgSearchQuery(e.target.value)}
+                    disabled={loadingMetadata}
+                  />
 
-              {orgScope === 'SPECIFIC' && (
-                <div className="md:col-span-2 lg:col-span-4">
                   <Select
                     label={`Target Facility (${filteredOrgUnits.length} matches)`}
                     value={form.org_unit_id === 'ALL' ? '' : form.org_unit_id}
@@ -647,126 +645,137 @@ const Dhis2SyncSchedulerPage = () => {
                   />
                 </div>
               )}
-            </div>
 
-            {form.task_type === 'dhis2_sync' ? (
-              <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Programs to Sync ({form.program_ids.length} of {programs.length})
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setForm((prev) => ({ ...prev, program_ids: programs.map((p) => p.id) }))}
-                      className="text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium"
-                    >
-                      All
-                    </button>
-                    <span className="text-slate-300 dark:text-slate-700">|</span>
-                    <button
-                      type="button"
-                      onClick={() => setForm((prev) => ({ ...prev, program_ids: [] }))}
-                      className="text-xs text-slate-400 hover:underline"
-                    >
-                      Clear
-                    </button>
+              {form.task_type === 'dhis2_sync' ? (
+                <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Programs to Sync ({form.program_ids.length} of {programs.length})
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, program_ids: programs.map((p) => p.id) }))}
+                        className="text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium cursor-pointer"
+                      >
+                        All
+                      </button>
+                      <span className="text-slate-300 dark:text-slate-700">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, program_ids: [] }))}
+                        className="text-xs text-slate-400 hover:underline cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {programs.map((p) => {
+                      const isChecked = form.program_ids.includes(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => toggleProgram(p.id)}
+                          className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer transition text-left ${
+                            isChecked
+                              ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 text-slate-900 dark:text-slate-100'
+                              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <div className="flex-shrink-0">
+                            {isChecked ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-400" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 truncate">
+                            <span className="text-xs font-semibold truncate block">{p.displayName || p.name}</span>
+                            <span className="text-[10px] font-mono text-slate-400 block">{p.id}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                  {programs.map((p) => {
-                    const isChecked = form.program_ids.includes(p.id);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => toggleProgram(p.id)}
-                        className={`flex items-center gap-2 p-2 rounded-md border cursor-pointer transition text-left ${
-                          isChecked
-                            ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 text-slate-900 dark:text-slate-100'
-                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                        }`}
-                      >
-                        <div className="flex-shrink-0">
-                          {isChecked ? (
-                            <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                          ) : (
-                            <Square className="w-3.5 h-3.5 text-slate-400" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1 truncate">
-                          <span className="text-xs font-semibold truncate block">{p.displayName || p.name}</span>
-                          <span className="text-[10px] font-mono text-slate-400 block">{p.id}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : form.task_type === 'ncf_to_nid' ? (
-              <div className="p-3 rounded-lg bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/50 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div>
-                  <span className="font-semibold text-teal-900 dark:text-teal-200">
-                    Fixed Program Mapping:
-                  </span>{' '}
-                  <span className="text-teal-800 dark:text-teal-300">
-                    Neonatal Care Form (<code className="font-mono">QYJKpoUeg9F</code>) → Newborn Inpatient Data (<code className="font-mono">pLk3Ht2XMKl</code>)
-                  </span>
-                </div>
-                <Checkbox
-                  label="Verbose Diagnostic Logs"
-                  checked={Boolean(form.verbose)}
-                  onChange={(e) => setForm({ ...form, verbose: e.target.checked })}
-                />
-              </div>
-            ) : (
-              <div className="p-3 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/50 space-y-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              ) : form.task_type === 'ncf_to_nid' ? (
+                <div className="p-3 rounded-lg bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/50 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
-                    <span className="font-semibold text-amber-900 dark:text-amber-200">
-                      REDCap Target:
+                    <span className="font-semibold text-teal-900 dark:text-teal-200">
+                      Fixed Program Mapping:
                     </span>{' '}
-                    <span className="font-mono text-amber-800 dark:text-amber-300">
-                      {vaultConns?.redcap?.effective_url || 'Configure REDCap URL & Token in Settings → Vault'}
+                    <span className="text-teal-800 dark:text-teal-300">
+                      Neonatal Care Form (<code className="font-mono">QYJKpoUeg9F</code>) → Newborn Inpatient Data (<code className="font-mono">pLk3Ht2XMKl</code>)
                     </span>
                   </div>
-                  <Badge variant="warning">Newborn Inpatient Data (pLk3Ht2XMKl)</Badge>
+                  <Checkbox
+                    label="Verbose Diagnostic Logs"
+                    checked={Boolean(form.verbose)}
+                    onChange={(e) => setForm({ ...form, verbose: e.target.checked })}
+                  />
                 </div>
-                <TextInput
-                  label="Optional REDCap Template CSV Path"
-                  tooltip="Leave blank to infer headers automatically, or enter a server CSV template filepath under uploads."
-                  placeholder="Optional: e.g. /data/uploads/redcap_template.csv"
-                  value={form.template_path}
-                  onChange={(e) => setForm({ ...form, template_path: e.target.value })}
-                />
-              </div>
-            )}
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/50 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-amber-900 dark:text-amber-200">
+                        REDCap Target:
+                      </span>{' '}
+                      <span className="font-mono text-amber-800 dark:text-amber-300">
+                        {vaultConns?.redcap?.effective_url || 'Configure REDCap URL & Token in Settings → Vault'}
+                      </span>
+                    </div>
+                    <Badge variant="warning">Newborn Inpatient Data (pLk3Ht2XMKl)</Badge>
+                  </div>
+                  <TextInput
+                    label="Optional REDCap Template CSV Path"
+                    tooltip="Leave blank to infer headers automatically, or enter a server CSV template filepath under uploads."
+                    placeholder="Optional: e.g. /data/uploads/redcap_template.csv"
+                    value={form.template_path}
+                    onChange={(e) => setForm({ ...form, template_path: e.target.value })}
+                  />
+                </div>
+              )}
+            </FormSection>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <div className="flex flex-wrap items-center gap-5">
-                <Checkbox
-                  label="Dry-Run Only"
-                  checked={Boolean(form.dry_run)}
-                  onChange={(e) => setForm({ ...form, dry_run: e.target.checked })}
-                />
-                <Checkbox
-                  label="Enable Schedule Immediately"
-                  checked={Boolean(form.enabled)}
-                  onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-                />
-              </div>
+            <FormSection step="2" title="Recurrence & Run Options">
+              <ScheduleBuilder
+                value={form.cron_expr}
+                onChange={(nextCron) => setForm({ ...form, cron_expr: nextCron })}
+                timezoneLabel="Local server time (Africa/Addis_Ababa)"
+                idPrefix="dhis2-sched"
+              />
 
-              <Button
-                variant="primary"
-                size="sm"
-                loading={saving}
-                icon={editingId ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                onClick={handleSaveSchedule}
-              >
-                {editingId ? 'Save DHIS2 Schedule' : 'Add DHIS2 Schedule'}
-              </Button>
-            </div>
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+                <div className="flex flex-wrap items-center gap-5">
+                  <Checkbox
+                    label="Dry-Run Only"
+                    tooltip="Preview sync counts without writing records to the destination."
+                    checked={Boolean(form.dry_run)}
+                    onChange={(e) => setForm({ ...form, dry_run: e.target.checked })}
+                  />
+                  <Checkbox
+                    label="Enable Schedule Immediately"
+                    tooltip="Start running on the configured schedule right after saving."
+                    checked={Boolean(form.enabled)}
+                    onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+                  />
+                </div>
+
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={saving}
+                  icon={editingId ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  onClick={handleSaveSchedule}
+                >
+                  {editingId ? 'Save DHIS2 Schedule' : 'Add DHIS2 Schedule'}
+                </Button>
+              </div>
+            </FormSection>
           </CardContent>
         </Card>
       )}

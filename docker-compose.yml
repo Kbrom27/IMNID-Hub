@@ -7,14 +7,30 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    # The backend already mounts the host Docker socket and the host root filesystem
+    # (for database backup/restore folders). Running as root lets it read/write any
+    # folder the host user can access, while still chowning created backups to the
+    # destination folder owner on Linux hosts.
+    user: "0:0"
     environment:
       - PYTHONUNBUFFERED=1
       - DATA_DIR=/data
       - TZ=Africa/Addis_Ababa
+      - HOST_FS_ROOT=/host
+      - HOST_HOME=${HOME:-}
     ports:
       - "${BACKEND_PORT:-8085}:8085"
+    # Local Docker backup/restore requires access to the host Docker daemon.
+    # Set DOCKER_GID to the host socket group: stat -c '%g' /var/run/docker.sock
+    # Docker Desktop commonly uses 0; Linux installations must use their local GID.
+    group_add:
+      - "${DOCKER_GID:-0}"
     volumes:
       - ./backend:/app/backend
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Host root exposed at /host so backup/restore folder browsing and writes
+      # target real directories on the computer running IMNID Hub.
+      - "${HOST_FS_SOURCE:-/}:/host:rslave"
       - imnid_data:/data/db
       - imnid_uploads:/data/uploads
       - imnid_exports:/data/exports

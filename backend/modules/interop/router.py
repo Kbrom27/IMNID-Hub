@@ -607,9 +607,117 @@ def _pick_native_os_directory(initial_dir: str = "") -> Dict[str, Any]:
                 pass
         return {"available": False, "path": "", "canceled": False}
 
-    # Linux desktop (only when graphical display is active)
+    # Linux desktop (supports both interactive user sessions and root systemd services on desktop hosts)
+    linux_env: Optional[Dict[str, str]] = None
+    run_user: Optional[int] = None
+    run_group: Optional[int] = None
+
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        return {"available": False, "path": "", "canceled": False}
+        # If running under systemd (imnid-hub.service as root) on an Ubuntu/Linux desktop,
+        # attach to the active local graphical desktop session via loginctl.
+        if hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("loginctl"):
+            try:
+                import glob
+                import pwd
+
+                sess_proc = subprocess.run(
+                    ["loginctl", "list-sessions", "--no-legend"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                for raw_line in (sess_proc.stdout or "").splitlines():
+                    parts = raw_line.strip().split()
+                    if not parts:
+                        continue
+                    sid = parts[0]
+                    info_proc = subprocess.run(
+                        [
+                            "loginctl",
+                            "show-session",
+                            sid,
+                            "-p",
+                            "Name",
+                            "-p",
+                            "Type",
+                            "-p",
+                            "State",
+                            "-p",
+                            "Active",
+                            "-p",
+                            "Display",
+                            "-p",
+                            "Seat",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    meta: Dict[str, str] = {}
+                    for kv in (info_proc.stdout or "").splitlines():
+                        if "=" in kv:
+                            k, v = kv.split("=", 1)
+                            meta[k.strip()] = v.strip()
+                    if (
+                        meta.get("Type") in ("x11", "wayland")
+                        and meta.get("Seat")
+                        and (meta.get("Active") == "yes" or meta.get("State") == "active")
+                        and meta.get("Name")
+                    ):
+                        pw = pwd.getpwnam(meta["Name"])
+                        runtime_dir = f"/run/user/{pw.pw_uid}"
+                        env_map = dict(os.environ)
+                        env_map["HOME"] = pw.pw_dir
+                        env_map["USER"] = pw.pw_name
+                        env_map["LOGNAME"] = pw.pw_name
+                        if Path(runtime_dir).is_dir():
+                            env_map["XDG_RUNTIME_DIR"] = runtime_dir
+                            bus_sock = Path(runtime_dir) / "bus"
+                            if bus_sock.exists():
+                                env_map["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_sock}"
+                            for wl in ("wayland-0", "wayland-1"):
+                                if (Path(runtime_dir) / wl).exists():
+                                    env_map["WAYLAND_DISPLAY"] = wl
+                                    break
+                        disp = meta.get("Display") or ""
+                        if not disp:
+                            x_socks = sorted(glob.glob("/tmp/.X11-unix/X*"))
+                            if x_socks:
+                                disp = f":{Path(x_socks[0]).name[1:]}"
+                        if disp:
+                            env_map["DISPLAY"] = disp
+                        xauth_cands = [
+                            f"{runtime_dir}/gdm/Xauthority",
+                            *sorted(glob.glob(f"{runtime_dir}/.mutter-Xwaylandauth.*")),
+                            *sorted(glob.glob(f"{runtime_dir}/xauth_*")),
+                            str(Path(pw.pw_dir) / ".Xauthority"),
+                        ]
+                        for cand in xauth_cands:
+                            if cand and Path(cand).is_file():
+                                env_map["XAUTHORITY"] = cand
+                                break
+                        if env_map.get("DISPLAY") or env_map.get("WAYLAND_DISPLAY"):
+                            linux_env = env_map
+                            run_user = pw.pw_uid
+                            run_group = pw.pw_gid
+                            break
+            except Exception:
+                linux_env = None
+
+        if linux_env is None:
+            return {"available": False, "path": "", "canceled": False}
+
+    sub_kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 300}
+    if linux_env is not None:
+        sub_kwargs["env"] = linux_env
+    if run_user is not None:
+        sub_kwargs["user"] = run_user
+    if run_group is not None:
+        sub_kwargs["group"] = run_group
+
+    def _is_display_error(stderr_text: str) -> bool:
+        low = (stderr_text or "").lower()
+        return any(tok in low for tok in ("cannot open display", "unable to initialize", "no display", "could not connect to display"))
 
     zenity = shutil.which("zenity")
     if zenity:
@@ -617,11 +725,11 @@ def _pick_native_os_directory(initial_dir: str = "") -> Dict[str, Any]:
             cmd = [zenity, "--file-selection", "--directory", "--title=Select Output Folder"]
             if start_dir:
                 cmd.append(f"--filename={start_dir.rstrip('/')}/")
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            proc = subprocess.run(cmd, **sub_kwargs)
             if proc.returncode == 0:
                 selected = (proc.stdout or "").strip()
                 return {"available": True, "path": selected, "canceled": not bool(selected)}
-            if proc.returncode == 1:
+            if proc.returncode == 1 and not _is_display_error(proc.stderr or ""):
                 return {"available": True, "path": "", "canceled": True}
         except Exception:
             pass
@@ -630,14 +738,18 @@ def _pick_native_os_directory(initial_dir: str = "") -> Dict[str, Any]:
     if kdialog:
         try:
             cmd = [kdialog, "--getexistingdirectory", start_dir or str(Path.home()), "--title", "Select Output Folder"]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            proc = subprocess.run(cmd, **sub_kwargs)
             if proc.returncode == 0:
                 selected = (proc.stdout or "").strip()
                 return {"available": True, "path": selected, "canceled": not bool(selected)}
-            if proc.returncode == 1:
+            if proc.returncode == 1 and not _is_display_error(proc.stderr or ""):
                 return {"available": True, "path": "", "canceled": True}
         except Exception:
             pass
+
+    if run_user is not None:
+        # Don't run tkinter in-process as root if we needed to drop privileges for a desktop session
+        return {"available": False, "path": "", "canceled": False}
 
     try:
         import tkinter as tk

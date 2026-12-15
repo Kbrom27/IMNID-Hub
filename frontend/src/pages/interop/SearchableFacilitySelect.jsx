@@ -90,7 +90,6 @@ const SearchableFacilitySelect = ({
           htmlFor={id}
           label={label}
           tooltip={tooltip || description}
-          className="block text-sm font-medium text-slate-700 dark:text-slate-300 select-none"
         />
       )}
       <button
@@ -102,7 +101,7 @@ const SearchableFacilitySelect = ({
         aria-haspopup="listbox"
         aria-controls={listboxId}
         onClick={() => !disabled && setOpen((prev) => !prev)}
-        className="w-full h-11 px-3.5 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm text-left flex items-center justify-between focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors relative cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+        className="w-full h-[42px] px-3.5 pr-9 rounded-xl border border-slate-200/90 dark:border-slate-700/90 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 text-sm font-medium text-left flex items-center justify-between shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all relative cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
       >
         <span className="truncate">
           {selectedFacility
@@ -110,7 +109,7 @@ const SearchableFacilitySelect = ({
             : value || 'Select a facility...'}
         </span>
         <ChevronDown
-          className={`w-4 h-4 text-slate-400 absolute right-3 top-3.5 transition-transform ${
+          className={`w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 transition-transform ${
             open ? 'rotate-180' : ''
           }`}
         />

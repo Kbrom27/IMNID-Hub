@@ -68,12 +68,11 @@ export const TrackerEngineOptionsPanel = ({
       ]}
       onReset={resetDefaults}
     >
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
         <OptionCard
           id={`${idPrefix}-tracker-api`}
           title="Batched Tracker API"
-          description="Uses DHIS2 2.41+ POST /api/tracker endpoint"
-          tooltip="Recommended for DHIS2 2.41+. Uncheck only for legacy DHIS2 2.3x instances."
+          tooltip="Uses DHIS2 2.41+ POST /api/tracker endpoint. Recommended for DHIS2 2.41+. Uncheck only for legacy DHIS2 2.3x instances."
           checked={Boolean(form.use_tracker_api)}
           onChange={(e) => setForm({ ...form, use_tracker_api: e.target.checked })}
         />

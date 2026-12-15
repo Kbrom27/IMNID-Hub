@@ -44,7 +44,8 @@ const ROUTE_TITLES = {
   'delivery-register': 'Delivery Register',
   'moh-aggregate': 'MOH Aggregate Exporter',
   'server-management': 'Server Management',
-  'db-backup': 'OpenMRS 3 Database Backup',
+  'db-backup': 'Database Backup',
+  'db-restore': 'Database Restore',
   'jobs': 'Job Monitor',
   'settings': 'Settings & Connections',
 };

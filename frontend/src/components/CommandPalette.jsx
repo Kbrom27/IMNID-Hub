@@ -20,6 +20,7 @@ import {
   Moon,
   Languages,
   RefreshCw,
+  RotateCcw,
   Keyboard,
   Activity,
 } from 'lucide-react';
@@ -66,8 +67,9 @@ const SEARCH_ITEMS = [
   { id: 'nav-c3x', label: 'OpenMRS 3.x Tools', desc: 'Forms, schemas, and concept set exporters', to: '/concepts/3x', icon: Boxes, category: 'Concepts' },
   { id: 'nav-c21', label: 'Legacy 2.1 Tools', desc: 'Backwards-compatible form schema converters', to: '/concepts/legacy21', icon: Boxes, category: 'Concepts' },
 
-  { id: 'nav-srv-mgmt', label: 'Server Management', desc: 'OpenMRS 3 container health and server operations', to: '/server-management', icon: Server, category: 'Server Management' },
-  { id: 'nav-db-backup', label: 'OpenMRS 3 Database Backup', desc: 'Automated & manual MariaDB backups (.sql / .sql.gz) for local or SSH servers', to: '/server-management/db-backup', icon: Database, category: 'Server Management' },
+  { id: 'nav-srv-mgmt', label: 'Server Management', desc: 'OpenMRS 3 & Bahmni container health and server operations', to: '/server-management', icon: Server, category: 'Server Management' },
+  { id: 'nav-db-backup', label: 'Database Backup', desc: 'Automated & manual backups for OpenMRS 3 & Bahmni (.sql / .sql.gz)', to: '/server-management/db-backup', icon: Database, category: 'Server Management' },
+  { id: 'nav-db-restore', label: 'Database Restore', desc: 'Safely restore OpenMRS 3 & Bahmni databases from saved backups or uploaded files', to: '/server-management/db-restore', icon: RotateCcw, category: 'Server Management' },
 ];
 
 function readRecentIds() {

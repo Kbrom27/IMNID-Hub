@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 const FOCUSABLE_SELECTOR = [
@@ -116,7 +117,9 @@ const Modal = ({
     full: 'max-w-6xl',
   };
 
-  return (
+  // Portal to <body> so CSS transforms on animated page wrappers cannot
+  // shrink the fixed overlay's containing block and clip tall dialogs.
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -175,7 +178,8 @@ const Modal = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

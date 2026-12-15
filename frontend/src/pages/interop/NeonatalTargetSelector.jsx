@@ -1,5 +1,6 @@
 import React from 'react';
-import { Radio, FieldLabel } from '../../ui';
+import { Info } from 'lucide-react';
+import { Radio, FieldLabel, Tooltip } from '../../ui';
 
 export const LEARNING_SITE_CODES_UPPER = new Set([
   // Phase 1 Learning Site EMR (10)
@@ -187,7 +188,7 @@ export const NeonatalTargetSelector = ({
         <FieldLabel
           label="Neonatal Sync Destination"
           tooltip="Choose whether NICU records from this learning site go to Neonatal Care Form (NCF) or are merged into Neonatal Intensive Data (NID)."
-          className="[&_label]:uppercase [&_label]:tracking-wider [&_label]:font-bold"
+          className="text-xs uppercase tracking-wider font-bold text-slate-700 dark:text-slate-300 select-none"
         />
         <span className="inline-flex items-center px-2 py-0.5 rounded bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200 text-[10px] font-semibold">
           Phase 1 Learning Site · NICU
@@ -197,7 +198,7 @@ export const NeonatalTargetSelector = ({
       <div
         role="radiogroup"
         aria-label="Neonatal Sync Destination"
-        className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+        className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start"
       >
         <div
           role="radio"
@@ -205,25 +206,36 @@ export const NeonatalTargetSelector = ({
           tabIndex={0}
           onClick={() => onChange?.('ncf')}
           onKeyDown={(e) => handleCardKeyDown(e, 'ncf')}
-          className={`p-3 rounded-xl border cursor-pointer transition flex items-start gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+          className={`px-3.5 py-2.5 rounded-xl border cursor-pointer transition flex items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
             current === 'ncf'
               ? 'bg-white dark:bg-slate-900 border-teal-500 ring-1 ring-teal-500 shadow-xs'
               : 'bg-white/70 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800'
           }`}
         >
-          <Radio
-            name={`${namePrefix}_neonatal_target`}
-            checked={current === 'ncf'}
-            onChange={() => onChange?.('ncf')}
-          />
-          <div className="min-w-0">
-            <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <Radio
+              name={`${namePrefix}_neonatal_target`}
+              checked={current === 'ncf'}
+              onChange={() => onChange?.('ncf')}
+            />
+            <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100 truncate">
               To NCF
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
-              Sync EMR neonatal records into DHIS2 Neonatal Care Form (NCF) only.
-            </span>
           </div>
+          <Tooltip
+            content="Sync EMR neonatal records into DHIS2 Neonatal Care Form (NCF) only."
+            position="top"
+            clickToggle
+          >
+            <button
+              type="button"
+              tabIndex={0}
+              aria-label="Field description"
+              className="inline-flex items-center justify-center w-4 h-4 text-slate-400 hover:text-teal-600 dark:hover:text-teal-400 rounded-full cursor-pointer shrink-0"
+            >
+              <Info className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
 
         <div
@@ -232,25 +244,36 @@ export const NeonatalTargetSelector = ({
           tabIndex={0}
           onClick={() => onChange?.('nid')}
           onKeyDown={(e) => handleCardKeyDown(e, 'nid')}
-          className={`p-3 rounded-xl border cursor-pointer transition flex items-start gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+          className={`px-3.5 py-2.5 rounded-xl border cursor-pointer transition flex items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
             current === 'nid'
               ? 'bg-white dark:bg-slate-900 border-teal-500 ring-1 ring-teal-500 shadow-xs'
               : 'bg-white/70 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800'
           }`}
         >
-          <Radio
-            name={`${namePrefix}_neonatal_target`}
-            checked={current === 'nid'}
-            onChange={() => onChange?.('nid')}
-          />
-          <div className="min-w-0">
-            <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <Radio
+              name={`${namePrefix}_neonatal_target`}
+              checked={current === 'nid'}
+              onChange={() => onChange?.('nid')}
+            />
+            <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100 truncate">
               EMR to NID (To NID)
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
-              Merged 2-stage pipeline: EMR → NCF, then automatically NCF → NID for this facility.
-            </span>
           </div>
+          <Tooltip
+            content="Merged 2-stage pipeline: EMR → NCF, then automatically NCF → NID for this facility."
+            position="top"
+            clickToggle
+          >
+            <button
+              type="button"
+              tabIndex={0}
+              aria-label="Field description"
+              className="inline-flex items-center justify-center w-4 h-4 text-slate-400 hover:text-teal-600 dark:hover:text-teal-400 rounded-full cursor-pointer shrink-0"
+            >
+              <Info className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
       </div>
     </div>

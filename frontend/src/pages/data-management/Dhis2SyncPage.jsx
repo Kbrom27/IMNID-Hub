@@ -21,11 +21,12 @@ import {
   Select,
   DateInput,
   TextInput,
-  Switch,
+  AdvancedOptionsPanel,
   JobPanel,
   ConfirmDialog,
   Alert,
   FieldLabel,
+  FormSection,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -319,236 +320,288 @@ const Dhis2SyncPage = () => {
       )}
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Topology Direction Selector */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
+        <CardContent className="space-y-5">
+          {/* Step 1: Direction & Programs */}
+          <FormSection
+            step="1"
+            title="Sync Direction & Programs"
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<ArrowRightLeft className="w-3.5 h-3.5" />}
+                onClick={handleSwap}
+                className="text-xs h-7"
+              >
+                Swap Direction
+              </Button>
+            }
+          >
+            <div className="space-y-2">
               <FieldLabel
                 label="Sync Direction"
                 tooltip="Choose whether to push data from local Offline DHIS2 up to central Online DHIS2, or pull down from Online to Offline."
               />
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<ArrowRightLeft className="w-4 h-4" />}
-                onClick={handleSwap}
-                className="text-xs h-8"
-              >
-                Swap Direction
-              </Button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setDirection('offline_to_online')}
+                  className={`p-3 rounded-lg border text-left transition-all ${
+                    direction === 'offline_to_online'
+                      ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      Push: Offline → Online
+                    </span>
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                      Push
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 truncate">
+                    {vaultConns?.offline?.effective_url || 'http://localhost:8080'} → {vaultConns?.online?.effective_url || 'https://central.dhis2.org'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDirection('online_to_offline')}
+                  className={`p-3 rounded-lg border text-left transition-all ${
+                    direction === 'online_to_offline'
+                      ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                      <Download className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                      Pull: Online → Offline
+                    </span>
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                      Pull
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 truncate">
+                    {vaultConns?.online?.effective_url || 'https://central.dhis2.org'} → {vaultConns?.offline?.effective_url || 'http://localhost:8080'}
+                  </div>
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setDirection('offline_to_online')}
-                className={`p-3 rounded-lg border text-left transition-all ${
-                  direction === 'offline_to_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                    <Upload className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                    Push: Offline → Online
-                  </span>
-                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                    Push
-                  </span>
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 truncate">
-                  {vaultConns?.offline?.effective_url || 'http://localhost:8080'} → {vaultConns?.online?.effective_url || 'https://central.dhis2.org'}
-                </div>
-              </button>
+            {/* Program Checklist */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <FieldLabel
+                  label={`Programs (${selectedPrograms.length}/${programs.length})`}
+                  tooltip="Select which DHIS2 tracker programs will be synchronized."
+                />
+                {programs.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={selectAllPrograms}
+                      className="text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium"
+                    >
+                      All
+                    </button>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <button
+                      type="button"
+                      onClick={deselectAllPrograms}
+                      className="text-xs text-slate-400 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setDirection('online_to_offline')}
-                className={`p-3 rounded-lg border text-left transition-all ${
-                  direction === 'online_to_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                    <Download className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                    Pull: Online → Offline
-                  </span>
-                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                    Pull
-                  </span>
+              {!sourceSystemKey ? (
+                <div className="text-xs text-slate-500 italic p-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg bg-white/60 dark:bg-slate-900/40">
+                  Select a synchronization direction above to load programs from the source instance
                 </div>
-                <div className="text-[11px] font-mono text-slate-500 truncate">
-                  {vaultConns?.online?.effective_url || 'https://central.dhis2.org'} → {vaultConns?.offline?.effective_url || 'http://localhost:8080'}
+              ) : loadingMetadata ? (
+                <div className="text-xs text-slate-500 p-3 text-center animate-pulse">
+                  Loading programs from source DHIS2 instance...
                 </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Program Checklist */}
-          <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center justify-between">
-              <FieldLabel
-                label={`Programs (${selectedPrograms.length}/${programs.length})`}
-                tooltip="Select which DHIS2 tracker programs will be synchronized."
-              />
-              {programs.length > 0 && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={selectAllPrograms}
-                    className="text-xs text-teal-600 dark:text-teal-400 hover:underline font-medium"
-                  >
-                    All
-                  </button>
-                  <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <button
-                    type="button"
-                    onClick={deselectAllPrograms}
-                    className="text-xs text-slate-400 hover:underline"
-                  >
-                    Clear
-                  </button>
+              ) : programs.length === 0 ? (
+                <div className="text-xs text-slate-500 p-3 text-center border border-slate-200 dark:border-slate-800 rounded-lg bg-white/60 dark:bg-slate-900/40">
+                  No tracker programs found on the selected source instance.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {programs.map((p) => {
+                    const isChecked = selectedPrograms.includes(p.id);
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => toggleProgram(p.id)}
+                        className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer transition text-left ${
+                          isChecked
+                            ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 text-slate-900 dark:text-slate-100'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <div className="flex-shrink-0">
+                          {isChecked ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 truncate">
+                          <span className="text-xs font-semibold truncate block">{p.displayName || p.name}</span>
+                          <span className="text-[10px] font-mono text-slate-400 block">{p.id}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
-
-            {!sourceSystemKey ? (
-              <div className="text-xs text-slate-500 italic p-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
-                Select a synchronization direction above to load programs from the source instance
-              </div>
-            ) : loadingMetadata ? (
-              <div className="text-xs text-slate-500 p-3 text-center animate-pulse">
-                Loading programs from source DHIS2 instance...
-              </div>
-            ) : programs.length === 0 ? (
-              <div className="text-xs text-slate-500 p-3 text-center border border-slate-200 dark:border-slate-800 rounded-lg">
-                No tracker programs found on the selected source instance.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                {programs.map((p) => {
-                  const isChecked = selectedPrograms.includes(p.id);
-                  return (
-                    <div
-                      key={p.id}
-                      onClick={() => toggleProgram(p.id)}
-                      className={`flex items-center gap-2 p-2 rounded-md border cursor-pointer transition text-left ${
-                        isChecked
-                          ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 text-slate-900 dark:text-slate-100'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                      }`}
-                    >
-                      <div className="flex-shrink-0">
-                        {isChecked ? (
-                          <CheckSquare className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                        ) : (
-                          <Square className="w-3.5 h-3.5 text-slate-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1 truncate">
-                        <span className="text-xs font-semibold truncate block">{p.displayName || p.name}</span>
-                        <span className="text-[10px] font-mono text-slate-400 block">{p.id}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          </FormSection>
 
           {/* Org Unit & Dates */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Select
-              label="Organisation Unit Scope"
-              value={orgMode}
-              onChange={(e) => setOrgMode(e.target.value)}
-              options={[
-                { value: 'ALL', label: 'All Accessible Units' },
-                { value: 'SPECIFIC', label: 'Specific Facility' },
-              ]}
-            />
-
-            {orgMode === 'SPECIFIC' && (
-              <TextInput
-                id="sync_facility_search"
-                label="Filter Facilities"
-                placeholder="Type to filter..."
-                leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
-                trailingIcon={
-                  orgSearchQuery ? (
-                    <button
-                      type="button"
-                      onClick={() => setOrgSearchQuery('')}
-                      className="text-slate-400 hover:text-slate-600 p-0.5"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  ) : null
-                }
-                value={orgSearchQuery}
-                onChange={(e) => setOrgSearchQuery(e.target.value)}
-                disabled={loadingMetadata}
-              />
-            )}
-
-            {orgMode === 'SPECIFIC' && (
-              <div className="md:col-span-2">
+          <FormSection
+            step="2"
+            title="Scope & Enrollment Date Range"
+            action={
+              <>
+                <span className="text-slate-400 text-[11px] font-medium">Presets:</span>
+                {['all', 'last30', 'month', 'year'].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => applyDatePreset(p)}
+                    className="px-2 py-0.5 rounded text-[11px] bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition cursor-pointer"
+                  >
+                    {p === 'all' ? 'All Time' : p === 'last30' ? 'Last 30 Days' : p === 'month' ? 'This Month' : 'This Year'}
+                  </button>
+                ))}
+              </>
+            }
+          >
+            {orgMode === 'ALL' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                 <Select
-                  label={`Target Facility (${filteredOrgUnits.length} matches)`}
-                  value={orgUnitId}
-                  onChange={(e) => setOrgUnitId(e.target.value)}
-                  options={
-                    filteredOrgUnits.length > 0
-                      ? filteredOrgUnits.map((o) => ({
-                          value: o.id,
-                          label: `${o.display || o.displayName || o.name} (${o.id})`,
-                        }))
-                      : [{ value: '', label: loadingMetadata ? 'Loading...' : 'No matches' }]
-                  }
+                  label="Organisation Unit Scope"
+                  tooltip="Sync all accessible units or pick a specific facility."
+                  value={orgMode}
+                  onChange={(e) => setOrgMode(e.target.value)}
+                  options={[
+                    { value: 'ALL', label: 'All Accessible Units' },
+                    { value: 'SPECIFIC', label: 'Specific Facility' },
+                  ]}
+                />
+                <DateInput
+                  label="Enrollment Start Date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+                <DateInput
+                  label="Enrollment End Date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
                 />
               </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                  <Select
+                    label="Organisation Unit Scope"
+                    tooltip="Sync all accessible units or pick a specific facility."
+                    value={orgMode}
+                    onChange={(e) => setOrgMode(e.target.value)}
+                    options={[
+                      { value: 'ALL', label: 'All Accessible Units' },
+                      { value: 'SPECIFIC', label: 'Specific Facility' },
+                    ]}
+                  />
+                  <TextInput
+                    id="sync_facility_search"
+                    label="Filter Facilities"
+                    placeholder="Type to filter..."
+                    leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
+                    trailingIcon={
+                      orgSearchQuery ? (
+                        <button
+                          type="button"
+                          onClick={() => setOrgSearchQuery('')}
+                          className="text-slate-400 hover:text-slate-600 p-0.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null
+                    }
+                    value={orgSearchQuery}
+                    onChange={(e) => setOrgSearchQuery(e.target.value)}
+                    disabled={loadingMetadata}
+                  />
+                  <Select
+                    label={`Target Facility (${filteredOrgUnits.length} matches)`}
+                    value={orgUnitId}
+                    onChange={(e) => setOrgUnitId(e.target.value)}
+                    options={
+                      filteredOrgUnits.length > 0
+                        ? filteredOrgUnits.map((o) => ({
+                            value: o.id,
+                            label: `${o.display || o.displayName || o.name} (${o.id})`,
+                          }))
+                        : [{ value: '', label: loadingMetadata ? 'Loading...' : 'No matches' }]
+                    }
+                  />
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <DateInput
+                    label="Enrollment Start Date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                  />
+                  <DateInput
+                    label="Enrollment End Date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                  />
+                </div>
+              </>
             )}
+          </FormSection>
 
-            <DateInput
-              label="Enrollment Start Date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-            <DateInput
-              label="Enrollment End Date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            <span className="text-slate-400 py-0.5 text-[11px] font-medium">Quick presets:</span>
-            {['all', 'last30', 'month', 'year'].map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => applyDatePreset(p)}
-                className="px-2 py-0.5 rounded text-[11px] bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 transition"
-              >
-                {p === 'all' ? 'All Time' : p === 'last30' ? 'Last 30 Days' : p === 'month' ? 'This Month' : 'This Year'}
-              </button>
-            ))}
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Switch
-              label="Custom connection overrides"
-              checked={showOverrides}
-              onChange={setShowOverrides}
-            />
-          </div>
-
-          {showOverrides && (
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <AdvancedOptionsPanel
+            title="Custom Connection Overrides"
+            hint="Optional per-run source and target DHIS2 URL or credential overrides. Defaults to your Settings vault connections."
+            isOpen={showOverrides}
+            onToggle={setShowOverrides}
+            isModified={Boolean(
+              customSourceUrl || customSourceUser || customSourcePass || customTargetUrl || customTargetUser || customTargetPass
+            )}
+            onReset={() => {
+              setCustomSourceUrl('');
+              setCustomSourceUser('');
+              setCustomSourcePass('');
+              setCustomTargetUrl('');
+              setCustomTargetUser('');
+              setCustomTargetPass('');
+            }}
+            summaryChips={[
+              {
+                label: 'Source',
+                value: customSourceUrl || 'Settings Vault',
+                modified: Boolean(customSourceUrl || customSourceUser || customSourcePass),
+              },
+              {
+                label: 'Target',
+                value: customTargetUrl || 'Settings Vault',
+                modified: Boolean(customTargetUrl || customTargetUser || customTargetPass),
+              },
+            ]}
+          >
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <TextInput
                   label="Source URL"
                   value={customSourceUrl}
@@ -568,7 +621,7 @@ const Dhis2SyncPage = () => {
                   onChange={(e) => setCustomSourcePass(e.target.value)}
                 />
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <TextInput
                   label="Target URL"
                   value={customTargetUrl}
@@ -589,7 +642,7 @@ const Dhis2SyncPage = () => {
                 />
               </div>
             </div>
-          )}
+          </AdvancedOptionsPanel>
 
           <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button

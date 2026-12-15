@@ -144,7 +144,7 @@ const MultiVisitTypeSelect = ({
             ? 'border-teal-500 ring-2 ring-teal-500/20 cursor-pointer'
             : programState === 'mixed'
             ? 'border-rose-400 dark:border-rose-600 cursor-pointer'
-            : 'border-slate-300/90 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-600 cursor-pointer'
+            : 'border-slate-200/90 dark:border-slate-700/90 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer'
         }`}
       >
         <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
@@ -196,11 +196,6 @@ const MultiVisitTypeSelect = ({
         <p className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>Cannot mix Maternal and Neonatal visit types in one run. Keep only Maternal or only Neonatal types.</span>
-        </p>
-      )}
-      {selected.length > 1 && programState !== 'mixed' && (
-        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-          Patients appearing in multiple selected visit types are merged into one record with all forms combined (no duplicates).
         </p>
       )}
 

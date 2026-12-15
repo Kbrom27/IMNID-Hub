@@ -37,7 +37,7 @@ const Select = React.forwardRef(
           ref={ref}
           id={selectId}
           disabled={disabled}
-          className={`w-full appearance-none rounded-xl border text-sm font-medium transition-all duration-150 py-2.5 pl-3.5 pr-10 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 disabled:opacity-50 disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:cursor-not-allowed ${
+          className={`w-full h-[42px] appearance-none rounded-xl border text-sm font-medium transition-all duration-150 py-2.5 pl-3.5 pr-10 bg-white dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 disabled:opacity-50 disabled:bg-slate-50 dark:disabled:bg-slate-800 disabled:cursor-not-allowed ${
             hasError
               ? 'border-rose-400 dark:border-rose-500 focus:border-rose-500 focus:ring-rose-500/15'
               : 'border-slate-200/90 dark:border-slate-700/90 hover:border-slate-300 dark:hover:border-slate-600 focus:border-teal-500 dark:focus:border-teal-400 focus:ring-teal-500/15 dark:focus:ring-teal-400/20'

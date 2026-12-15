@@ -6,6 +6,7 @@ import {
   CardContent,
   Button,
   FileDropzone,
+  FormSection,
   JobPanel,
   ConfirmDialog,
 } from '../../ui';
@@ -106,32 +107,29 @@ const CsvImportPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Target Instance Selector */}
-          <div className="space-y-2">
-            <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-              Target DHIS2 Instance
-            </label>
+        <CardContent className="space-y-5">
+          {/* Step 1: Target Instance Selector */}
+          <FormSection step="1" title="Target DHIS2 Instance">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setTargetInstance('dhis2_online')}
                 className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all ${
                   targetInstance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <Globe className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
                     <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
                       {onlineInfo?.effective_url || 'https://central.dhis2.org'}
                     </span>
                   </div>
                 </div>
-                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -141,39 +139,41 @@ const CsvImportPage = () => {
                 onClick={() => setTargetInstance('dhis2_offline')}
                 className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all ${
                   targetInstance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <Laptop className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
                     <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
                       {offlineInfo?.effective_url || 'http://localhost:8080'}
                     </span>
                   </div>
                 </div>
-                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
             </div>
-          </div>
+          </FormSection>
 
-          <div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">
-              Tracker CSV Data File
-            </label>
-            <FileDropzone
-              accept=".csv"
-              maxSize={100 * 1024 * 1024}
-              value={file}
-              onChange={setFile}
-            />
-          </div>
+          {/* Step 2: Tracker CSV File */}
+          <FormSection step="2" title="Tracker CSV Data File">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <FileDropzone
+                label="Tracker CSV File"
+                tooltip="Upload a DHIS2 tracker export CSV file to validate or import into the selected instance."
+                accept=".csv"
+                maxSize={100 * 1024 * 1024}
+                value={file}
+                onChange={setFile}
+              />
+            </div>
+          </FormSection>
 
-          <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center justify-center gap-3 pt-2">
             <Button
               variant="secondary"
               icon={<Eye className="w-4 h-4 mr-1.5" />}

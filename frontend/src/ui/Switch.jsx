@@ -1,37 +1,40 @@
 import React from 'react';
+import { Info } from 'lucide-react';
+import Tooltip from './Tooltip';
 
 /**
  * Switch Component
- * Accessible toggle switch with label and description.
- * Props:
- * @param {string} id - Switch ID
- * @param {string | React.ReactNode} label - Primary label
- * @param {string | React.ReactNode} description - Optional detail text
- * @param {boolean} checked - Checked state
- * @param {(checked: boolean) => void} onChange
- * @param {boolean} disabled
- * @param {string} className
+ * Accessible toggle switch with concise label and click/hover (i) description icon.
  */
 const Switch = React.forwardRef(
-  ({ id, label, description, checked, onChange, disabled = false, className = '', ...rest }, ref) => {
+  ({ id, label, description, tooltip, hint, helperText, checked, onChange, disabled = false, className = '', ...rest }, ref) => {
+    const helpContent = tooltip || description || helperText || hint;
+
     return (
-      <label
-        htmlFor={id}
-        className={`inline-flex items-start justify-between gap-3 select-none ${
-          disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-        } ${className}`}
-      >
-        {(label || description) && (
-          <div className="flex flex-col">
+      <div className={`inline-flex items-center justify-between gap-3 ${className}`}>
+        {(label || helpContent) && (
+          <div className="inline-flex items-center gap-1.5 min-w-0">
             {label && (
-              <span className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200">
+              <label
+                htmlFor={id}
+                className={`text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 leading-snug select-none ${
+                  disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                }`}
+              >
                 {label}
-              </span>
+              </label>
             )}
-            {description && (
-              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {description}
-              </span>
+            {helpContent && (
+              <Tooltip content={helpContent} position="top" clickToggle>
+                <button
+                  type="button"
+                  tabIndex={0}
+                  aria-label="Field description"
+                  className="inline-flex items-center justify-center w-4 h-4 text-slate-400 hover:text-teal-600 dark:hover:text-teal-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 rounded-full cursor-pointer shrink-0 transition-colors"
+                >
+                  <Info className="w-3.5 h-3.5" />
+                </button>
+              </Tooltip>
             )}
           </div>
         )}
@@ -45,8 +48,8 @@ const Switch = React.forwardRef(
           disabled={disabled}
           onClick={() => !disabled && onChange && onChange(!checked)}
           className={`relative inline-flex h-5 w-9 flex-shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
-            checked ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
-          }`}
+            disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+          } ${checked ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'}`}
           {...rest}
         >
           <span
@@ -56,7 +59,7 @@ const Switch = React.forwardRef(
             }`}
           />
         </button>
-      </label>
+      </div>
     );
   },
 );

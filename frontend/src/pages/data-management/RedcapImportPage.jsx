@@ -9,8 +9,6 @@ import {
   RefreshCw,
   Search,
   X,
-  ChevronDown,
-  ChevronUp,
   Clock,
 } from 'lucide-react';
 import {
@@ -22,6 +20,8 @@ import {
   Select,
   FileDropzone,
   FieldLabel,
+  FormSection,
+  AdvancedOptionsPanel,
   JobPanel,
   ConfirmDialog,
   Badge,
@@ -250,36 +250,33 @@ const RedcapImportPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Source Instance Selector */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <FieldLabel
-                label="Source & Destination"
-                tooltip="Choose which DHIS2 instance to pull Newborn Inpatient Data from before pushing to REDCap."
-              />
-              <Badge variant="teal">Program: {PROGRAM_NAME}</Badge>
-            </div>
+        <CardContent className="space-y-5">
+          {/* Step 1: Source Instance & Facility Scope */}
+          <FormSection
+            step="1"
+            title="Source DHIS2 & Facility Scope"
+            badge={<Badge variant="teal">Program: {PROGRAM_NAME}</Badge>}
+          >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setSourceInstance('dhis2_offline')}
-                className={`p-2.5 rounded-lg border text-left flex items-center justify-between transition-all ${
+                className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
                   sourceInstance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <HardDrive className="w-4 h-4 text-amber-500 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
                     <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
                       {vaultConns?.offline?.effective_url || 'http://localhost:8080'}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {vaultConns?.offline?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -287,134 +284,162 @@ const RedcapImportPage = () => {
               <button
                 type="button"
                 onClick={() => setSourceInstance('dhis2_online')}
-                className={`p-2.5 rounded-lg border text-left flex items-center justify-between transition-all ${
+                className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
                   sourceInstance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Globe className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
                     <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
                       {vaultConns?.online?.effective_url || 'https://central.dhis2.org'}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {vaultConns?.online?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
             </div>
-          </div>
 
-          {/* Facility & Date Filters */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <TextInput
-              id="facility_search"
-              label="Filter Facilities"
-              placeholder="Type to filter..."
-              leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
-              trailingIcon={
-                orgSearchQuery ? (
-                  <button
-                    type="button"
-                    onClick={() => setOrgSearchQuery('')}
-                    className="text-slate-400 hover:text-slate-600 p-0.5"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                ) : null
-              }
-              value={orgSearchQuery}
-              onChange={(e) => setOrgSearchQuery(e.target.value)}
-              disabled={loadingOrgUnits}
-            />
-
-            <Select
-              label={`Target Facility (${filteredOrgUnits.length} matches)`}
-              value={orgUnitId || 'ALL'}
-              onChange={(e) => setOrgUnitId(e.target.value)}
-              options={[
-                { value: 'ALL', label: 'All Accessible Units (ALL)' },
-                ...filteredOrgUnits.map((o) => ({
-                  value: o.id,
-                  label: `${o.display || o.displayName || o.name} (${o.id})`,
-                })),
-              ]}
-            />
-
-            <TextInput
-              type="date"
-              label="Start Date"
-              tooltip="Optional earliest enrollment or record date to include in the import."
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-
-            <TextInput
-              type="date"
-              label="End Date"
-              tooltip="Optional latest enrollment or record date to include in the import."
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            <span className="text-slate-400 py-0.5 text-[11px] font-medium">Quick presets:</span>
-            {['all', 'last30', 'month', 'year'].map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => applyDatePreset(p)}
-                className="px-2 py-0.5 rounded text-[11px] bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 transition"
-              >
-                {p === 'all' ? 'All Time' : p === 'last30' ? 'Last 30 Days' : p === 'month' ? 'This Month' : 'This Year'}
-              </button>
-            ))}
-          </div>
-
-          {/* Optional REDCap Template Dropzone */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center justify-between mb-1.5">
-              <FieldLabel
-                label="REDCap Mapping"
-                tooltip="Optional CSV template mapping DHIS2 data elements to REDCap variable names."
-                className="text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <TextInput
+                id="facility_search"
+                label="Filter Facilities"
+                placeholder="Type to filter..."
+                leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
+                trailingIcon={
+                  orgSearchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setOrgSearchQuery('')}
+                      className="text-slate-400 hover:text-slate-600 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null
+                }
+                value={orgSearchQuery}
+                onChange={(e) => setOrgSearchQuery(e.target.value)}
+                disabled={loadingOrgUnits}
               />
-              {templateFile && (
-                <button
-                  type="button"
-                  onClick={() => setTemplateFile(null)}
-                  className="text-xs text-slate-400 hover:text-slate-600"
-                >
-                  Clear Template
-                </button>
-              )}
+
+              <Select
+                label={`Target Facility (${filteredOrgUnits.length} matches)`}
+                tooltip="Select a specific facility or sync all accessible units."
+                value={orgUnitId || 'ALL'}
+                onChange={(e) => setOrgUnitId(e.target.value)}
+                options={[
+                  { value: 'ALL', label: 'All Accessible Units (ALL)' },
+                  ...filteredOrgUnits.map((o) => ({
+                    value: o.id,
+                    label: `${o.display || o.displayName || o.name} (${o.id})`,
+                  })),
+                ]}
+              />
             </div>
-            <FileDropzone
-              accept=".csv"
-              maxSize={50 * 1024 * 1024}
-              value={templateFile}
-              onChange={setTemplateFile}
-            />
-          </div>
+          </FormSection>
 
-          {/* Advanced Accordion */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setShowOverrides(!showOverrides)}
-              className="flex items-center justify-between w-full text-xs font-semibold text-slate-700 dark:text-slate-300 py-1"
-            >
-              <span>Custom Endpoint & Token Overrides (Optional)</span>
-              {showOverrides ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
+          {/* Step 2: Enrollment Date Range & Optional REDCap Mapping Template */}
+          <FormSection
+            step="2"
+            title="Enrollment Date Range & REDCap Template"
+            action={
+              <>
+                <span className="text-slate-400 text-[11px] font-medium">Presets:</span>
+                {['all', 'last30', 'month', 'year'].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => applyDatePreset(p)}
+                    className="px-2 py-0.5 rounded text-[11px] bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition cursor-pointer"
+                  >
+                    {p === 'all' ? 'All Time' : p === 'last30' ? 'Last 30 Days' : p === 'month' ? 'This Month' : 'This Year'}
+                  </button>
+                ))}
+              </>
+            }
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <TextInput
+                type="date"
+                label="Start Date"
+                tooltip="Optional earliest enrollment or record date to include in the import."
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
 
-            {showOverrides && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-2">
+              <TextInput
+                type="date"
+                label="End Date"
+                tooltip="Optional latest enrollment or record date to include in the import."
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </div>
+
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <FieldLabel
+                      label="REDCap Mapping (Optional)"
+                      tooltip="Optional CSV template mapping DHIS2 data elements to REDCap variable names."
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300 select-none"
+                    />
+                    {templateFile && (
+                      <button
+                        type="button"
+                        onClick={() => setTemplateFile(null)}
+                        className="text-xs text-slate-400 hover:text-slate-600"
+                      >
+                        Clear Template
+                      </button>
+                    )}
+                  </div>
+                  <FileDropzone
+                    accept=".csv"
+                    maxSize={50 * 1024 * 1024}
+                    value={templateFile}
+                    onChange={setTemplateFile}
+                  />
+                </div>
+              </div>
+            </div>
+          </FormSection>
+
+          {/* Advanced Endpoint & Token Overrides */}
+          <AdvancedOptionsPanel
+            title="Custom Endpoint & Token Overrides"
+            hint="Optional per-run overrides for DHIS2 source and REDCap API target credentials. Defaults to your Settings vault."
+            isOpen={showOverrides}
+            onToggle={setShowOverrides}
+            isModified={Boolean(customDhisUrl || customDhisUser || customDhisPass || customRedcapUrl || customRedcapToken)}
+            onReset={() => {
+              setCustomDhisUrl('');
+              setCustomDhisUser('');
+              setCustomDhisPass('');
+              setCustomRedcapUrl('');
+              setCustomRedcapToken('');
+            }}
+            summaryChips={[
+              {
+                label: 'DHIS2',
+                value: customDhisUrl || activeDhisConn?.base_url || 'Settings Vault',
+                modified: Boolean(customDhisUrl || customDhisUser || customDhisPass),
+              },
+              {
+                label: 'REDCap',
+                value: customRedcapUrl || redcapConn?.base_url || 'Settings Vault',
+                modified: Boolean(customRedcapUrl || customRedcapToken),
+              },
+            ]}
+          >
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                 <TextInput
                   label="Custom DHIS2 URL"
                   placeholder={activeDhisConn?.base_url || 'http://localhost:8080/dhis'}
@@ -434,6 +459,8 @@ const RedcapImportPage = () => {
                   value={customDhisPass}
                   onChange={(e) => setCustomDhisPass(e.target.value)}
                 />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
                 <TextInput
                   label="Custom REDCap API URL"
                   placeholder={redcapConn?.base_url || 'https://redcap.example.org/api/'}
@@ -448,8 +475,8 @@ const RedcapImportPage = () => {
                   onChange={(e) => setCustomRedcapToken(e.target.value)}
                 />
               </div>
-            )}
-          </div>
+            </div>
+          </AdvancedOptionsPanel>
 
           <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button

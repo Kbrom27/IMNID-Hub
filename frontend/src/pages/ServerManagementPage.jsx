@@ -4,11 +4,14 @@ import { Spinner } from '../ui';
 
 const ServerManagementIndex = lazy(() => import('./server-management/ServerManagementIndex'));
 const DbBackupPage = lazy(() => import('./server-management/DbBackupPage'));
+const DbRestorePage = lazy(() => import('./server-management/DbRestorePage'));
 
 const SUBPAGES = {
   'db-backup': DbBackupPage,
   backup: DbBackupPage,
   backups: DbBackupPage,
+  'db-restore': DbRestorePage,
+  restore: DbRestorePage,
 };
 
 const SubViewFallback = () => (

@@ -17,8 +17,6 @@ import {
   HardDrive,
   Globe,
   X,
-  ChevronDown,
-  ChevronUp,
   Clock,
 } from 'lucide-react';
 import {
@@ -29,10 +27,12 @@ import {
   TextInput,
   Select,
   Switch,
+  AdvancedOptionsPanel,
   JobPanel,
   ConfirmDialog,
   Badge,
   FieldLabel,
+  FormSection,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -303,13 +303,12 @@ const NcfNidSyncPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Target Instance Selection Header */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                DHIS2 Target Instance
-              </label>
+        <CardContent className="space-y-5">
+          {/* Step 1: Target Instance & Facility Scope */}
+          <FormSection
+            step="1"
+            title="DHIS2 Instance & Facility Scope"
+            action={
               <Button
                 variant="ghost"
                 size="sm"
@@ -321,28 +320,28 @@ const NcfNidSyncPage = () => {
               >
                 Reload Facilities
               </Button>
-            </div>
-
+            }
+          >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setDhis2Instance('dhis2_offline')}
                 className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
                   dhis2Instance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <HardDrive className="w-4 h-4 text-amber-500 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
                     <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
                       {offlineInfo?.effective_url || 'http://localhost:8080'}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -352,20 +351,20 @@ const NcfNidSyncPage = () => {
                 onClick={() => setDhis2Instance('dhis2_online')}
                 className={`p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
                   dhis2Instance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-semibold text-xs text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
                     <span className="font-mono text-[10px] text-slate-500 truncate block max-w-[220px]">
                       {onlineInfo?.effective_url || 'https://central.dhis2.org'}
                     </span>
                   </div>
                 </div>
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
                   {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
                 </span>
               </button>
@@ -385,29 +384,23 @@ const NcfNidSyncPage = () => {
                 <span>{connState.error}</span>
               </div>
             ) : null}
-          </div>
 
-          {/* Program Transformation Banner */}
-          <div className="p-3 rounded-lg bg-slate-50/70 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
-              <span className="font-semibold">{NCF_PROGRAM_NAME}</span>
-              <ArrowRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-              <span className="font-semibold">{NID_PROGRAM_NAME}</span>
+            {/* Program Transformation Banner */}
+            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
+                <span className="font-semibold">{NCF_PROGRAM_NAME}</span>
+                <ArrowRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span className="font-semibold">{NID_PROGRAM_NAME}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 font-mono">
+                Key: Record ID (Xam97lYmJB7 ↔ UGwDTPoObkT)
+              </div>
             </div>
-            <div className="text-[11px] text-slate-500 font-mono">
-              Key: Record ID (Xam97lYmJB7 ↔ UGwDTPoObkT)
-            </div>
-          </div>
 
-          {/* Scope & Facility Filters */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <FieldLabel
-              label="Facility Scope"
-              tooltip="Run NCF-to-NID sync for all accessible facilities or focus on one specific facility."
-            />
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className={`grid grid-cols-1 ${orgMode === 'SPECIFIC' ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 items-start`}>
               <Select
                 label="Organization Unit Scope"
+                tooltip={`Run ${NCF_PROGRAM_NAME} → ${NID_PROGRAM_NAME} sync for all accessible facilities or focus on one specific facility.`}
                 value={orgMode}
                 onChange={(e) => setOrgMode(e.target.value)}
                 options={[
@@ -415,6 +408,18 @@ const NcfNidSyncPage = () => {
                   { value: 'SPECIFIC', label: 'Specific Organization Unit' },
                 ]}
               />
+
+              {orgMode === 'ALL' && (
+                <div className="md:pt-6">
+                  <Switch
+                    id="verbose_toggle"
+                    label="Verbose Diagnostic Logging"
+                    tooltip="Stream detailed field-by-field transformation traces into the job log."
+                    checked={verbose}
+                    onChange={setVerbose}
+                  />
+                </div>
+              )}
 
               {orgMode === 'SPECIFIC' && (
                 <TextInput
@@ -440,138 +445,131 @@ const NcfNidSyncPage = () => {
               )}
 
               {orgMode === 'SPECIFIC' && (
-                <div className="md:col-span-2">
-                  <Select
-                    label={`Target Facility (${filteredOrgUnits.length} available)`}
-                    value={selectedOu}
-                    onChange={(e) => setSelectedOu(e.target.value)}
-                    options={
-                      filteredOrgUnits.length > 0
-                        ? [
-                            { value: '', label: '— Select a facility —' },
-                            ...filteredOrgUnits.map((o) => ({
-                              value: o.id,
-                              label: `${o.display || o.displayName || o.name} (${o.id})`,
-                            })),
-                          ]
-                        : [
-                            {
-                              value: '',
-                              label: connecting ? 'Loading facilities...' : 'No matching facilities found',
-                            },
-                          ]
-                    }
-                  />
-                </div>
+                <Select
+                  label={`Target Facility (${filteredOrgUnits.length} available)`}
+                  value={selectedOu}
+                  onChange={(e) => setSelectedOu(e.target.value)}
+                  options={
+                    filteredOrgUnits.length > 0
+                      ? [
+                          { value: '', label: '— Select a facility —' },
+                          ...filteredOrgUnits.map((o) => ({
+                            value: o.id,
+                            label: `${o.display || o.displayName || o.name} (${o.id})`,
+                          })),
+                        ]
+                      : [
+                          {
+                            value: '',
+                            label: connecting ? 'Loading facilities...' : 'No matching facilities found',
+                          },
+                        ]
+                  }
+                />
               )}
             </div>
-          </div>
+          </FormSection>
 
-          {/* Date Range Filtering */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-              <FieldLabel
-                label="Enrollment Dates"
-                leadingIcon={<Calendar className="w-3.5 h-3.5 text-teal-600" />}
-                tooltip="Optional enrollment date window to limit which NICU patient records are synced."
-              />
-              <div className="flex items-center gap-1 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('all')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  All Time
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('last30')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  Last 30 Days
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('month')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  This Month
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyDatePreset('year')}
-                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  This Year
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Step 2: Enrollment Date Range */}
+          <FormSection
+            step="2"
+            title="Enrollment Date Range"
+            icon={<Calendar className="w-3.5 h-3.5" />}
+            action={
+              <>
+                <span className="text-slate-400 text-[11px] font-medium">Presets:</span>
+                {['all', 'last30', 'month', 'year'].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => applyDatePreset(p)}
+                    className="px-2 py-0.5 rounded text-[11px] bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition cursor-pointer"
+                  >
+                    {p === 'all' ? 'All Time' : p === 'last30' ? 'Last 30 Days' : p === 'month' ? 'This Month' : 'This Year'}
+                  </button>
+                ))}
+              </>
+            }
+          >
+            <div className={`grid grid-cols-1 ${orgMode === 'SPECIFIC' ? 'md:grid-cols-3' : 'sm:grid-cols-2'} gap-4 items-start`}>
               <TextInput
                 type="date"
                 label="Start Date"
+                tooltip="Optional earliest enrollment date to include."
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
               />
               <TextInput
                 type="date"
                 label="End Date"
+                tooltip="Optional latest enrollment date to include."
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
               />
-            </div>
-          </div>
-
-          {/* Options & Overrides */}
-          <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <Switch
-              id="verbose_toggle"
-              label="Verbose Diagnostic Logging"
-              helperText="Stream detailed field-by-field transformation traces into the job log"
-              checked={verbose}
-              onChange={setVerbose}
-            />
-
-            {/* Overrides Accordion */}
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={() => setShowOverrides(!showOverrides)}
-                className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
-              >
-                {showOverrides ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                <span>Advanced: Custom DHIS2 Endpoint Overrides</span>
-              </button>
-
-              {showOverrides && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3">
-                  <TextInput
-                    label="Custom DHIS2 URL"
-                    placeholder={activeDhisConn?.base_url || 'http://localhost:8080'}
-                    value={customUrl}
-                    onChange={(e) => setCustomUrl(e.target.value)}
-                  />
-                  <TextInput
-                    label="Custom DHIS2 Username"
-                    placeholder={activeDhisConn?.username || 'admin'}
-                    value={customUser}
-                    onChange={(e) => setCustomUser(e.target.value)}
-                  />
-                  <TextInput
-                    type="password"
-                    label="Custom DHIS2 Password"
-                    placeholder="••••••••"
-                    value={customPass}
-                    onChange={(e) => setCustomPass(e.target.value)}
+              {orgMode === 'SPECIFIC' && (
+                <div className="md:pt-6">
+                  <Switch
+                    id="verbose_toggle"
+                    label="Verbose Diagnostic Logging"
+                    tooltip="Stream detailed field-by-field transformation traces into the job log."
+                    checked={verbose}
+                    onChange={setVerbose}
                   />
                 </div>
               )}
             </div>
-          </div>
+          </FormSection>
+
+          {/* Overrides */}
+          <AdvancedOptionsPanel
+            title="Custom DHIS2 Endpoint Overrides"
+            hint="Optional per-run DHIS2 URL and credentials override. Uses your Settings vault connection by default."
+            isOpen={showOverrides}
+            onToggle={setShowOverrides}
+            isModified={Boolean(customUrl || customUser || customPass)}
+            onReset={() => {
+              setCustomUrl('');
+              setCustomUser('');
+              setCustomPass('');
+            }}
+            summaryChips={[
+              {
+                label: 'DHIS2 URL',
+                value: customUrl || activeDhisConn?.base_url || 'Settings Vault',
+                modified: Boolean(customUrl),
+              },
+              {
+                label: 'Username',
+                value: customUser || activeDhisConn?.username || 'Saved',
+                modified: Boolean(customUser || customPass),
+              },
+            ]}
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <TextInput
+                label="Custom DHIS2 URL"
+                placeholder={activeDhisConn?.base_url || 'http://localhost:8080'}
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+              />
+              <TextInput
+                label="Custom DHIS2 Username"
+                placeholder={activeDhisConn?.username || 'admin'}
+                value={customUser}
+                onChange={(e) => setCustomUser(e.target.value)}
+              />
+              <TextInput
+                type="password"
+                label="Custom DHIS2 Password"
+                placeholder="••••••••"
+                value={customPass}
+                onChange={(e) => setCustomPass(e.target.value)}
+              />
+            </div>
+          </AdvancedOptionsPanel>
 
           {/* Action Buttons Centered */}
-          <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center justify-center gap-3 pt-2">
             <Button
               variant="secondary"
               icon={<Eye className="w-4 h-4 mr-1.5 text-slate-600" />}

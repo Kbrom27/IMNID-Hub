@@ -31,7 +31,8 @@ const NAV_LABEL_KEYS = {
   'Concepts & Forms': 'nav.conceptsForms',
   'Reporting': 'nav.reporting',
   'Server Management': 'nav.serverManagement',
-  'OpenMRS 3 Database Backup': 'nav.dbBackup',
+  'Database Backup': 'nav.dbBackup',
+  'Database Restore': 'nav.dbRestore',
   'Dashboard': 'nav.dashboard',
   'Job Monitor': 'nav.jobMonitor',
   'SmartCare to OpenMRS 3': 'nav.smartcare',
@@ -161,9 +162,10 @@ const NAV_GROUPS = [
         label: 'Server Management',
         icon: Server,
         moduleKey: 'server_management',
-        badgeCount: 1,
+        badgeCount: 2,
         subItems: [
-          { label: 'OpenMRS 3 Database Backup', to: '/server-management/db-backup' },
+          { label: 'Database Backup', to: '/server-management/db-backup' },
+          { label: 'Database Restore', to: '/server-management/db-restore' },
         ],
       },
     ],
@@ -269,7 +271,7 @@ export const Sidebar = ({
   // Persistent expanded groups: auto-opens active group without shutting user-expanded groups
   const [openGroups, setOpenGroups] = useState(() => {
     const initial = new Set();
-    ['/data-management', '/interop', '/concepts', '/hmis'].forEach((prefix) => {
+    ['/data-management', '/interop', '/concepts', '/hmis', '/server-management'].forEach((prefix) => {
       if (location.pathname.startsWith(prefix)) initial.add(prefix);
     });
     return initial;
@@ -393,7 +395,7 @@ export const Sidebar = ({
   // Ensure active route's group expands without collapsing other sections user opened
   useEffect(() => {
     const current = location.pathname;
-    const match = ['/data-management', '/interop', '/concepts', '/hmis'].find((p) =>
+    const match = ['/data-management', '/interop', '/concepts', '/hmis', '/server-management'].find((p) =>
       current.startsWith(p)
     );
     if (match) {

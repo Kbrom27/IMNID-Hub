@@ -33,7 +33,7 @@ const Button = React.forwardRef(
 
     const sizes = {
       sm: 'px-3 py-1.5 text-xs gap-1.5 min-h-[34px] rounded-lg',
-      md: 'px-4 py-2.5 text-sm gap-2 min-h-[40px] rounded-xl',
+      md: 'px-4 py-2.5 text-sm gap-2 min-h-[42px] rounded-xl',
       lg: 'px-6 py-3 text-base font-bold gap-2.5 min-h-[48px] rounded-xl',
     };
 
@@ -70,7 +70,9 @@ const Button = React.forwardRef(
         ) : (
           icon && <span className="flex-shrink-0 flex items-center">{icon}</span>
         )}
-        <span className="truncate">{children}</span>
+        {children !== undefined && children !== null && children !== '' && (
+          <span className="truncate">{children}</span>
+        )}
       </button>
     );
   },

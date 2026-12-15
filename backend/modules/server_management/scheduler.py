@@ -25,9 +25,12 @@ from backend.modules.server_management.service import (
     DEFAULT_BACKUP_DIR,
     DEFAULT_FILENAME_PREFIX,
     format_bytes,
+    normalize_deployment_type,
+    normalize_emr_system,
     normalize_file_format,
     normalize_target_mode,
     resolve_backup_directory,
+    resolve_ssh_credentials,
     run_openmrs_backup_worker,
     sanitize_filename_prefix,
 )
@@ -89,9 +92,15 @@ def _row_to_schedule(row, *, include_secrets: bool = False) -> Dict[str, Any]:
     enc_db_pw = str(d.pop("encrypted_db_password", "") or "")
     enc_ssh_pw = str(d.pop("encrypted_ssh_password", "") or "")
 
+    d["emr_system"] = normalize_emr_system(d.get("emr_system"))
+    d["deployment_type"] = normalize_deployment_type(d.get("deployment_type"), d["emr_system"])
     d["target_mode"] = normalize_target_mode(d.get("target_mode"))
+    d["use_vault_ssh"] = bool(d.get("use_vault_ssh", 0))
     d["file_format"] = normalize_file_format(d.get("file_format"))
-    d["filename_prefix"] = sanitize_filename_prefix(d.get("filename_prefix") or DEFAULT_FILENAME_PREFIX)
+    d["filename_prefix"] = sanitize_filename_prefix(
+        d.get("filename_prefix") or DEFAULT_FILENAME_PREFIX,
+        emr_system=d["emr_system"],
+    )
     d["output_dir"] = str(d.get("output_dir") or DEFAULT_BACKUP_DIR).strip() or DEFAULT_BACKUP_DIR
     d["ssh_port"] = int(d.get("ssh_port") or 22)
     d["ssh_use_sudo"] = bool(d.get("ssh_use_sudo", 0))
@@ -142,7 +151,10 @@ def get_backup_schedule(schedule_id: str, *, include_secrets: bool = False) -> O
 def create_backup_schedule(
     *,
     name: str,
+    emr_system: str = "openmrs3",
+    deployment_type: str = "auto",
     target_mode: str = "local",
+    use_vault_ssh: bool = False,
     container_name: str = "",
     project_dir: str = "",
     db_name: str = "openmrs",
@@ -167,13 +179,27 @@ def create_backup_schedule(
         raise ValueError("Schedule name is required.")
 
     clean_cron = validate_cron_expr(cron_expr)
+    emr = normalize_emr_system(emr_system)
+    dep = normalize_deployment_type(deployment_type, emr)
     mode = normalize_target_mode(target_mode)
     fmt = normalize_file_format(file_format)
-    prefix = sanitize_filename_prefix(filename_prefix)
+    prefix = sanitize_filename_prefix(filename_prefix, emr_system=emr)
     clean_out = str(resolve_backup_directory(output_dir))
 
-    if mode == "ssh" and (not str(ssh_host or "").strip() or not str(ssh_username or "").strip()):
-        raise ValueError("SSH host and username are required when target mode is Remote SSH.")
+    if mode == "ssh":
+        eff_host, _, eff_user, _ = resolve_ssh_credentials(
+            emr_system=emr,
+            use_vault_ssh=use_vault_ssh,
+            ssh_host=ssh_host,
+            ssh_port=ssh_port,
+            ssh_username=ssh_username,
+            ssh_password=ssh_password,
+        )
+        if not eff_host or not eff_user:
+            raise ValueError(
+                "SSH host and username are required when target mode is Remote SSH "
+                "(or configure Bahmni Server SSH in Settings)."
+            )
 
     sid = str(uuid.uuid4())[:12]
     now = get_local_now().isoformat()
@@ -184,16 +210,20 @@ def create_backup_schedule(
     conn.execute(
         """
         INSERT INTO db_backup_schedules (
-            id, name, target_mode, container_name, project_dir, db_name, db_user,
+            id, name, emr_system, deployment_type, target_mode, use_vault_ssh,
+            container_name, project_dir, db_name, db_user,
             encrypted_db_password, ssh_host, ssh_port, ssh_username, encrypted_ssh_password,
             ssh_use_sudo, output_dir, filename_prefix, file_format, retention_count,
             catch_up_missed, cron_expr, enabled, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             sid,
             clean_name,
+            emr,
+            dep,
             mode,
+            1 if use_vault_ssh else 0,
             str(container_name or "").strip(),
             str(project_dir or "").strip(),
             str(db_name or "openmrs").strip() or "openmrs",
@@ -231,9 +261,12 @@ def update_backup_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optiona
         raise ValueError("Schedule name cannot be empty.")
 
     cron_expr = validate_cron_expr(updates.get("cron_expr", existing["cron_expr"]))
+    emr = normalize_emr_system(updates.get("emr_system", existing.get("emr_system", "openmrs3")))
+    dep = normalize_deployment_type(updates.get("deployment_type", existing.get("deployment_type", "auto")), emr)
     mode = normalize_target_mode(updates.get("target_mode", existing["target_mode"]))
+    use_vault_ssh = bool(updates.get("use_vault_ssh", existing.get("use_vault_ssh", False)))
     fmt = normalize_file_format(updates.get("file_format", existing["file_format"]))
-    prefix = sanitize_filename_prefix(updates.get("filename_prefix", existing["filename_prefix"]))
+    prefix = sanitize_filename_prefix(updates.get("filename_prefix", existing["filename_prefix"]), emr_system=emr)
     if "output_dir" in updates and updates["output_dir"] is not None:
         output_dir = str(resolve_backup_directory(updates["output_dir"]))
     else:
@@ -241,8 +274,16 @@ def update_backup_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optiona
     ssh_host = str(updates.get("ssh_host", existing.get("ssh_host") or "")).strip()
     ssh_username = str(updates.get("ssh_username", existing.get("ssh_username") or "")).strip()
 
-    if mode == "ssh" and (not ssh_host or not ssh_username):
-        raise ValueError("SSH host and username are required when target mode is Remote SSH.")
+    if mode == "ssh":
+        eff_host, _, eff_user, _ = resolve_ssh_credentials(
+            emr_system=emr,
+            use_vault_ssh=use_vault_ssh,
+            ssh_host=ssh_host,
+            ssh_port=int(updates.get("ssh_port", existing.get("ssh_port") or 22) or 22),
+            ssh_username=ssh_username,
+        )
+        if not eff_host or not eff_user:
+            raise ValueError("SSH host and username are required when target mode is Remote SSH.")
 
     clear_db_creds = bool(updates.get("clear_db_credentials", False))
     if clear_db_creds:
@@ -267,7 +308,8 @@ def update_backup_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optiona
     conn.execute(
         """
         UPDATE db_backup_schedules
-        SET name = ?, target_mode = ?, container_name = ?, project_dir = ?,
+        SET name = ?, emr_system = ?, deployment_type = ?, target_mode = ?, use_vault_ssh = ?,
+            container_name = ?, project_dir = ?,
             db_name = ?, db_user = ?, encrypted_db_password = ?,
             ssh_host = ?, ssh_port = ?, ssh_username = ?, encrypted_ssh_password = ?,
             ssh_use_sudo = ?, output_dir = ?, filename_prefix = ?, file_format = ?,
@@ -276,7 +318,10 @@ def update_backup_schedule(schedule_id: str, updates: Dict[str, Any]) -> Optiona
         """,
         (
             name,
+            emr,
+            dep,
             mode,
+            1 if use_vault_ssh else 0,
             str(updates.get("container_name", existing.get("container_name") or "")).strip(),
             str(updates.get("project_dir", existing.get("project_dir") or "")).strip(),
             str(updates.get("db_name", existing.get("db_name") or "openmrs")).strip() or "openmrs",
@@ -374,12 +419,17 @@ def trigger_backup_schedule_now(
             pass
 
     tag = "[Catch-Up Backup]" if triggered_by == "catch_up" else "[Scheduled Backup]"
+    emr = normalize_emr_system(sched.get("emr_system", "openmrs3"))
+    job_type = "bahmni_db_backup" if emr == "bahmni" else "openmrs3_db_backup"
     job = job_engine.submit_job(
-        job_type="openmrs3_db_backup",
-        description=f"{tag} {sched['name']} (.{sched['file_format']} -> {sched['output_dir']})",
+        job_type=job_type,
+        description=f"{tag} {sched['name']} ({emr.upper()}, .{sched['file_format']} -> {sched['output_dir']})",
         module="server_management",
         worker_fn=run_openmrs_backup_worker,
+        emr_system=emr,
+        deployment_type=sched.get("deployment_type") or "auto",
         target_mode=sched["target_mode"],
+        use_vault_ssh=bool(sched.get("use_vault_ssh", False)),
         container_name=sched.get("container_name") or "",
         project_dir=sched.get("project_dir") or "",
         db_name=sched.get("db_name") or "openmrs",

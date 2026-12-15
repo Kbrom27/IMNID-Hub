@@ -14,6 +14,7 @@ import {
   Button,
   Select,
   DateInput,
+  FormSection,
   JobPanel,
   FileDropzone,
 } from '../../ui';
@@ -155,16 +156,16 @@ const HmisNchReportPage = () => {
   };
 
   const renderPeriodSelector = () => (
-    <div className="space-y-2 p-3 bg-slate-50/70 dark:bg-slate-900/50 rounded-xl border border-slate-200/80 dark:border-slate-800">
-      <div className="flex items-center justify-between pb-1">
-        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-          Period Selection
-        </label>
-        <div className="flex items-center gap-1 bg-slate-200/60 dark:bg-slate-800 p-0.5 rounded-lg text-xs font-medium">
+    <FormSection
+      step="2"
+      title="Reporting Period"
+      icon={<Calendar className="w-3.5 h-3.5" />}
+      action={
+        <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-lg text-xs font-medium">
           <button
             type="button"
             onClick={() => setPeriodType('reporting')}
-            className={`px-3 py-1 rounded-md transition-all ${
+            className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
               periodType === 'reporting'
                 ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -175,7 +176,7 @@ const HmisNchReportPage = () => {
           <button
             type="button"
             onClick={() => setPeriodType('custom')}
-            className={`px-3 py-1 rounded-md transition-all ${
+            className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
               periodType === 'custom'
                 ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -184,10 +185,10 @@ const HmisNchReportPage = () => {
             Custom Period (Date Range)
           </button>
         </div>
-      </div>
-
+      }
+    >
       {periodType === 'reporting' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
           <Select
             label="Ethiopian Year"
             value={ethYear}
@@ -206,7 +207,7 @@ const HmisNchReportPage = () => {
               value: m.val,
             }))}
           />
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-lg text-xs">
+          <div className="min-h-[42px] flex items-center gap-2.5 px-3.5 py-2 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-xl text-xs">
             <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400 flex-shrink-0" />
             <div className="truncate">
               <span className="font-bold text-teal-900 dark:text-teal-200">
@@ -219,7 +220,7 @@ const HmisNchReportPage = () => {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
           <DateInput
             label="Start Date"
             value={customStartDate}
@@ -230,7 +231,7 @@ const HmisNchReportPage = () => {
             value={customEndDate}
             onChange={(e) => setCustomEndDate(e.target.value)}
           />
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-lg text-xs">
+          <div className="min-h-[42px] flex items-center gap-2.5 px-3.5 py-2 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-xl text-xs">
             <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400 flex-shrink-0" />
             <div className="truncate">
               <span className="font-bold text-teal-900 dark:text-teal-200">
@@ -243,7 +244,7 @@ const HmisNchReportPage = () => {
           </div>
         </div>
       )}
-    </div>
+    </FormSection>
   );
 
   const handleCsvSelect = async (file) => {
@@ -286,25 +287,26 @@ const HmisNchReportPage = () => {
       {/* DHIS2 Tracker Form */}
       {sourceTab === 'dhis2' && (
         <Card>
-          <CardContent className="space-y-4">
-            <HmisConnectionCard
-              type="dhis2"
-              selectedSystem={dhis2System}
-              onSystemChange={setDhis2System}
-            />
+          <CardContent className="space-y-5">
+            <FormSection step="1" title="Data Source & Facility Scope">
+              <HmisConnectionCard
+                type="dhis2"
+                selectedSystem={dhis2System}
+                onSystemChange={setDhis2System}
+              />
+              <Dhis2OrgUnitSelect
+                system={dhis2System}
+                value={facility}
+                onChange={setFacility}
+                ouMode={ouMode}
+                onOuModeChange={setOuMode}
+                label="Target Org Unit"
+              />
+            </FormSection>
 
             {renderPeriodSelector()}
 
-            <Dhis2OrgUnitSelect
-              system={dhis2System}
-              value={facility}
-              onChange={setFacility}
-              ouMode={ouMode}
-              onOuModeChange={setOuMode}
-              label="Target Org Unit"
-            />
-
-            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col items-center gap-1.5 pt-2">
               <Button
                 variant="primary"
                 onClick={handleRunDhis2Report}
@@ -324,63 +326,64 @@ const HmisNchReportPage = () => {
       {/* OpenMRS 3 Form */}
       {sourceTab === 'openmrs' && (
         <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-sm">OpenMRS 3 Neonatal Health Extraction</CardTitle>
-              <div className="inline-flex rounded-md p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
-                <button
-                  type="button"
-                  onClick={() => setOpenmrsMode('live')}
-                  className={`px-2.5 py-1 rounded transition-colors ${
-                    openmrsMode === 'live'
-                      ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  Live Server
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOpenmrsMode('csv')}
-                  className={`px-2.5 py-1 rounded transition-colors ${
-                    openmrsMode === 'csv'
-                      ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  CSV Upload
-                </button>
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="space-y-4 pt-0">
-            {openmrsMode === 'live' ? (
-              <div className="space-y-3">
+          <CardContent className="space-y-5">
+            <FormSection
+              step="1"
+              title="OpenMRS 3 Neonatal Health Source"
+              action={
+                <div className="inline-flex rounded-md p-0.5 bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setOpenmrsMode('live')}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      openmrsMode === 'live'
+                        ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    Live Server
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOpenmrsMode('csv')}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      openmrsMode === 'csv'
+                        ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    CSV Upload
+                  </button>
+                </div>
+              }
+            >
+              {openmrsMode === 'live' ? (
                 <HmisConnectionCard type="openmrs" />
-                {renderPeriodSelector()}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <FileDropzone
-                  label="OpenMRS NICU CSV"
-                  tooltip="Upload the NICU encounters CSV exported from OpenMRS."
-                  accept=".csv"
-                  onFileSelect={handleCsvSelect}
-                />
-                {openmrsCsvFile && (
-                  <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
-                    <span className="font-medium truncate">{openmrsCsvFile.name}</span>
-                    <span className="text-teal-600/70">
-                      {(openmrsCsvFile.size / 1024).toFixed(1)} KB
-                    </span>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-2">
+                    <FileDropzone
+                      label="OpenMRS NICU CSV"
+                      tooltip="Upload the NICU encounters CSV exported from OpenMRS."
+                      accept=".csv"
+                      onFileSelect={handleCsvSelect}
+                    />
+                    {openmrsCsvFile && (
+                      <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
+                        <span className="font-medium truncate">{openmrsCsvFile.name}</span>
+                        <span className="text-teal-600/70">
+                          {(openmrsCsvFile.size / 1024).toFixed(1)} KB
+                        </span>
+                      </div>
+                    )}
                   </div>
-                )}
-                {renderPeriodSelector()}
-              </div>
-            )}
+                </div>
+              )}
+            </FormSection>
 
-            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            {renderPeriodSelector()}
+
+            <div className="flex flex-col items-center gap-1.5 pt-2">
               <Button
                 variant="primary"
                 onClick={handleRunOpenmrsReport}
@@ -400,68 +403,73 @@ const HmisNchReportPage = () => {
       {/* Bahmni Form */}
       {sourceTab === 'bahmni' && (
         <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-sm">Bahmni Neonatal Health Extraction</CardTitle>
-              <div className="inline-flex rounded-md p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
-                <button
-                  type="button"
-                  onClick={() => setBahmniMode('live')}
-                  className={`px-2.5 py-1 rounded transition-colors ${
-                    bahmniMode === 'live'
-                      ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  Live Server
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBahmniMode('csv')}
-                  className={`px-2.5 py-1 rounded transition-colors ${
-                    bahmniMode === 'csv'
-                      ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  CSV Upload
-                </button>
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="space-y-4 pt-0">
-            {bahmniMode === 'live' ? (
-              <div className="space-y-3">
-                <HmisConnectionCard type="bahmni" />
-                <BahmniVisitTypeSelect
-                  value={bahmniVisitType}
-                  onChange={setBahmniVisitType}
-                  defaultType="NICU"
-                />
-                {renderPeriodSelector()}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <FileDropzone
-                  label="Bahmni NICU CSV"
-                  tooltip="Upload the NICU encounters CSV exported from Bahmni."
-                  accept=".csv"
-                  onFileSelect={handleBahmniCsvSelect}
-                />
-                {bahmniCsvFile && (
-                  <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
-                    <span className="font-medium truncate">{bahmniCsvFile.name}</span>
-                    <span className="text-teal-600/70">
-                      {(bahmniCsvFile.size / 1024).toFixed(1)} KB
-                    </span>
+          <CardContent className="space-y-5">
+            <FormSection
+              step="1"
+              title="Bahmni Neonatal Health Source"
+              action={
+                <div className="inline-flex rounded-md p-0.5 bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setBahmniMode('live')}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      bahmniMode === 'live'
+                        ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    Live Server
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBahmniMode('csv')}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      bahmniMode === 'csv'
+                        ? 'bg-white dark:bg-slate-700 text-teal-700 dark:text-teal-300 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    CSV Upload
+                  </button>
+                </div>
+              }
+            >
+              {bahmniMode === 'live' ? (
+                <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+                  <div className="xl:col-span-2">
+                    <HmisConnectionCard type="bahmni" />
                   </div>
-                )}
-                {renderPeriodSelector()}
-              </div>
-            )}
+                  <BahmniVisitTypeSelect
+                    value={bahmniVisitType}
+                    onChange={setBahmniVisitType}
+                    defaultType="NICU"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-2">
+                    <FileDropzone
+                      label="Bahmni NICU CSV"
+                      tooltip="Upload the NICU encounters CSV exported from Bahmni."
+                      accept=".csv"
+                      onFileSelect={handleBahmniCsvSelect}
+                    />
+                    {bahmniCsvFile && (
+                      <div className="px-3 py-2 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-lg text-xs flex items-center justify-between text-teal-800 dark:text-teal-200">
+                        <span className="font-medium truncate">{bahmniCsvFile.name}</span>
+                        <span className="text-teal-600/70">
+                          {(bahmniCsvFile.size / 1024).toFixed(1)} KB
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </FormSection>
 
-            <div className="flex flex-col items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            {renderPeriodSelector()}
+
+            <div className="flex flex-col items-center gap-1.5 pt-2">
               <Button
                 variant="primary"
                 onClick={handleRunBahmniReport}

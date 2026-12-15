@@ -23,10 +23,9 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
       <div className="flex items-center justify-between">
         <FieldLabel
           label="DHIS2 Destination Instance"
-          tooltip="Select whether to send synced records to the Online central DHIS2 server or your local Offline DHIS2 instance."
-          className="[&_label]:uppercase [&_label]:tracking-wider [&_label]:font-bold"
+          tooltip="Select whether to send synced records to the Online central DHIS2 server or your local Offline DHIS2 instance (using saved Vault credentials)."
+          className="text-xs uppercase tracking-wider font-bold text-slate-700 dark:text-slate-300 select-none"
         />
-        <span className="text-[11px] text-slate-500">Using Vault Credentials</span>
       </div>
       <div role="radiogroup" aria-label="DHIS2 Destination Instance" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div
@@ -46,11 +45,11 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
             checked={target === 'online'}
             onChange={() => setTarget('online')}
           />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
               Online DHIS2 (Central)
             </span>
-            <span className="text-[11px] text-slate-500 font-mono block truncate max-w-[240px] mt-0.5">
+            <span className="text-[11px] text-slate-500 font-mono block truncate mt-0.5">
               {onlineUrl || 'Not configured in Settings'}
             </span>
             {onlineUrl ? (
@@ -82,11 +81,11 @@ export const Dhis2TargetSelector = ({ target, setTarget, vaultConns = {} }) => {
             checked={target === 'offline'}
             onChange={() => setTarget('offline')}
           />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
               Offline DHIS2 (Local)
             </span>
-            <span className="text-[11px] text-slate-500 font-mono block truncate max-w-[240px] mt-0.5">
+            <span className="text-[11px] text-slate-500 font-mono block truncate mt-0.5">
               {offlineUrl || 'Not configured in Settings'}
             </span>
             {offlineUrl ? (

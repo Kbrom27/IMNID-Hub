@@ -334,18 +334,52 @@ export const Dhis2OrgUnitSelect = ({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        <label className="block text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-          <MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-          {label}
-        </label>
+      <div className={`grid grid-cols-1 ${onOuModeChange ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3 items-end`}>
+        <div className="space-y-1.5">
+          <FieldLabel
+            label={label}
+            leadingIcon={<MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400" />}
+            tooltip="Search facilities by name or DHIS2 UID, then pick the target organization unit."
+          />
+          <div className="relative">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Type to filter facilities..."
+              className="w-full h-[42px] pl-9 pr-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200/90 dark:border-slate-700/90 rounded-xl text-sm text-slate-900 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
+            />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <FieldLabel label={`Organization Unit (${filtered.length})`} />
+          <select
+            value={selectedOu ? selectedOu.id : (value || '')}
+            onChange={(e) => onChange(e.target.value)}
+            disabled={loading}
+            className="w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
+          >
+            <option value="">All Accessible Units ({orgUnits.length} loaded)</option>
+            {filtered.map((ou) => (
+              <option key={ou.id} value={ou.id}>
+                {ou.name} {ou.level ? `(L${ou.level})` : ''} ({ou.id})
+              </option>
+            ))}
+          </select>
+        </div>
+
         {onOuModeChange && (
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-500 dark:text-slate-400 font-semibold">Mode:</span>
+          <div className="space-y-1.5">
+            <FieldLabel
+              label="Scope Mode"
+              tooltip="Descendants includes child facilities under the selected unit; Selected Only restricts to the exact chosen unit."
+            />
             <select
               value={ouMode || 'DESCENDANTS'}
               onChange={(e) => onOuModeChange(e.target.value)}
-              className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md text-xs font-semibold text-slate-700 dark:text-slate-300"
+              className="w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
             >
               <option value="DESCENDANTS">Descendants</option>
               <option value="SELECTED">Selected Only</option>
@@ -353,33 +387,6 @@ export const Dhis2OrgUnitSelect = ({
             </select>
           </div>
         )}
-      </div>
-
-      <div className="space-y-1.5">
-        <div className="relative">
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Type to filter facilities..."
-            className="w-full pl-9 pr-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
-          />
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-        </div>
-
-        <select
-          value={selectedOu ? selectedOu.id : (value || '')}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={loading}
-          className="w-full py-2.5 px-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors"
-        >
-          <option value="">All Accessible Units ({orgUnits.length} loaded)</option>
-          {filtered.map((ou) => (
-            <option key={ou.id} value={ou.id}>
-              {ou.name} {ou.level ? `(L${ou.level})` : ''} ({ou.id})
-            </option>
-          ))}
-        </select>
       </div>
     </div>
   );
@@ -496,16 +503,17 @@ export const BahmniVisitTypeSelect = ({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-          <Calendar className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-          {label}
-        </label>
+      <div className="flex items-center justify-between gap-2 min-h-[20px]">
+        <FieldLabel
+          label={label}
+          leadingIcon={<Calendar className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />}
+          tooltip="Select the Bahmni visit type for HMIS extraction."
+        />
         <button
           type="button"
           onClick={fetchTypes}
           disabled={loading}
-          className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
+          className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
         >
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
           Reload
@@ -515,7 +523,7 @@ export const BahmniVisitTypeSelect = ({
         value={value || defaultType}
         onChange={(e) => onChange(e.target.value)}
         disabled={loading}
-        className="w-full py-2 px-3 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition-colors"
+        className="w-full h-[42px] px-3.5 bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/90 hover:border-slate-300 dark:hover:border-slate-600 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
       >
         {types.length === 0 ? (
           <option value={value || defaultType}>{value || defaultType} (Default)</option>
@@ -644,7 +652,7 @@ export const MohDataElementSelect = ({
   }, [system, search, authHeader]);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <FieldLabel
           label={label}
@@ -654,22 +662,22 @@ export const MohDataElementSelect = ({
         {loading && <span className="text-xs text-teal-600 dark:text-teal-400 animate-pulse font-medium">Searching...</span>}
       </div>
 
-      <div className="space-y-2">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
         <div className="relative">
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search data elements in DHIS2..."
-            className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
+            className="w-full h-[42px] pl-9 pr-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200/90 dark:border-slate-700/90 rounded-xl text-sm text-slate-900 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
           />
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
 
         <select
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full py-2.5 px-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500 transition-colors"
+          className="w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
         >
           {value && !elements.find((el) => el.id === value) && (
             <option value={value}>{value} (Selected UID)</option>
@@ -751,14 +759,14 @@ export const MappingFileSelect = ({
   };
 
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between">
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 min-h-[20px]">
         <FieldLabel
           label={label}
           leadingIcon={<FileSpreadsheet className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />}
           tooltip="Spreadsheet mapping IMNID health facilities to DHIS2 MOH organisation units."
         />
-        <label className="text-xs text-teal-600 dark:text-teal-400 hover:underline cursor-pointer font-medium">
+        <label className="text-xs text-teal-600 dark:text-teal-400 hover:underline cursor-pointer font-medium shrink-0">
           {uploading ? 'Uploading...' : '+ Upload Custom'}
           <input
             type="file"
@@ -774,7 +782,7 @@ export const MappingFileSelect = ({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={loading || uploading}
-        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
+        className="w-full h-[42px] px-3.5 bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/90 hover:border-slate-300 dark:hover:border-slate-600 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
       >
         {files.length === 0 ? (
           <option value={value || 'Maternal aggregate.xlsx'}>Maternal aggregate.xlsx (Default)</option>

@@ -10,6 +10,7 @@ import {
   DateInput,
   JobPanel,
   DirectoryPicker,
+  FormSection,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -193,186 +194,200 @@ const DataExportPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          {/* Source Instance Selector */}
-          <div className="space-y-2">
-            <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-              Source DHIS2 Instance
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setSourceInstance('dhis2_offline')}
-                className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all ${
-                  sourceInstance === 'dhis2_offline'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Laptop className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <div>
-                    <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
-                    <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
-                      {offlineInfo?.effective_url || 'http://localhost:8080'}
-                    </span>
+        <CardContent className="space-y-4">
+          <FormSection step="1" title="Source & Program Scope">
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                Source DHIS2 Instance
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSourceInstance('dhis2_offline')}
+                  className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all cursor-pointer ${
+                    sourceInstance === 'dhis2_offline'
+                      ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Laptop className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
+                    <div>
+                      <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Offline DHIS2</span>
+                      <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
+                        {offlineInfo?.effective_url || 'http://localhost:8080'}
+                      </span>
+                    </div>
                   </div>
-                </div>
-                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                  {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
-                </span>
-              </button>
+                  <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                    {offlineInfo?.source === 'env' ? 'Env' : 'Vault'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setSourceInstance('dhis2_online')}
-                className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all ${
-                  sourceInstance === 'dhis2_online'
-                    ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 ring-1 ring-teal-500'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Globe className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <div>
-                    <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
-                    <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
-                      {onlineInfo?.effective_url || 'https://central.dhis2.org'}
-                    </span>
+                <button
+                  type="button"
+                  onClick={() => setSourceInstance('dhis2_online')}
+                  className={`p-3 rounded-xl border text-left flex items-center justify-between transition-all cursor-pointer ${
+                    sourceInstance === 'dhis2_online'
+                      ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Globe className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div>
+                      <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 block">Online DHIS2</span>
+                      <span className="font-mono text-xs text-slate-500 truncate block max-w-[220px]">
+                        {onlineInfo?.effective_url || 'https://central.dhis2.org'}
+                      </span>
+                    </div>
                   </div>
-                </div>
-                <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                  {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
-                </span>
-              </button>
+                  <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                    {onlineInfo?.source === 'env' ? 'Env' : 'Vault'}
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
 
-          {/* Export Parameters Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <Select
-              label="Tracker Program"
-              value={selectedProgramId}
-              onChange={(e) => setSelectedProgramId(e.target.value)}
-              disabled={!sourceInstance || loadingPrograms || programs.length === 0}
-              options={
-                !sourceInstance
-                  ? [{ value: '', label: 'Select an instance to load programs' }]
-                  : loadingPrograms
-                  ? [{ value: '', label: 'Loading programs...' }]
-                  : programs.length === 0
-                  ? [{ value: '', label: 'No tracker programs found' }]
-                  : programs.map((p) => ({
-                      value: p.id,
-                      label: p.name ? `${p.name} (${p.id})` : p.id,
-                    }))
-              }
-            />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <Select
+                label="Tracker Program"
+                tooltip="Choose the DHIS2 Tracker program to export for syncing."
+                value={selectedProgramId}
+                onChange={(e) => setSelectedProgramId(e.target.value)}
+                disabled={!sourceInstance || loadingPrograms || programs.length === 0}
+                options={
+                  !sourceInstance
+                    ? [{ value: '', label: 'Select an instance to load programs' }]
+                    : loadingPrograms
+                    ? [{ value: '', label: 'Loading programs...' }]
+                    : programs.length === 0
+                    ? [{ value: '', label: 'No tracker programs found' }]
+                    : programs.map((p) => ({
+                        value: p.id,
+                        label: p.name ? `${p.name} (${p.id})` : p.id,
+                      }))
+                }
+              />
 
-            <Select
-              label="Organisation Unit Scope"
-              value={orgMode}
-              onChange={(e) => {
-                setOrgMode(e.target.value);
-                if (e.target.value === 'ALL') setOrgSearchQuery('');
-              }}
-              options={[
-                { value: 'ALL', label: 'All Accessible Organisation Units' },
-                { value: 'SELECTED', label: 'Specific Organisation Unit' },
-              ]}
-            />
+              <Select
+                label="Organisation Unit Scope"
+                tooltip="Export all facilities your account can access or narrow to one specific hospital."
+                value={orgMode}
+                onChange={(e) => {
+                  setOrgMode(e.target.value);
+                  if (e.target.value === 'ALL') setOrgSearchQuery('');
+                }}
+                options={[
+                  { value: 'ALL', label: 'All Accessible Organisation Units' },
+                  { value: 'SELECTED', label: 'Specific Organisation Unit' },
+                ]}
+              />
 
-            {orgMode === 'SELECTED' && (
-              <>
-                <TextInput
-                  id="sync_org_filter_input"
-                  label="Filter Facilities"
-                  placeholder="Type to filter..."
-                  leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
-                  trailingIcon={
-                    orgSearchQuery ? (
-                      <button
-                        type="button"
-                        onClick={() => setOrgSearchQuery('')}
-                        className="text-slate-400 hover:text-slate-600 p-0.5"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    ) : null
-                  }
-                  value={orgSearchQuery}
-                  onChange={(e) => setOrgSearchQuery(e.target.value)}
-                  disabled={orgUnits.length === 0}
+              {orgMode === 'SELECTED' && (
+                <>
+                  <TextInput
+                    id="sync_org_filter_input"
+                    label="Filter Facilities"
+                    placeholder="Type to filter..."
+                    leadingIcon={<Search className="w-3.5 h-3.5 text-slate-400" />}
+                    trailingIcon={
+                      orgSearchQuery ? (
+                        <button
+                          type="button"
+                          onClick={() => setOrgSearchQuery('')}
+                          className="text-slate-400 hover:text-slate-600 p-0.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null
+                    }
+                    value={orgSearchQuery}
+                    onChange={(e) => setOrgSearchQuery(e.target.value)}
+                    disabled={orgUnits.length === 0}
+                  />
+
+                  <Select
+                    label={`Target Facility (${filteredOrgUnits.length} found)`}
+                    value={orgUnitId}
+                    onChange={(e) => setOrgUnitId(e.target.value)}
+                    options={
+                      filteredOrgUnits.length > 0
+                        ? filteredOrgUnits.map((o) => ({
+                            value: o.id,
+                            label: `${o.display || o.displayName || o.name} (${o.id})`,
+                          }))
+                        : [{ value: '', label: loadingOrgUnits ? 'Loading...' : 'No matches' }]
+                    }
+                  />
+                </>
+              )}
+            </div>
+          </FormSection>
+
+          <FormSection step="2" title="Status Filters & Date Range">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
+              <Select
+                label="Enrollment Status"
+                tooltip="Filter exported patients by enrollment completion status."
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                options={[
+                  { value: 'ALL', label: 'All (Active, Completed, Cancelled)' },
+                  { value: 'COMPLETED', label: 'Completed Only' },
+                  { value: 'ACTIVE', label: 'Active Only' },
+                ]}
+              />
+
+              <Select
+                label="Event Status"
+                tooltip="Filter exported stage events by their DHIS2 event status."
+                value={eventStatusFilter}
+                onChange={(e) => setEventStatusFilter(e.target.value)}
+                options={[
+                  { value: 'ALL', label: 'All Events' },
+                  { value: 'COMPLETED', label: 'Completed Only' },
+                  { value: 'ACTIVE', label: 'Active Only' },
+                  { value: 'SCHEDULE', label: 'Scheduled Only' },
+                ]}
+              />
+
+              <DateInput
+                label="Start Date"
+                tooltip="Only include patient enrollments starting on or after this date (optional)."
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+
+              <DateInput
+                label="End Date"
+                tooltip="Only include patient enrollments up to this date (optional)."
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </div>
+          </FormSection>
+
+          <FormSection step="3" title="Output Destination">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="md:col-span-2">
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where the exported tracker CSV file will be saved."
+                  value={outputDir}
+                  onChange={setOutputDir}
                 />
+              </div>
 
-                <Select
-                  label={`Target Facility (${filteredOrgUnits.length} found)`}
-                  value={orgUnitId}
-                  onChange={(e) => setOrgUnitId(e.target.value)}
-                  options={
-                    filteredOrgUnits.length > 0
-                      ? filteredOrgUnits.map((o) => ({
-                          value: o.id,
-                          label: `${o.display || o.displayName || o.name} (${o.id})`,
-                        }))
-                      : [{ value: '', label: loadingOrgUnits ? 'Loading...' : 'No matches' }]
-                  }
-                />
-              </>
-            )}
-
-            <Select
-              label="Enrollment Status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              options={[
-                { value: 'ALL', label: 'All (Active, Completed, Cancelled)' },
-                { value: 'COMPLETED', label: 'Completed Only' },
-                { value: 'ACTIVE', label: 'Active Only' },
-              ]}
-            />
-
-            <Select
-              label="Event Status"
-              value={eventStatusFilter}
-              onChange={(e) => setEventStatusFilter(e.target.value)}
-              options={[
-                { value: 'ALL', label: 'All Events' },
-                { value: 'COMPLETED', label: 'Completed Only' },
-                { value: 'ACTIVE', label: 'Active Only' },
-                { value: 'SCHEDULE', label: 'Scheduled Only' },
-              ]}
-            />
-
-            <DateInput
-              label="Start Date"
-              tooltip="Only include patient enrollments starting on or after this date (optional)."
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-
-            <DateInput
-              label="End Date"
-              tooltip="Only include patient enrollments up to this date (optional)."
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-
-            <DirectoryPicker
-              label="Output Directory"
-              tooltip="Folder where the exported tracker CSV file will be saved."
-              value={outputDir}
-              onChange={setOutputDir}
-            />
-
-            <TextInput
-              label="Output Filename"
-              tooltip="Name of the exported CSV file created in the output folder."
-              value={filename}
-              onChange={(e) => setFilename(e.target.value)}
-              placeholder="dhis2_export_sync.csv"
-            />
-          </div>
+              <TextInput
+                label="Output Filename"
+                tooltip="Name of the exported CSV file created in the output folder."
+                value={filename}
+                onChange={(e) => setFilename(e.target.value)}
+                placeholder="dhis2_export_sync.csv"
+              />
+            </div>
+          </FormSection>
 
           <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button

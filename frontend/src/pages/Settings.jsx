@@ -19,7 +19,7 @@ import {
   Terminal,
   Users
 } from 'lucide-react';
-import { FieldLabel, PageHeader, Skeleton } from '../ui';
+import { AdvancedOptionsPanel, Checkbox, FieldLabel, PageHeader, Skeleton } from '../ui';
 import UserManagementPanel from './UserManagementPanel';
 import AuditLogPanel from './AuditLogPanel';
 import useUnsavedChangesGuard from '../hooks/useUnsavedChangesGuard';
@@ -358,7 +358,7 @@ const Settings = () => {
       )}
 
       {/* Two-column responsive card grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6 items-start">
         {loading && connections.length === 0 ? (
           Array.from({ length: 4 }).map((_, idx) => (
             <div
@@ -475,13 +475,19 @@ const Settings = () => {
                     </div>
                   )}
 
-                  <div>
+                  <div className="space-y-1.5">
                     <FieldLabel
                       htmlFor={`settings-${c.system}-url`}
                       label={c.system === 'bahmni_ssh' ? 'SSH Connection' : 'Server URL'}
                       tooltip={
                         c.system === 'bahmni_ssh'
-                          ? 'Host, port, and remote config folder target (e.g. ssh://user@host:22/path).'
+                          ? getSshPlatformMode(c.base_url) === 'windows_docker'
+                            ? 'Keep /auto?mode=windows_docker to auto-discover Windows Docker Desktop mounts/containers. On localhost/127.0.0.1 it connects directly via PowerShell & Docker Desktop without SSH password.'
+                            : getSshPlatformMode(c.base_url) === 'docker'
+                            ? 'Keep /auto?mode=docker to auto-discover Bahmni Docker mounts/volumes/containers over SSH, or specify a host path or docker:<container>:<path>.'
+                            : 'Accepts ssh://<host>:<port>/var/www/bahmni_config/openmrs/apps/clinical or a plain IP/hostname (e.g. 172.16.75.128). Used by CM-13, CM-16, and Bahmni DB backups.'
+                          : c.system === 'fhir_shr'
+                          ? 'External HL7 FHIR R4 Server / Shared Health Record (e.g. HAPI FHIR, National SHR, OpenHIM FHIR channel). Connection test checks /metadata. Leave credentials blank for open sandboxes.'
                           : 'Web address (URL) of this external server or API endpoint.'
                       }
                     />
@@ -491,7 +497,7 @@ const Settings = () => {
                       disabled={!isOperator}
                       value={c.base_url || ''}
                       onChange={(e) => handleChange(c.system, 'base_url', e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                      className="w-full h-[42px] px-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/90 dark:border-slate-700/90 rounded-xl text-slate-800 dark:text-slate-100 font-mono text-xs sm:text-sm focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-4 focus:border-teal-500 focus:ring-teal-500/15 transition-all"
                       placeholder={
                         c.system === 'dhis2_offline' ? 'http://localhost:8080/dhis' :
                         c.system === 'dhis2_online' ? 'https://imnid.aau.edu.et/dhis' :
@@ -508,29 +514,6 @@ const Settings = () => {
                           : 'https://server.example.org'
                       }
                     />
-                    {c.system === 'bahmni_ssh' && (
-                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        {getSshPlatformMode(c.base_url) === 'windows_docker' ? (
-                          <>
-                            Keep <code className="font-mono">/auto?mode=windows_docker</code> to auto-discover Windows Docker Desktop bind mounts, volumes, or containers, or set a path like <code className="font-mono">/C:/bahmni-config/openmrs/apps/clinical?mode=windows_docker</code>.{' '}
-                            <strong>Same Windows PC (<code className="font-mono">localhost</code> / <code className="font-mono">127.0.0.1</code>):</strong> connects directly via local PowerShell &amp; Docker Desktop (no Windows OpenSSH Server or password required). Remote Windows PC: enter its IP and Windows OpenSSH credentials.
-                          </>
-                        ) : getSshPlatformMode(c.base_url) === 'docker' ? (
-                          <>
-                            Keep <code className="font-mono">/auto?mode=docker</code> to auto-discover Bahmni Docker bind mounts, volumes, or containers over SSH (supports non-root Ubuntu users via sudo), or set a host path / <code className="font-mono">docker:&lt;container&gt;:&lt;path&gt;</code>.
-                          </>
-                        ) : (
-                          <>
-                            Accepts <code className="font-mono">ssh://&lt;host&gt;:&lt;port&gt;/var/www/bahmni_config/openmrs/apps/clinical</code> or a plain IP/hostname (e.g. <code className="font-mono">172.16.75.128</code>). Used by CM-13 &amp; CM-16 for SSH config merge &amp; deploy.
-                          </>
-                        )}
-                      </p>
-                    )}
-                    {c.system === 'fhir_shr' && (
-                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        External HL7 FHIR R4 Server / Shared Health Record (e.g. HAPI FHIR, National SHR, OpenHIM FHIR channel). Connection test verifies <code className="font-mono">/metadata</code> (<code className="font-mono">CapabilityStatement</code>). Leave username/password blank for open or public sandbox FHIR servers.
-                      </p>
-                    )}
                     {/* Notice if env_url differs from vault */}
                     {c.env_url && (
                       <p className="mt-1 text-[11px] text-slate-500 italic">
@@ -539,186 +522,174 @@ const Settings = () => {
                     )}
                   </div>
 
-                  {c.system !== 'mediator' && c.system !== 'redcap' && (
-                    <div>
-                      <label htmlFor={`settings-${c.system}-user`} className="block text-[13px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Username / Account
-                      </label>
-                      <input
-                        id={`settings-${c.system}-user`}
-                        type="text"
-                        disabled={!isOperator}
-                        value={c.username || ''}
-                        onChange={(e) => handleChange(c.system, 'username', e.target.value)}
-                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                        placeholder={
-                          c.system === 'bahmni_ssh'
-                            ? getSshPlatformMode(c.base_url) === 'windows_docker'
-                              ? 'Administrator'
-                              : getSshPlatformMode(c.base_url) === 'docker'
-                              ? 'ubuntu'
-                              : 'root'
-                            : 'admin'
-                        }
-                      />
-                    </div>
-                  )}
-
                   {c.system !== 'mediator' && (
-                    <div>
-                      <FieldLabel
-                        htmlFor={`settings-${c.system}-secret`}
-                        label={
-                          c.system === 'redcap'
-                            ? 'API Token'
-                            : c.system === 'bahmni_ssh'
-                            ? 'SSH Password'
-                            : 'Password'
-                        }
-                        tooltip={
-                          c.system === 'redcap'
-                            ? 'Secret REDCap API token (stored encrypted on the server).'
-                            : c.system === 'bahmni_ssh'
-                            ? isLocalWindowsDockerConn(c)
-                              ? 'SSH password (optional when using Local Windows Docker; stored encrypted).'
-                              : 'SSH password for server deployment (stored encrypted).'
-                            : 'Account password for this connection (stored encrypted on the server).'
-                        }
-                      />
-
-                      {c.has_secret && !changingSecret[c.system] ? (
-                        <div className="flex items-center justify-between p-2.5 px-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-[14px]">
-                          <span className="font-mono text-slate-600 dark:text-slate-400 select-none">
-                            ••••••••••••
-                          </span>
-                          {isOperator && (
-                            <button
-                              type="button"
-                              onClick={() => setChangingSecret(prev => ({ ...prev, [c.system]: true }))}
-                              className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:text-teal-700 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              <span>{c.system === 'redcap' ? 'Change token' : 'Change password'}</span>
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="relative">
-                          <input
-                            id={`settings-${c.system}-secret`}
-                            aria-label={c.system === 'redcap' ? 'API Token' : 'Password'}
-                            type={isPasswordVisible ? 'text' : 'password'}
-                            disabled={!isOperator}
-                            value={secretValue}
-                            onChange={(e) => handleChange(c.system, 'new_secret', e.target.value)}
-                            placeholder={
-                              c.has_secret
-                                ? 'Enter new password to overwrite...'
-                                : isLocalWindowsDockerConn(c)
-                                ? 'Optional — leave blank for local Windows Docker'
-                                : 'Enter password...'
-                            }
-                            className="w-full pl-3.5 pr-16 py-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    <div className={`grid grid-cols-1 ${c.system !== 'redcap' ? 'sm:grid-cols-2' : ''} gap-3.5 items-start`}>
+                      {c.system !== 'redcap' && (
+                        <div className="space-y-1.5">
+                          <FieldLabel
+                            htmlFor={`settings-${c.system}-user`}
+                            label="Username / Account"
                           />
-                          <div className="absolute inset-y-0 right-0 pr-2 flex items-center gap-1">
-                            {/* Only show eye icon when secret is non-empty */}
-                            {secretValue.length > 0 && (
+                          <input
+                            id={`settings-${c.system}-user`}
+                            type="text"
+                            disabled={!isOperator}
+                            value={c.username || ''}
+                            onChange={(e) => handleChange(c.system, 'username', e.target.value)}
+                            className="w-full h-[42px] px-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                            placeholder={
+                              c.system === 'bahmni_ssh'
+                                ? getSshPlatformMode(c.base_url) === 'windows_docker'
+                                  ? 'Administrator'
+                                  : getSshPlatformMode(c.base_url) === 'docker'
+                                  ? 'ubuntu'
+                                  : 'root'
+                                : 'admin'
+                            }
+                          />
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <FieldLabel
+                          htmlFor={`settings-${c.system}-secret`}
+                          label={
+                            c.system === 'redcap'
+                              ? 'API Token'
+                              : c.system === 'bahmni_ssh'
+                              ? 'SSH Password'
+                              : 'Password'
+                          }
+                          tooltip={
+                            c.system === 'redcap'
+                              ? 'Secret REDCap API token (stored encrypted on the server).'
+                              : c.system === 'bahmni_ssh'
+                              ? isLocalWindowsDockerConn(c)
+                                ? 'SSH password (optional when using Local Windows Docker; stored encrypted).'
+                                : 'SSH password for server deployment (stored encrypted).'
+                              : 'Account password for this connection (stored encrypted on the server).'
+                          }
+                        />
+
+                        {c.has_secret && !changingSecret[c.system] ? (
+                          <div className="h-[42px] flex items-center justify-between px-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-xl text-[14px]">
+                            <span className="font-mono text-slate-600 dark:text-slate-400 select-none">
+                              ••••••••••••
+                            </span>
+                            {isOperator && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setShowPassword(prev => ({ ...prev, [c.system]: !prev[c.system] }))
-                                }
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                title={isPasswordVisible ? 'Hide' : 'Show'}
+                                onClick={() => setChangingSecret(prev => ({ ...prev, [c.system]: true }))}
+                                className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:text-teal-700 flex items-center gap-1 cursor-pointer"
                               >
-                                {isPasswordVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              </button>
-                            )}
-                            {c.has_secret && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleChange(c.system, 'new_secret', undefined);
-                                  setChangingSecret(prev => ({ ...prev, [c.system]: false }));
-                                }}
-                                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                title="Cancel change"
-                              >
-                                <X className="w-3.5 h-3.5" />
+                                <Edit2 className="w-3 h-3" />
+                                <span>{c.system === 'redcap' ? 'Change token' : 'Change password'}</span>
                               </button>
                             )}
                           </div>
-                        </div>
-                      )}
+                        ) : (
+                          <div className="relative">
+                            <input
+                              id={`settings-${c.system}-secret`}
+                              aria-label={c.system === 'redcap' ? 'API Token' : 'Password'}
+                              type={isPasswordVisible ? 'text' : 'password'}
+                              disabled={!isOperator}
+                              value={secretValue}
+                              onChange={(e) => handleChange(c.system, 'new_secret', e.target.value)}
+                              placeholder={
+                                c.has_secret
+                                  ? 'Enter new password to overwrite...'
+                                  : isLocalWindowsDockerConn(c)
+                                  ? 'Optional — leave blank for local Windows Docker'
+                                  : 'Enter password...'
+                              }
+                              className="w-full h-[42px] pl-3.5 pr-16 bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 font-mono text-[14px] focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                            />
+                            <div className="absolute inset-y-0 right-0 pr-2 flex items-center gap-1">
+                              {secretValue.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShowPassword(prev => ({ ...prev, [c.system]: !prev[c.system] }))
+                                  }
+                                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                  title={isPasswordVisible ? 'Hide' : 'Show'}
+                                >
+                                  {isPasswordVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+                              )}
+                              {c.has_secret && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleChange(c.system, 'new_secret', undefined);
+                                    setChangingSecret(prev => ({ ...prev, [c.system]: false }));
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                  title="Cancel change"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
                   {c.system !== 'bahmni_ssh' && c.system !== 'mediator' && (
-                    <div className="pt-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setShowTlsAdvanced(prev => ({ ...prev, [c.system]: !prev[c.system] }))
-                        }
-                        className="text-[11px] font-medium text-slate-500 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300 flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Key className="w-3 h-3" />
-                        <span>
-                          {showTlsAdvanced[c.system] || c.tls_verify === false || c.has_ca_cert
-                            ? 'Hide TLS / CA Certificate Options'
-                            : 'Advanced TLS / CA Certificate Options'}
-                        </span>
-                        {c.tls_verify === false && (
-                          <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[10px]">
-                            TLS override enabled
-                          </span>
-                        )}
-                        {c.has_ca_cert && (
-                          <span className="px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-900/40 text-teal-800 dark:text-teal-300 text-[10px]">
-                            Custom CA pinned
-                          </span>
-                        )}
-                      </button>
-
-                      {(showTlsAdvanced[c.system] || c.tls_verify === false || c.has_ca_cert) && (
-                        <div className="mt-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2.5">
-                          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              disabled={!isOperator}
-                              checked={c.tls_verify !== false}
-                              onChange={(e) => handleChange(c.system, 'tls_verify', e.target.checked)}
-                              className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-                            />
-                            <span>Verify HTTPS/TLS certificates (recommended for public servers)</span>
-                          </label>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Private hospital LAN servers with self-signed certificates connect automatically unless a custom CA certificate is pinned below.
-                          </p>
-                          <div>
-                          <div className="mb-1">
-                            <FieldLabel
-                              label="Custom CA Certificate"
-                              tooltip="Optional PEM-format SSL certificate for self-signed or institution-signed HTTPS servers."
-                              className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 select-none"
-                            />
-                          </div>
-                            <textarea
-                              rows={3}
-                              disabled={!isOperator}
-                              value={c.ca_cert_pem || ''}
-                              onChange={(e) => handleChange(c.system, 'ca_cert_pem', e.target.value)}
-                              placeholder={
-                                c.has_ca_cert
-                                  ? 'Custom CA PEM saved in vault (paste new PEM to replace, or leave empty to keep)'
-                                  : '-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'
-                              }
-                              className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                            />
-                          </div>
+                    <AdvancedOptionsPanel
+                      title="TLS & CA Certificate Options"
+                      hint="Optional HTTPS certificate verification and institutional CA certificate pinning for this connection."
+                      isOpen={Boolean(showTlsAdvanced[c.system] || c.tls_verify === false || c.has_ca_cert)}
+                      onToggle={(next) =>
+                        setShowTlsAdvanced(prev => ({ ...prev, [c.system]: next }))
+                      }
+                      isModified={Boolean(c.tls_verify === false || c.has_ca_cert || (c.ca_cert_pem || '').trim())}
+                      summaryChips={[
+                        {
+                          label: 'TLS Verify',
+                          value: c.tls_verify === false ? 'Disabled' : 'Enabled',
+                          modified: c.tls_verify === false,
+                        },
+                        {
+                          label: 'Custom CA',
+                          value: c.has_ca_cert || (c.ca_cert_pem || '').trim() ? 'Pinned' : 'System Default',
+                          modified: Boolean(c.has_ca_cert || (c.ca_cert_pem || '').trim()),
+                        },
+                      ]}
+                    >
+                      <div className="space-y-3">
+                        <Checkbox
+                          id={`settings-${c.system}-tls-verify`}
+                          label="Verify HTTPS/TLS certificates"
+                          tooltip="Recommended for public servers. Private hospital LAN servers with self-signed certificates connect automatically unless a custom CA certificate is pinned below."
+                          disabled={!isOperator}
+                          checked={c.tls_verify !== false}
+                          onChange={(e) => handleChange(c.system, 'tls_verify', e.target.checked)}
+                        />
+                        <div className="space-y-1.5">
+                          <FieldLabel
+                            label="Custom CA Certificate"
+                            tooltip="Optional PEM-format SSL certificate for self-signed or institution-signed HTTPS servers."
+                            className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 select-none"
+                          />
+                          <textarea
+                            rows={3}
+                            disabled={!isOperator}
+                            value={c.ca_cert_pem || ''}
+                            onChange={(e) => handleChange(c.system, 'ca_cert_pem', e.target.value)}
+                            placeholder={
+                              c.has_ca_cert
+                                ? 'Custom CA PEM saved in vault (paste new PEM to replace, or leave empty to keep)'
+                                : '-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'
+                            }
+                            className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                          />
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    </AdvancedOptionsPanel>
                   )}
                 </div>
 

@@ -3,19 +3,24 @@ import { createPortal } from 'react-dom';
 
 /**
  * Tooltip Component
- * Accessible portal hover/focus tooltip with viewport boundary clamping so
- * tooltips never clip inside overflow-hidden cards or scrolling tables.
- * Props:
- * @param {string | React.ReactNode} content - Tooltip message
- * @param {'top' | 'bottom' | 'left' | 'right'} position (default: 'top')
- * @param {React.ReactNode} children - Trigger element
- * @param {string} className
+ * Accessible portal tooltip supporting hover, keyboard focus, and optional click-to-toggle
+ * pinning with viewport boundary clamping so descriptions never clip inside overflow-hidden cards.
  */
-const Tooltip = ({ content, position = 'top', children, className = '' }) => {
-  const [visible, setVisible] = useState(false);
+const Tooltip = ({
+  content,
+  position = 'top',
+  clickToggle = false,
+  children,
+  className = '',
+}) => {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [coords, setCoords] = useState(null);
   const triggerRef = useRef(null);
+  const bubbleRef = useRef(null);
   const tooltipId = useId();
+
+  const visible = hovered || pinned;
 
   const updateCoords = useCallback(() => {
     const el = triggerRef.current;
@@ -34,15 +39,15 @@ const Tooltip = ({ content, position = 'top', children, className = '' }) => {
     let left = rect.left + rect.width / 2;
     let resolvedPos = position;
 
-    if (position === 'top' && rect.top < 72) resolvedPos = 'bottom';
-    if (position === 'bottom' && vh - rect.bottom < 72) resolvedPos = 'top';
+    if (position === 'top' && rect.top < 88) resolvedPos = 'bottom';
+    if (position === 'bottom' && vh - rect.bottom < 88) resolvedPos = 'top';
 
     if (resolvedPos === 'top') {
       top = rect.top - margin;
-      left = Math.min(vw - 140, Math.max(140, rect.left + rect.width / 2));
+      left = Math.min(vw - 150, Math.max(150, rect.left + rect.width / 2));
     } else if (resolvedPos === 'bottom') {
       top = rect.bottom + margin;
-      left = Math.min(vw - 140, Math.max(140, rect.left + rect.width / 2));
+      left = Math.min(vw - 150, Math.max(150, rect.left + rect.width / 2));
     } else if (resolvedPos === 'left') {
       top = rect.top + rect.height / 2;
       left = Math.max(16, rect.left - margin);
@@ -65,6 +70,32 @@ const Tooltip = ({ content, position = 'top', children, className = '' }) => {
     };
   }, [visible, updateCoords]);
 
+  useEffect(() => {
+    if (!pinned) return undefined;
+    const handleOutside = (e) => {
+      if (
+        triggerRef.current &&
+        !triggerRef.current.contains(e.target) &&
+        (!bubbleRef.current || !bubbleRef.current.contains(e.target))
+      ) {
+        setPinned(false);
+        setHovered(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') {
+        setPinned(false);
+        setHovered(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [pinned]);
+
   if (!content) return children;
 
   const fallbackPositions = {
@@ -81,14 +112,19 @@ const Tooltip = ({ content, position = 'top', children, className = '' }) => {
     right: '-translate-y-1/2',
   };
 
+  const bubbleClass = `px-3 py-2 text-xs font-normal leading-relaxed text-left text-white bg-slate-900 dark:bg-slate-800 border border-slate-700/80 rounded-xl shadow-xl w-max max-w-[280px] whitespace-normal transition-opacity animate-in fade-in duration-100 ${
+    pinned ? 'pointer-events-auto ring-2 ring-teal-500/40' : 'pointer-events-none'
+  }`;
+
   const tooltipBubble =
     visible && coords && typeof document !== 'undefined'
       ? createPortal(
           <div
+            ref={bubbleRef}
             id={tooltipId}
             role="tooltip"
             style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
-            className={`fixed z-[90] px-2.5 py-1.5 text-xs font-normal leading-relaxed text-left text-white bg-slate-900 dark:bg-slate-800 border border-slate-700/80 rounded-lg shadow-xl w-max max-w-[260px] whitespace-normal pointer-events-none transition-opacity animate-in fade-in duration-100 ${
+            className={`fixed z-[95] ${bubbleClass} ${
               portalTransforms[coords.pos] || portalTransforms.top
             }`}
           >
@@ -98,9 +134,10 @@ const Tooltip = ({ content, position = 'top', children, className = '' }) => {
         )
       : visible && (
           <div
+            ref={bubbleRef}
             id={tooltipId}
             role="tooltip"
-            className={`absolute z-[90] px-2.5 py-1.5 text-xs font-normal leading-relaxed text-left text-white bg-slate-900 dark:bg-slate-800 border border-slate-700/80 rounded-lg shadow-xl w-max max-w-[260px] whitespace-normal pointer-events-none transition-opacity animate-in fade-in duration-100 ${
+            className={`absolute z-[95] ${bubbleClass} ${
               fallbackPositions[position] || fallbackPositions.top
             }`}
           >
@@ -108,15 +145,27 @@ const Tooltip = ({ content, position = 'top', children, className = '' }) => {
           </div>
         );
 
+  const handleClick = (e) => {
+    if (!clickToggle) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setPinned((prev) => {
+      const next = !prev;
+      if (!next) setHovered(false);
+      return next;
+    });
+  };
+
   return (
     <div
       ref={triggerRef}
-      className={`relative inline-flex ${className}`}
+      className={`relative inline-flex items-center ${className}`}
       aria-describedby={visible ? tooltipId : undefined}
-      onMouseEnter={() => setVisible(true)}
-      onMouseLeave={() => setVisible(false)}
-      onFocus={() => setVisible(true)}
-      onBlur={() => setVisible(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={() => setHovered(false)}
+      onClick={clickToggle ? handleClick : undefined}
     >
       {children}
       {!coords && tooltipBubble}

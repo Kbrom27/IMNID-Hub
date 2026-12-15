@@ -17,11 +17,8 @@ import {
   FolderOpen,
   X,
   Wifi,
-  ChevronDown,
-  ChevronRight,
   FileArchive,
   FileCode2,
-  FolderUp,
   AlertTriangle,
 } from 'lucide-react';
 import {
@@ -40,15 +37,28 @@ import {
   Select,
   TextInput,
   Checkbox,
-  Modal,
+  FormSection,
+  AdvancedOptionsPanel,
   ScheduleBuilder,
   describeCronExpression,
   formatScheduleTimestamp,
 } from '../../ui';
+import { HostDirectoryInput, validateHostDirectoryPath } from './HostFolderBrowserModal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
 import { useDataManagementJob } from '../data-management/useDataManagementJob';
 import { extractErrorMessage } from '../../utils/errors';
+
+const EMR_SYSTEM_OPTIONS = [
+  { value: 'openmrs3', label: 'OpenMRS 3 (Docker MariaDB / MySQL)' },
+  { value: 'bahmni', label: 'Bahmni 0.93 / 2.x (CentOS Bare-Metal or Docker MySQL)' },
+];
+
+const BAHMNI_DEPLOYMENT_OPTIONS = [
+  { value: 'auto', label: 'Auto-detect (Bare-Metal MySQL or Docker)' },
+  { value: 'bare_metal', label: 'CentOS / Linux Bare-Metal MySQL (openmrs-runtime.properties)' },
+  { value: 'docker', label: 'Bahmni Docker (openmrsdb container)' },
+];
 
 const FILE_FORMAT_OPTIONS = [
   { value: 'sql.gz', label: 'Compressed SQL (.sql.gz — Recommended, ~10x smaller)' },
@@ -56,13 +66,16 @@ const FILE_FORMAT_OPTIONS = [
 ];
 
 const TARGET_MODE_OPTIONS = [
-  { value: 'local', label: 'Local Server (Same Machine — Auto-detect Docker)' },
+  { value: 'local', label: 'Local Server (Same Machine)' },
   { value: 'ssh', label: 'Remote Linux Server (via SSH)' },
 ];
 
-const defaultConfig = () => ({
-  name: 'Nightly OpenMRS 3 DB Backup',
-  target_mode: 'local',
+const defaultConfig = (emrSystem = 'openmrs3') => ({
+  name: emrSystem === 'bahmni' ? 'Nightly Bahmni DB Backup' : 'Nightly OpenMRS 3 DB Backup',
+  emr_system: emrSystem,
+  deployment_type: emrSystem === 'bahmni' ? 'auto' : 'docker',
+  target_mode: emrSystem === 'bahmni' ? 'ssh' : 'local',
+  use_vault_ssh: emrSystem === 'bahmni',
   container_name: '',
   project_dir: '',
   db_name: 'openmrs',
@@ -74,7 +87,7 @@ const defaultConfig = () => ({
   ssh_password: '',
   ssh_use_sudo: false,
   output_dir: '/home/backup',
-  filename_prefix: 'openmrs-backup',
+  filename_prefix: emrSystem === 'bahmni' ? 'bahmni-backup' : 'openmrs-backup',
   file_format: 'sql.gz',
   retention_count: 30,
   catch_up_missed: true,
@@ -96,8 +109,9 @@ const DbBackupPage = () => {
     resetJob,
   } = useDataManagementJob();
 
-  const [form, setForm] = useState(() => defaultConfig());
+  const [form, setForm] = useState(() => defaultConfig('openmrs3'));
   const [envStatus, setEnvStatus] = useState(null);
+  const [bahmniVault, setBahmniVault] = useState({ configured: false, host: '', port: 22, username: '' });
   const [schedules, setSchedules] = useState([]);
   const [backupListing, setBackupListing] = useState({ files: [], count: 0, total_size_human: '0 B', directory: null });
   const [loading, setLoading] = useState(true);
@@ -110,48 +124,73 @@ const DbBackupPage = () => {
   const [useCustomDbCreds, setUseCustomDbCreds] = useState(false);
   const [pendingDeleteSched, setPendingDeleteSched] = useState(null);
   const [pendingDeleteFile, setPendingDeleteFile] = useState(null);
-  const [folderModalOpen, setFolderModalOpen] = useState(false);
-  const [folderBrowser, setFolderBrowser] = useState({
-    loading: false,
-    current_path: '/home/backup',
-    parent_path: '/home',
-    writable: true,
-    directories: [],
-    shortcuts: [],
-    error: '',
-  });
 
   const refreshRef = useRef(null);
+  const userEditedDirRef = useRef(false);
   const authHeaderRef = useRef(authHeader);
   authHeaderRef.current = authHeader;
   const outputDirRef = useRef(form.output_dir);
   outputDirRef.current = form.output_dir;
+  const emrRef = useRef(form.emr_system);
+  emrRef.current = form.emr_system;
 
   const fetchAllData = useCallback(
-    async ({ silent = false, dirOverride = null } = {}) => {
+    async ({ silent = false, dirOverride = null, emrOverride = null } = {}) => {
       if (!silent) setLoading(true);
-      const rawDir = String(dirOverride ?? outputDirRef.current ?? '/home/backup').trim() || '/home/backup';
-      const targetDir = rawDir.startsWith('[Local') ? '/home/backup' : rawDir;
+      const rawDir = String(dirOverride ?? outputDirRef.current ?? '').trim();
+      const targetDir = rawDir.toLowerCase().startsWith('[local') ? '' : rawDir;
+      const targetEmr = emrOverride ?? emrRef.current ?? 'openmrs3';
       const hdrs = authHeaderRef.current ? authHeaderRef.current() : {};
       try {
-        const [statusRes, schedRes, filesRes] = await Promise.all([
-          fetch(`/api/server-management/openmrs/status?output_dir=${encodeURIComponent(targetDir)}`, {
-            headers: hdrs,
-          }),
+        const dirParam = targetDir ? `output_dir=${encodeURIComponent(targetDir)}&` : '';
+        const filesQuery = targetDir ? `?output_dir=${encodeURIComponent(targetDir)}` : '';
+        const [statusRes, schedRes, filesRes, vaultRes] = await Promise.all([
+          fetch(
+            `/api/server-management/openmrs/status?${dirParam}emr_system=${encodeURIComponent(targetEmr)}`,
+            { headers: hdrs }
+          ),
           fetch('/api/server-management/backups/schedules', { headers: hdrs }),
-          fetch(`/api/server-management/backups/files?output_dir=${encodeURIComponent(targetDir)}`, {
+          fetch(`/api/server-management/backups/files${filesQuery}`, {
             headers: hdrs,
           }),
+          fetch('/api/server-management/vault/bahmni-ssh', { headers: hdrs }),
         ]);
+        let nextDefaultDir = null;
         if (statusRes.ok) {
-          setEnvStatus(await statusRes.json());
+          const statusData = await statusRes.json();
+          setEnvStatus(statusData);
+          const hostDefault = statusData?.host_info?.default_backup_dir;
+          if (
+            hostDefault &&
+            !userEditedDirRef.current &&
+            !dirOverride &&
+            outputDirRef.current === '/home/backup' &&
+            hostDefault !== '/home/backup'
+          ) {
+            nextDefaultDir = hostDefault;
+            outputDirRef.current = hostDefault;
+            setForm((prev) =>
+              prev.output_dir === '/home/backup' ? { ...prev, output_dir: hostDefault } : prev
+            );
+          }
         }
         if (schedRes.ok) {
           const sData = await schedRes.json();
           setSchedules(sData.schedules || []);
         }
-        if (filesRes.ok) {
+        if (nextDefaultDir) {
+          const filesRes2 = await fetch(
+            `/api/server-management/backups/files?output_dir=${encodeURIComponent(nextDefaultDir)}`,
+            { headers: hdrs }
+          );
+          if (filesRes2.ok) {
+            setBackupListing(await filesRes2.json());
+          }
+        } else if (filesRes.ok) {
           setBackupListing(await filesRes.json());
+        }
+        if (vaultRes.ok) {
+          setBahmniVault(await vaultRes.json());
         }
       } catch (err) {
         if (!silent) showToast(err.message || 'Could not load backup workspace', 'error');
@@ -182,42 +221,66 @@ const DbBackupPage = () => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
-  const loadServerDirectory = async (pathToOpen) => {
-    setFolderBrowser((prev) => ({ ...prev, loading: true, error: '' }));
-    try {
-      const target = String(pathToOpen || '/home/backup').trim();
-      const safeTarget = target.startsWith('[Local') ? '/home/backup' : target;
-      const res = await fetch(
-        `/api/server-management/filesystem/list?path=${encodeURIComponent(safeTarget)}`,
-        { headers: authHeader() }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(extractErrorMessage(data, 'Could not list server directories'));
-      }
-      setFolderBrowser({
-        loading: false,
-        current_path: data.current_path || safeTarget,
-        parent_path: data.parent_path || null,
-        writable: Boolean(data.writable),
-        directories: data.directories || [],
-        shortcuts: data.shortcuts || [],
-        error: data.error || '',
-      });
-    } catch (err) {
-      setFolderBrowser((prev) => ({ ...prev, loading: false, error: err.message }));
-    }
+  const handleEmrSystemChange = (nextEmr) => {
+    setConnTestResult(null);
+    setForm((prev) => {
+      const isDefaultName =
+        prev.name === 'Nightly OpenMRS 3 DB Backup' || prev.name === 'Nightly Bahmni DB Backup';
+      const isDefaultPrefix =
+        prev.filename_prefix === 'openmrs-backup' || prev.filename_prefix === 'bahmni-backup';
+      return {
+        ...prev,
+        emr_system: nextEmr,
+        deployment_type: nextEmr === 'bahmni' ? 'auto' : 'docker',
+        target_mode: nextEmr === 'bahmni' && bahmniVault?.configured ? 'ssh' : prev.target_mode,
+        use_vault_ssh: nextEmr === 'bahmni' && Boolean(bahmniVault?.configured),
+        name: isDefaultName
+          ? nextEmr === 'bahmni'
+            ? 'Nightly Bahmni DB Backup'
+            : 'Nightly OpenMRS 3 DB Backup'
+          : prev.name,
+        filename_prefix: isDefaultPrefix
+          ? nextEmr === 'bahmni'
+            ? 'bahmni-backup'
+            : 'openmrs-backup'
+          : prev.filename_prefix,
+      };
+    });
+    fetchAllData({ silent: true, emrOverride: nextEmr });
   };
 
-  const openServerFolderBrowser = () => {
-    setFolderModalOpen(true);
-    loadServerDirectory(form.output_dir || '/home/backup');
-  };
+  const hostInfo = envStatus?.host_info || null;
+  const defaultHostBackupDir = hostInfo?.default_backup_dir || '/home/backup';
+  const hostPresets =
+    Array.isArray(hostInfo?.presets) && hostInfo.presets.length > 0
+      ? hostInfo.presets
+      : [
+          { label: '/home/backup', path: '/home/backup' },
+          { label: 'IMNID Exports', path: '/var/lib/imnid-hub/data/exports' },
+        ];
 
-  const isInvalidOutputDir = (dirVal) => {
-    const clean = String(dirVal || '').trim();
-    return !clean || clean.startsWith('[Local') || !clean.startsWith('/');
-  };
+  const isAdvancedDbModified = Boolean(
+    form.container_name.trim() ||
+      (form.db_name.trim() && form.db_name.trim() !== 'openmrs') ||
+      useCustomDbCreds
+  );
+
+  const buildTargetPayload = () => ({
+    emr_system: form.emr_system,
+    deployment_type: form.emr_system === 'bahmni' ? form.deployment_type : 'docker',
+    target_mode: form.target_mode,
+    use_vault_ssh: Boolean(form.target_mode === 'ssh' && form.emr_system === 'bahmni' && form.use_vault_ssh),
+    container_name: form.container_name.trim(),
+    project_dir: form.project_dir.trim(),
+    db_name: form.db_name.trim() || 'openmrs',
+    db_user: useCustomDbCreds ? form.db_user.trim() : '',
+    db_password: useCustomDbCreds ? form.db_password : '',
+    ssh_host: form.ssh_host.trim(),
+    ssh_port: Number(form.ssh_port || 22),
+    ssh_username: form.ssh_username.trim(),
+    ssh_password: form.ssh_password,
+    ssh_use_sudo: Boolean(form.ssh_use_sudo),
+  });
 
   const handleTestConnection = async () => {
     setTestingConn(true);
@@ -226,19 +289,7 @@ const DbBackupPage = () => {
       const res = await fetch('/api/server-management/openmrs/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeader() },
-        body: JSON.stringify({
-          target_mode: form.target_mode,
-          container_name: form.container_name,
-          project_dir: form.project_dir,
-          db_name: form.db_name,
-          db_user: useCustomDbCreds ? form.db_user : '',
-          db_password: useCustomDbCreds ? form.db_password : '',
-          ssh_host: form.ssh_host,
-          ssh_port: Number(form.ssh_port || 22),
-          ssh_username: form.ssh_username,
-          ssh_password: form.ssh_password,
-          ssh_use_sudo: Boolean(form.ssh_use_sudo),
-        }),
+        body: JSON.stringify(buildTargetPayload()),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -246,7 +297,7 @@ const DbBackupPage = () => {
       }
       setConnTestResult(data);
       if (data.ok) {
-        showToast(data.detail || 'OpenMRS 3 database connection verified.', 'success');
+        showToast(data.detail || 'Database connection verified.', 'success');
       } else {
         showToast(data.detail || 'Database connection check failed.', 'error');
       }
@@ -260,8 +311,9 @@ const DbBackupPage = () => {
 
   const handleBackupNow = async () => {
     if (isViewer) return;
-    if (isInvalidOutputDir(form.output_dir)) {
-      showToast('Please select a real server folder path (such as /home/backup).', 'error');
+    const check = validateHostDirectoryPath(form.output_dir, hostInfo);
+    if (!check.valid) {
+      showToast(check.error, 'error');
       return;
     }
     setRunningManual(true);
@@ -270,18 +322,8 @@ const DbBackupPage = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeader() },
         body: JSON.stringify({
-          target_mode: form.target_mode,
-          container_name: form.container_name,
-          project_dir: form.project_dir,
-          db_name: form.db_name,
-          db_user: useCustomDbCreds ? form.db_user : '',
-          db_password: useCustomDbCreds ? form.db_password : '',
-          ssh_host: form.ssh_host,
-          ssh_port: Number(form.ssh_port || 22),
-          ssh_username: form.ssh_username,
-          ssh_password: form.ssh_password,
-          ssh_use_sudo: Boolean(form.ssh_use_sudo),
-          output_dir: form.output_dir,
+          ...buildTargetPayload(),
+          output_dir: check.normalized,
           filename_prefix: form.filename_prefix,
           file_format: form.file_format,
           retention_count: Math.max(0, Number(form.retention_count || 0)),
@@ -291,7 +333,8 @@ const DbBackupPage = () => {
       if (!res.ok) {
         throw new Error(extractErrorMessage(data, `Backup failed to start (${res.status})`));
       }
-      showToast(`Started OpenMRS 3 backup (.${data.file_format}) -> ${data.output_dir}`, 'success');
+      const emrName = form.emr_system === 'bahmni' ? 'Bahmni' : 'OpenMRS 3';
+      showToast(`Started ${emrName} backup (.${data.file_format}) -> ${data.output_dir}`, 'success');
       subscribeToJob(data.job_id);
     } catch (err) {
       showToast(err.message || 'Failed to start backup', 'error');
@@ -307,34 +350,30 @@ const DbBackupPage = () => {
       showToast('Please enter a schedule name.', 'error');
       return;
     }
-    if (isInvalidOutputDir(form.output_dir)) {
-      showToast('Please select a real server folder path (such as /home/backup).', 'error');
+    const check = validateHostDirectoryPath(form.output_dir, hostInfo);
+    if (!check.valid) {
+      showToast(check.error, 'error');
       return;
     }
     setSavingSchedule(true);
     try {
+      const targetPart = buildTargetPayload();
       const payload = {
+        ...targetPart,
         name: form.name.trim(),
-        target_mode: form.target_mode,
-        container_name: form.container_name.trim(),
-        project_dir: form.project_dir.trim(),
-        db_name: form.db_name.trim() || 'openmrs',
-        db_user: useCustomDbCreds ? form.db_user.trim() : '',
         ...(useCustomDbCreds && form.db_password ? { db_password: form.db_password } : {}),
         ...(editingScheduleId && !useCustomDbCreds ? { clear_db_credentials: true } : {}),
-        ssh_host: form.ssh_host.trim(),
-        ssh_port: Number(form.ssh_port || 22),
-        ssh_username: form.ssh_username.trim(),
         ...(form.ssh_password ? { ssh_password: form.ssh_password } : {}),
-        ssh_use_sudo: Boolean(form.ssh_use_sudo),
-        output_dir: form.output_dir.trim() || '/home/backup',
-        filename_prefix: form.filename_prefix.trim() || 'openmrs-backup',
+        output_dir: check.normalized || defaultHostBackupDir,
+        filename_prefix: form.filename_prefix.trim() || (form.emr_system === 'bahmni' ? 'bahmni-backup' : 'openmrs-backup'),
         file_format: form.file_format,
         retention_count: Math.max(0, Number(form.retention_count || 0)),
         catch_up_missed: Boolean(form.catch_up_missed),
         cron_expr: form.cron_expr,
         enabled: Boolean(form.enabled),
       };
+      if (!useCustomDbCreds || !form.db_password) delete payload.db_password;
+      if (!form.ssh_password) delete payload.ssh_password;
 
       const url = editingScheduleId
         ? `/api/server-management/backups/schedules/${editingScheduleId}`
@@ -370,24 +409,29 @@ const DbBackupPage = () => {
   const handleEditSchedule = (sched) => {
     setEditingScheduleId(sched.id);
     const hasCustomCreds = Boolean((sched.db_user && sched.db_user !== 'admin') || sched.has_db_password);
-    // If a previous browser autofill saved db_user="admin", leave override unchecked so Update clears it cleanly
     const autofillSuspect = sched.db_user === 'admin';
     setUseCustomDbCreds(autofillSuspect ? false : hasCustomCreds);
+    const emr = sched.emr_system || 'openmrs3';
     setForm({
-      name: sched.name || 'Nightly OpenMRS 3 DB Backup',
+      name: sched.name || (emr === 'bahmni' ? 'Nightly Bahmni DB Backup' : 'Nightly OpenMRS 3 DB Backup'),
+      emr_system: emr,
+      deployment_type: sched.deployment_type || (emr === 'bahmni' ? 'auto' : 'docker'),
       target_mode: sched.target_mode || 'local',
+      use_vault_ssh: Boolean(sched.use_vault_ssh),
       container_name: sched.container_name || '',
       project_dir: sched.project_dir || '',
       db_name: sched.db_name || 'openmrs',
-      db_user: autofillSuspect ? '' : (sched.db_user || ''),
+      db_user: autofillSuspect ? '' : sched.db_user || '',
       db_password: '',
       ssh_host: sched.ssh_host || '',
       ssh_port: sched.ssh_port || 22,
       ssh_username: sched.ssh_username || '',
       ssh_password: '',
       ssh_use_sudo: Boolean(sched.ssh_use_sudo),
-      output_dir: String(sched.output_dir || '').startsWith('[Local') ? '/home/backup' : (sched.output_dir || '/home/backup'),
-      filename_prefix: sched.filename_prefix || 'openmrs-backup',
+      output_dir: String(sched.output_dir || '').toLowerCase().startsWith('[local')
+        ? defaultHostBackupDir
+        : sched.output_dir || defaultHostBackupDir,
+      filename_prefix: sched.filename_prefix || (emr === 'bahmni' ? 'bahmni-backup' : 'openmrs-backup'),
       file_format: sched.file_format || 'sql.gz',
       retention_count: sched.retention_count ?? 30,
       catch_up_missed: sched.catch_up_missed !== false,
@@ -457,7 +501,7 @@ const DbBackupPage = () => {
       showToast(`Deleted schedule "${pendingDeleteSched.name}"`, 'success');
       if (editingScheduleId === pendingDeleteSched.id) {
         setEditingScheduleId(null);
-        setForm(defaultConfig());
+        setForm({ ...defaultConfig('openmrs3'), output_dir: defaultHostBackupDir });
       }
       fetchAllData({ silent: true });
     } catch (err) {
@@ -470,7 +514,7 @@ const DbBackupPage = () => {
   const handleDownloadBackup = async (filename, dirPath = form.output_dir) => {
     try {
       const url = `/api/server-management/backups/download?output_dir=${encodeURIComponent(
-        dirPath || '/home/backup'
+        dirPath || defaultHostBackupDir
       )}&filename=${encodeURIComponent(filename)}`;
       const res = await fetch(url, { headers: authHeader() });
       if (!res.ok) {
@@ -498,7 +542,7 @@ const DbBackupPage = () => {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json', ...authHeader() },
         body: JSON.stringify({
-          output_dir: form.output_dir || '/home/backup',
+          output_dir: backupListing.output_dir || form.output_dir || defaultHostBackupDir,
           filename: pendingDeleteFile.filename,
         }),
       });
@@ -506,7 +550,12 @@ const DbBackupPage = () => {
       if (!res.ok) {
         throw new Error(extractErrorMessage(data, 'Delete failed'));
       }
-      showToast(`Deleted ${pendingDeleteFile.filename} (${data.freed_human || ''})`, 'success');
+      showToast(
+        data.already_missing
+          ? `Removed ${pendingDeleteFile.filename} (file was already deleted from disk)`
+          : `Deleted ${pendingDeleteFile.filename}${data.freed_human ? ` (${data.freed_human})` : ''}`,
+        'success'
+      );
       fetchAllData({ silent: true });
     } catch (err) {
       showToast(err.message || 'Failed to delete backup file', 'error');
@@ -518,6 +567,7 @@ const DbBackupPage = () => {
   const activeSchedCount = schedules.filter((s) => s.enabled).length;
   const dbContainer = envStatus?.db_container;
   const lastBackupResult = jobState?.meta?.backup_result;
+  const emrLabel = form.emr_system === 'bahmni' ? 'Bahmni' : 'OpenMRS 3';
 
   return (
     <div className="space-y-6 w-full">
@@ -525,15 +575,15 @@ const DbBackupPage = () => {
         hero
         accent="sky"
         icon={<HardDrive className="w-5 h-5" />}
-        title="OpenMRS 3 Database Backup"
-        subtitle="Automate consistent MariaDB/MySQL backups for local Clonezilla hospital deployments or remote SSH servers."
+        title="Database Backup"
+        subtitle="Automate consistent MariaDB / MySQL backups for OpenMRS 3 and Bahmni (Local or Remote SSH)."
         breadcrumbs={[
           { label: 'Overview', to: '/' },
           { label: 'Server Management', to: '/server-management' },
-          { label: 'OpenMRS 3 Database Backup', to: '/server-management/db-backup' },
+          { label: 'Database Backup', to: '/server-management/db-backup' },
         ]}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="secondary"
               size="sm"
@@ -561,11 +611,29 @@ const DbBackupPage = () => {
       {/* Top KPI Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard
-          title="OpenMRS 3 Database"
-          value={dbContainer?.running ? 'Online' : envStatus?.docker_available ? 'Stopped' : 'Remote'}
-          subtitle={dbContainer?.name ? `${dbContainer.name} (${dbContainer.image})` : 'Auto-detects on run'}
+          title={`${emrLabel} Database`}
+          value={
+            form.target_mode === 'ssh'
+              ? 'Remote SSH'
+              : envStatus?.effective_deployment === 'bare_metal' && envStatus?.bare_metal_ready
+              ? 'Host MySQL'
+              : dbContainer?.running
+              ? 'Online'
+              : envStatus?.docker_available
+              ? 'Stopped'
+              : 'Remote'
+          }
+          subtitle={
+            form.target_mode === 'ssh'
+              ? form.use_vault_ssh && bahmniVault?.configured
+                ? `Vault: ${bahmniVault.username}@${bahmniVault.host}`
+                : form.ssh_host || 'Configure SSH target below'
+              : dbContainer?.name
+              ? `${dbContainer.name} (${dbContainer.image})`
+              : envStatus?.bare_metal_properties_file || 'Auto-detects on run'
+          }
           icon={<Database className="w-5 h-5" />}
-          accent={dbContainer?.running ? 'emerald' : 'amber'}
+          accent={dbContainer?.running || envStatus?.bare_metal_ready || form.target_mode === 'ssh' ? 'emerald' : 'amber'}
         />
         <MetricCard
           title="Active Schedules"
@@ -584,7 +652,7 @@ const DbBackupPage = () => {
         <MetricCard
           title="Free Disk Space"
           value={backupListing.directory?.free_human || envStatus?.backup_directory?.free_human || '—'}
-          subtitle={`Folder: ${form.output_dir || '/home/backup'}`}
+          subtitle={`Folder: ${form.output_dir || defaultHostBackupDir}`}
           icon={<FolderOpen className="w-5 h-5" />}
           accent="slate"
         />
@@ -600,7 +668,7 @@ const DbBackupPage = () => {
             isStreaming={isStreaming}
             onCancel={cancelActiveJob}
             onReset={resetJob}
-            title="OpenMRS 3 Database Backup"
+            title={`${emrLabel} Database Backup`}
             showDownloadButtons={false}
             autoSaveOnComplete={false}
           />
@@ -632,7 +700,7 @@ const DbBackupPage = () => {
               {editingScheduleId ? 'Edit Automatic Backup Schedule' : 'Backup Configuration & Automatic Schedule'}
             </CardTitle>
             <CardDescription>
-              Configure target server, output folder, file format, and schedule. Works automatically on Clonezilla hospital images.
+              Configure OpenMRS 3 or Bahmni target server, output folder, file format, and schedule.
             </CardDescription>
           </div>
           {editingScheduleId && (
@@ -642,7 +710,7 @@ const DbBackupPage = () => {
               onClick={() => {
                 setEditingScheduleId(null);
                 setUseCustomDbCreds(false);
-                setForm(defaultConfig());
+                setForm({ ...defaultConfig('openmrs3'), output_dir: defaultHostBackupDir });
               }}
               icon={<X className="w-3.5 h-3.5" />}
             >
@@ -653,79 +721,91 @@ const DbBackupPage = () => {
 
         <CardContent>
           <form onSubmit={handleSaveSchedule} autoComplete="off" className="space-y-5">
-            {/* Row 1: Server Mode + File Format */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Select
-                id="backup-target-mode"
-                label="Server Mode"
-                hint="Choose Local when IMNID Hub runs on the same Linux server as OpenMRS 3 (auto-detects Docker), or Remote SSH to back up another hospital server."
-                value={form.target_mode}
-                onChange={(e) => {
-                  updateField('target_mode', e.target.value);
-                  setConnTestResult(null);
-                }}
-                options={TARGET_MODE_OPTIONS}
-              />
+            {/* Step 1: Target EMR Database */}
+            <FormSection step="1" title="Target EMR Database">
+              <div className={`grid grid-cols-1 ${form.emr_system === 'bahmni' ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-4 items-start`}>
+                <Select
+                  id="backup-emr-system"
+                  label="EMR System"
+                  hint="Choose OpenMRS 3 (Docker MariaDB) or Bahmni 0.93 / 2.x (CentOS bare-metal MySQL or Docker)."
+                  value={form.emr_system}
+                  onChange={(e) => handleEmrSystemChange(e.target.value)}
+                  options={EMR_SYSTEM_OPTIONS}
+                />
 
-              <Select
-                id="backup-file-format"
-                label="Backup File Format"
-                hint="Choose compressed .sql.gz (recommended, ~10x smaller) or uncompressed plain .sql."
-                value={form.file_format}
-                onChange={(e) => updateField('file_format', e.target.value)}
-                options={FILE_FORMAT_OPTIONS}
-              />
-            </div>
+                {form.emr_system === 'bahmni' && (
+                  <Select
+                    id="backup-bahmni-deployment"
+                    label="Bahmni Deployment"
+                    hint="CentOS 7 Bahmni 0.93 runs native host MySQL/MariaDB (Bare-Metal); newer setups may run Docker (openmrsdb). Auto-detect handles both."
+                    value={form.deployment_type}
+                    onChange={(e) => updateField('deployment_type', e.target.value)}
+                    options={BAHMNI_DEPLOYMENT_OPTIONS}
+                  />
+                )}
 
-            {/* Auto-detection banner for Local mode */}
-            {form.target_mode === 'local' && (
-              <div className="p-3.5 rounded-xl border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/60 dark:bg-sky-950/25 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 mt-0.5 shrink-0" />
-                  <div className="text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
-                    {dbContainer?.running ? (
-                      <>
-                        <p className="font-semibold text-slate-900 dark:text-white">
-                          Auto-detected <span className="font-mono">{dbContainer.name}</span> ({dbContainer.image})
-                        </p>
-                        <p className="text-slate-600 dark:text-slate-400">
-                          Database: <span className="font-mono">{envStatus?.detected_db_name || 'openmrs'}</span>
-                          {' · '}Credentials read automatically from container environment (works across hospitals even if DB passwords differ).
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="font-semibold text-amber-800 dark:text-amber-300">
-                          Local OpenMRS 3 database container not currently running
-                        </p>
-                        <p className="text-slate-600 dark:text-slate-400">
-                          {envStatus?.docker_error ||
-                            'Start openmrs-production or switch to Remote SSH if OpenMRS 3 runs on a separate server.'}
-                        </p>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={handleTestConnection}
-                  loading={testingConn}
-                  icon={<Wifi className="w-3.5 h-3.5" />}
-                >
-                  Test DB Connection
-                </Button>
+                <Select
+                  id="backup-target-mode"
+                  label="Server Location"
+                  hint="Local when IMNID Hub runs on the same Linux server as the EMR, or Remote SSH for another server on the network."
+                  value={form.target_mode}
+                  onChange={(e) => {
+                    updateField('target_mode', e.target.value);
+                    setConnTestResult(null);
+                  }}
+                  options={TARGET_MODE_OPTIONS}
+                />
+
+                <Select
+                  id="backup-file-format"
+                  label="Backup File Format"
+                  hint="Choose compressed .sql.gz (recommended, ~10x smaller) or uncompressed plain .sql."
+                  value={form.file_format}
+                  onChange={(e) => updateField('file_format', e.target.value)}
+                  options={FILE_FORMAT_OPTIONS}
+                />
               </div>
-            )}
 
-            {/* Remote SSH connection fields */}
-            {form.target_mode === 'ssh' && (
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                    Remote OpenMRS 3 SSH Server
-                  </span>
+              {/* Auto-detection banner for Local mode */}
+              {form.target_mode === 'local' && (
+                <div className="p-3.5 rounded-xl border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/60 dark:bg-sky-950/25 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 mt-0.5 shrink-0" />
+                    <div className="text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
+                      {form.emr_system === 'bahmni' && envStatus?.effective_deployment === 'bare_metal' ? (
+                        <>
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            Bahmni Bare-Metal MySQL Mode ({envStatus?.bare_metal_ready ? 'mysqldump Ready' : 'Not Detected Locally'})
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-400">
+                            {envStatus?.bare_metal_properties_file
+                              ? `Auto-reads credentials from ${envStatus.bare_metal_properties_file}.`
+                              : 'If Bahmni runs on a separate CentOS 7 server, switch Server Location to Remote SSH.'}
+                          </p>
+                        </>
+                      ) : dbContainer?.running ? (
+                        <>
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            Auto-detected <span className="font-mono">{dbContainer.name}</span> ({dbContainer.image})
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-400">
+                            Database: <span className="font-mono">{envStatus?.detected_db_name || 'openmrs'}</span>
+                            {' · '}Credentials read automatically from container environment.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="font-semibold text-amber-800 dark:text-amber-300">
+                            Local {emrLabel} database not currently detected
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-400">
+                            {envStatus?.docker_error ||
+                              `Start ${emrLabel} locally or switch Server Location to Remote SSH if ${emrLabel} runs on another server.`}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
@@ -734,168 +814,153 @@ const DbBackupPage = () => {
                     loading={testingConn}
                     icon={<Wifi className="w-3.5 h-3.5" />}
                   >
-                    Test SSH &amp; DB
+                    Test DB Connection
                   </Button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <TextInput
-                    id="backup-ssh-host"
-                    label="SSH Host / IP"
-                    hint="IP address or hostname of the Linux server running OpenMRS 3."
-                    value={form.ssh_host}
-                    onChange={(e) => updateField('ssh_host', e.target.value)}
-                    placeholder="192.168.1.50"
-                  />
-                  <TextInput
-                    id="backup-ssh-port"
-                    label="SSH Port"
-                    type="number"
-                    value={form.ssh_port}
-                    onChange={(e) => updateField('ssh_port', e.target.value)}
-                    placeholder="22"
-                  />
-                  <TextInput
-                    id="backup-ssh-user"
-                    name="imnid_backup_ssh_user"
-                    autoComplete="off"
-                    label="SSH Username"
-                    value={form.ssh_username}
-                    onChange={(e) => updateField('ssh_username', e.target.value)}
-                    placeholder="kbrom"
-                  />
-                  <TextInput
-                    id="backup-ssh-pass"
-                    name="imnid_backup_ssh_secret"
-                    autoComplete="new-password"
-                    label="SSH Password"
-                    type="password"
-                    hint={
-                      editingScheduleId
-                        ? 'Leave blank to keep the saved encrypted SSH password.'
-                        : 'Stored encrypted in the IMNID Hub database.'
-                    }
-                    value={form.ssh_password}
-                    onChange={(e) => updateField('ssh_password', e.target.value)}
-                    placeholder={editingScheduleId ? '•••••••• (unchanged)' : 'Enter SSH password'}
-                  />
-                </div>
-                <Checkbox
-                  id="backup-ssh-sudo"
-                  label="Use sudo for Docker on remote server"
-                  tooltip="Enable if the SSH user is not in the remote server's docker group."
-                  checked={Boolean(form.ssh_use_sudo)}
-                  onChange={(e) => updateField('ssh_use_sudo', e.target.checked)}
-                />
-              </div>
-            )}
+              )}
 
-            {/* Connection test result banner */}
-            {connTestResult && (
-              <div
-                className={`px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
-                  connTestResult.ok
-                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
-                    : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-300'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{connTestResult.detail}</span>
-              </div>
-            )}
-
-            {/* Output folder, Prefix, Retention */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
-              <div className="space-y-2">
-                <div className="flex items-end gap-2">
-                  <div className="flex-1 min-w-0">
-                    <TextInput
-                      id="backup-output-dir"
-                      name="imnid_backup_output_dir"
-                      autoComplete="off"
-                      mono
-                      label="Backup Folder (Server Path)"
-                      hint="Real Linux folder path on this server where backups are saved (default: /home/backup). Click Browse to pick a server folder or external drive."
-                      value={form.output_dir}
-                      onChange={(e) => updateField('output_dir', e.target.value)}
-                      placeholder="/home/backup"
-                      error={
-                        isInvalidOutputDir(form.output_dir)
-                          ? 'Enter an absolute server path like /home/backup'
-                          : false
-                      }
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    size="md"
-                    variant="secondary"
-                    onClick={openServerFolderBrowser}
-                    icon={<FolderOpen className="w-4 h-4" />}
-                  >
-                    Browse
-                  </Button>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {['/home/backup', '/var/lib/imnid-hub/data/exports'].map((preset) => (
-                    <button
-                      key={preset}
+              {/* Remote SSH connection fields */}
+              {form.target_mode === 'ssh' && (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                      Remote {emrLabel} SSH Server
+                    </span>
+                    <Button
                       type="button"
-                      onClick={() => {
-                        updateField('output_dir', preset);
-                        fetchAllData({ silent: true, dirOverride: preset });
-                      }}
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
-                        form.output_dir === preset
-                          ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-700 font-semibold'
-                          : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-sky-300'
-                      }`}
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleTestConnection}
+                      loading={testingConn}
+                      icon={<Wifi className="w-3.5 h-3.5" />}
                     >
-                      {preset}
-                    </button>
-                  ))}
+                      Test SSH &amp; DB
+                    </Button>
+                  </div>
+
+                  {form.emr_system === 'bahmni' && bahmniVault?.configured && (
+                    <div className="p-3 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/60">
+                      <Checkbox
+                        id="backup-use-vault-ssh"
+                        label={`Use saved Bahmni SSH connection from Settings (${bahmniVault.username}@${bahmniVault.host}:${bahmniVault.port})`}
+                        tooltip="Automatically reuses the encrypted Bahmni Server (SSH) credentials saved under Settings & Connections."
+                        checked={Boolean(form.use_vault_ssh)}
+                        onChange={(e) => updateField('use_vault_ssh', e.target.checked)}
+                      />
+                    </div>
+                  )}
+
+                  {!(form.emr_system === 'bahmni' && form.use_vault_ssh && bahmniVault?.configured) && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <TextInput
+                        id="backup-ssh-host"
+                        name="imnid_backup_ssh_host"
+                        autoComplete="off"
+                        label="SSH Host / IP"
+                        hint={`IP address or hostname of the Linux server running ${emrLabel}.`}
+                        value={form.ssh_host}
+                        onChange={(e) => updateField('ssh_host', e.target.value)}
+                        placeholder="172.16.75.128"
+                      />
+                      <TextInput
+                        id="backup-ssh-port"
+                        label="SSH Port"
+                        type="number"
+                        value={form.ssh_port}
+                        onChange={(e) => updateField('ssh_port', e.target.value)}
+                        placeholder="22"
+                      />
+                      <TextInput
+                        id="backup-ssh-user"
+                        name="imnid_backup_ssh_user"
+                        autoComplete="off"
+                        label="SSH Username"
+                        value={form.ssh_username}
+                        onChange={(e) => updateField('ssh_username', e.target.value)}
+                        placeholder="root"
+                      />
+                      <TextInput
+                        id="backup-ssh-pass"
+                        name="imnid_backup_ssh_secret"
+                        autoComplete="new-password"
+                        label="SSH Password"
+                        type="password"
+                        hint={
+                          editingScheduleId
+                            ? 'Leave blank to keep the saved encrypted SSH password.'
+                            : 'Stored encrypted in the IMNID Hub database.'
+                        }
+                        value={form.ssh_password}
+                        onChange={(e) => updateField('ssh_password', e.target.value)}
+                        placeholder={editingScheduleId ? '•••••••• (unchanged)' : 'Enter SSH password'}
+                      />
+                    </div>
+                  )}
+
+                  <Checkbox
+                    id="backup-ssh-sudo"
+                    label="Use sudo on remote server"
+                    tooltip="Enable if the SSH user needs sudo to access Docker or /etc/openmrs/openmrs-runtime.properties."
+                    checked={Boolean(form.ssh_use_sudo)}
+                    onChange={(e) => updateField('ssh_use_sudo', e.target.checked)}
+                  />
                 </div>
-              </div>
-              <TextInput
-                id="backup-filename-prefix"
-                label="Filename Prefix"
-                hint="Files are named <prefix>-YYYYMMDD-HHMMSS.sql.gz (or .sql)."
-                value={form.filename_prefix}
-                onChange={(e) => updateField('filename_prefix', e.target.value)}
-                placeholder="openmrs-backup"
-              />
-              <TextInput
-                id="backup-retention"
-                label="Keep Last Backups"
-                type="number"
-                min={0}
-                max={3650}
-                hint="Automatically deletes older backups matching this prefix after a successful run. Set 0 to keep all."
-                value={form.retention_count}
-                onChange={(e) => updateField('retention_count', e.target.value)}
-                placeholder="30"
-              />
-            </div>
+              )}
 
-            {/* Optional Advanced DB Override */}
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowAdvancedDb((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer"
+              {/* Connection test result banner */}
+              {connTestResult && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                    connTestResult.ok
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-300'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{connTestResult.detail}</span>
+                </div>
+              )}
+
+              {/* Optional Advanced DB Overrides */}
+              <AdvancedOptionsPanel
+                title="Advanced Container & Database Overrides"
+                hint="Optional overrides for Docker container name, database name, or manual MySQL/MariaDB credentials. Leave defaults for automatic detection."
+                isOpen={showAdvancedDb}
+                onToggle={setShowAdvancedDb}
+                isModified={isAdvancedDbModified}
+                onReset={() => {
+                  updateField('container_name', '');
+                  updateField('db_name', 'openmrs');
+                  setUseCustomDbCreds(false);
+                  updateField('db_user', '');
+                  updateField('db_password', '');
+                }}
+                summaryChips={[
+                  {
+                    label: 'Container',
+                    value: form.container_name.trim() || 'Auto-detect',
+                    modified: Boolean(form.container_name.trim()),
+                  },
+                  {
+                    label: 'Database',
+                    value: form.db_name.trim() || 'openmrs',
+                    modified: Boolean(form.db_name.trim() && form.db_name.trim() !== 'openmrs'),
+                  },
+                  {
+                    label: 'Credentials',
+                    value: useCustomDbCreds ? form.db_user.trim() || 'Custom' : 'Auto',
+                    modified: useCustomDbCreds,
+                  },
+                ]}
               >
-                {showAdvancedDb ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                Advanced Container / DB Overrides (Optional — auto-detected by default)
-              </button>
-
-              {showAdvancedDb && (
-                <div className="mt-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <TextInput
                       id="backup-container-name"
                       name="imnid_backup_container_name"
                       autoComplete="off"
                       label="DB Container Name"
-                      hint="Leave blank to auto-detect openmrs-production-db-1."
+                      hint="For Docker deployments only. Leave blank to auto-detect (e.g. openmrs-production-db-1 or openmrsdb)."
                       value={form.container_name}
                       onChange={(e) => updateField('container_name', e.target.value)}
                       placeholder="Auto-detect"
@@ -912,8 +977,8 @@ const DbBackupPage = () => {
                   </div>
                   <Checkbox
                     id="backup-custom-db-creds"
-                    label="Override MariaDB username & password manually"
-                    tooltip="Leave unchecked (recommended): IMNID Hub reads MYSQL_USER and MYSQL_PASSWORD automatically from the OpenMRS 3 container, preventing browser password-manager autofill mistakes."
+                    label="Override MySQL / MariaDB username & password manually"
+                    tooltip="Leave unchecked (recommended): IMNID Hub auto-reads DB credentials from the container or Bahmni openmrs-runtime.properties."
                     checked={useCustomDbCreds}
                     onChange={(e) => {
                       const next = e.target.checked;
@@ -925,13 +990,13 @@ const DbBackupPage = () => {
                     }}
                   />
                   {useCustomDbCreds && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                       <TextInput
                         id="backup-db-user"
                         name="imnid_mariadb_override_user"
                         autoComplete="off"
-                        label="MariaDB Username"
-                        hint="Usually 'openmrs' or 'root' (NOT your IMNID Hub login username)."
+                        label="Database Username"
+                        hint="Usually 'openmrs', 'openmrs-user', or 'root' (NOT your IMNID Hub login username)."
                         value={form.db_user}
                         onChange={(e) => updateField('db_user', e.target.value)}
                         placeholder="openmrs"
@@ -940,21 +1005,76 @@ const DbBackupPage = () => {
                         id="backup-db-password"
                         name="imnid_mariadb_override_secret"
                         autoComplete="new-password"
-                        label="MariaDB Password"
+                        label="Database Password"
                         type="password"
-                        hint="Password for the MariaDB/MySQL user inside the container."
+                        hint="Password for the MySQL / MariaDB user."
                         value={form.db_password}
                         onChange={(e) => updateField('db_password', e.target.value)}
-                        placeholder="Enter MariaDB password"
+                        placeholder="Enter database password"
                       />
                     </div>
                   )}
                 </div>
-              )}
-            </div>
+              </AdvancedOptionsPanel>
+            </FormSection>
 
-            {/* Automatic Schedule Section */}
-            <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-4">
+            {/* Step 2: Backup Destination & Retention */}
+            <FormSection step="2" title="Backup Destination & Retention">
+              <HostDirectoryInput
+                id="backup-output-dir"
+                name="imnid_backup_output_dir"
+                label="Backup Folder"
+                tooltip={`Any writable directory on the computer where IMNID Hub is installed${
+                  hostInfo?.hostname ? ` (${hostInfo.hostname}, ${hostInfo.os_label})` : ''
+                }. Click Browse Local... to navigate to any folder or type a full path.`}
+                value={form.output_dir}
+                onChange={(val) => {
+                  userEditedDirRef.current = true;
+                  updateField('output_dir', val);
+                }}
+                onSelectPath={(chosenPath) => {
+                  userEditedDirRef.current = true;
+                  updateField('output_dir', chosenPath);
+                  fetchAllData({ silent: true, dirOverride: chosenPath });
+                }}
+                onBlurValid={(normalized) => {
+                  fetchAllData({ silent: true, dirOverride: normalized });
+                }}
+                authHeader={authHeader}
+                hostInfo={hostInfo}
+                presets={hostPresets}
+                placeholder={defaultHostBackupDir}
+                allowCreateFolder
+                modalTitle="Select Backup Folder"
+                accent="sky"
+                showToast={showToast}
+              />
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <TextInput
+                  id="backup-filename-prefix"
+                  label="Filename Prefix"
+                  hint="Files are named <prefix>-YYYYMMDD-HHMMSS.sql.gz (or .sql)."
+                  value={form.filename_prefix}
+                  onChange={(e) => updateField('filename_prefix', e.target.value)}
+                  placeholder={form.emr_system === 'bahmni' ? 'bahmni-backup' : 'openmrs-backup'}
+                />
+                <TextInput
+                  id="backup-retention"
+                  label="Keep Last Backups"
+                  type="number"
+                  min={0}
+                  max={3650}
+                  hint="Automatically deletes older backups matching this prefix after a successful run. Set 0 to keep all."
+                  value={form.retention_count}
+                  onChange={(e) => updateField('retention_count', e.target.value)}
+                  placeholder="30"
+                />
+              </div>
+            </FormSection>
+
+            {/* Step 3: Automatic Schedule */}
+            <FormSection step="3" title="Automatic Schedule">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                 <TextInput
                   id="backup-schedule-name"
@@ -964,7 +1084,7 @@ const DbBackupPage = () => {
                   onChange={(e) => updateField('name', e.target.value)}
                   placeholder="Nightly OpenMRS 3 DB Backup"
                 />
-                <div className="flex flex-wrap items-center gap-5 pb-1">
+                <div className="md:min-h-[42px] flex flex-wrap items-center gap-5">
                   <Checkbox
                     id="backup-catchup"
                     label="Catch up missed backups on startup"
@@ -975,6 +1095,7 @@ const DbBackupPage = () => {
                   <Checkbox
                     id="backup-enabled"
                     label="Enabled"
+                    tooltip="Controls whether this automatic schedule runs on its timer. Uncheck to pause without deleting."
                     checked={Boolean(form.enabled)}
                     onChange={(e) => updateField('enabled', e.target.checked)}
                   />
@@ -987,33 +1108,28 @@ const DbBackupPage = () => {
                 onChange={(expr) => updateField('cron_expr', expr)}
                 timezoneLabel="Server Local Time"
               />
+            </FormSection>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Tip: Click <strong>Backup Now</strong> to test an immediate backup, or <strong>Save Schedule</strong> to run automatically in the background.
-                </p>
-                <div className="flex items-center gap-2.5">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={isViewer}
-                    loading={runningManual}
-                    onClick={handleBackupNow}
-                    icon={<Play className="w-3.5 h-3.5" />}
-                  >
-                    Backup Now (.{form.file_format})
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={isViewer}
-                    loading={savingSchedule}
-                    icon={editingScheduleId ? <Edit3 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                  >
-                    {editingScheduleId ? 'Update Schedule' : 'Save Automatic Schedule'}
-                  </Button>
-                </div>
-              </div>
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={isViewer}
+                loading={runningManual}
+                onClick={handleBackupNow}
+                icon={<Play className="w-3.5 h-3.5" />}
+              >
+                Backup Now (.{form.file_format})
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={isViewer}
+                loading={savingSchedule}
+                icon={editingScheduleId ? <Edit3 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              >
+                {editingScheduleId ? 'Update Schedule' : 'Save Automatic Schedule'}
+              </Button>
             </div>
           </form>
         </CardContent>
@@ -1027,14 +1143,14 @@ const DbBackupPage = () => {
             Automatic Backup Schedules
           </CardTitle>
           <CardDescription>
-            Runs automatically via IMNID Hub&apos;s background service — no manual crontab required.
+            Runs automatically via IMNID Hub&apos;s background service for both OpenMRS 3 and Bahmni.
           </CardDescription>
         </CardHeader>
         <CardContent>
           {schedules.length === 0 ? (
             <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
               No automatic backup schedules configured yet. Use the form above to schedule daily or weekly backups into{' '}
-              <span className="font-mono">/home/backup</span>.
+              <span className="font-mono">{form.output_dir || defaultHostBackupDir}</span>.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1054,14 +1170,21 @@ const DbBackupPage = () => {
                   {schedules.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
                       <td className="py-3 pr-3 align-top">
-                        <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                        <div className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
                           <span>{s.name}</span>
+                          <Badge variant={s.emr_system === 'bahmni' ? 'warning' : 'info'}>
+                            {s.emr_system === 'bahmni' ? 'Bahmni' : 'OpenMRS 3'}
+                          </Badge>
                           {!s.enabled && <Badge variant="neutral">Paused</Badge>}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           {s.target_mode === 'ssh'
-                            ? `SSH: ${s.ssh_username}@${s.ssh_host}:${s.ssh_port}`
-                            : `Local Docker (${s.container_name || 'Auto-detect'})`}
+                            ? s.use_vault_ssh
+                              ? 'SSH: Saved Bahmni Vault'
+                              : `SSH: ${s.ssh_username}@${s.ssh_host}:${s.ssh_port}`
+                            : s.deployment_type === 'bare_metal'
+                            ? 'Local Bare-Metal MySQL'
+                            : `Local (${s.container_name || 'Auto-detect'})`}
                           {s.catch_up_missed ? ' · Catch-up ON' : ''}
                         </div>
                       </td>
@@ -1169,7 +1292,7 @@ const DbBackupPage = () => {
         </CardContent>
       </Card>
 
-      {/* Saved Backup Files Table */}
+      {/* Saved Backup Files Table (Download + Delete) */}
       <Card>
         <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
@@ -1178,7 +1301,7 @@ const DbBackupPage = () => {
               Saved Backups in <span className="font-mono text-sm">{backupListing.output_dir || form.output_dir}</span>
             </CardTitle>
             <CardDescription>
-              Download backup files to an external USB drive or remove old manual dumps.
+              Download backup files to external storage or clean up old manual dumps. To restore a database, use Server Management → Database Restore.
             </CardDescription>
           </div>
           <Button
@@ -1259,107 +1382,13 @@ const DbBackupPage = () => {
         </CardContent>
       </Card>
 
-      {/* Server Folder Browser Modal */}
-      <Modal
-        isOpen={folderModalOpen}
-        onClose={() => setFolderModalOpen(false)}
-        title="Select Server Backup Folder"
-        size="md"
-      >
-        <div className="space-y-3">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Browse real directories on the Linux server (including external drives under <span className="font-mono">/media</span> or <span className="font-mono">/mnt</span>).
-          </p>
-
-          {/* Quick Shortcuts */}
-          {folderBrowser.shortcuts.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {folderBrowser.shortcuts.map((sc) => (
-                <button
-                  key={sc.path}
-                  type="button"
-                  onClick={() => loadServerDirectory(sc.path)}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-                >
-                  {sc.label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Current path bar */}
-          <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-            <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-              {folderBrowser.current_path}
-            </span>
-            {folderBrowser.parent_path && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => loadServerDirectory(folderBrowser.parent_path)}
-                icon={<FolderUp className="w-3.5 h-3.5" />}
-              >
-                Up
-              </Button>
-            )}
-          </div>
-
-          {folderBrowser.error && (
-            <p className="text-xs text-rose-600 dark:text-rose-400">{folderBrowser.error}</p>
-          )}
-
-          {/* Directory list */}
-          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
-            {folderBrowser.loading ? (
-              <div className="py-8 text-center text-xs text-slate-400">Loading server folders...</div>
-            ) : folderBrowser.directories.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">No subfolders inside this directory.</div>
-            ) : (
-              folderBrowser.directories.map((d) => (
-                <button
-                  key={d.path}
-                  type="button"
-                  onClick={() => loadServerDirectory(d.path)}
-                  className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
-                >
-                  <span className="flex items-center gap-2 text-xs font-mono text-slate-800 dark:text-slate-200 truncate">
-                    <FolderOpen className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                    {d.name}
-                  </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <Button type="button" size="sm" variant="ghost" onClick={() => setFolderModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                updateField('output_dir', folderBrowser.current_path);
-                setFolderModalOpen(false);
-                fetchAllData({ silent: true, dirOverride: folderBrowser.current_path });
-              }}
-            >
-              Use {folderBrowser.current_path}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
       {/* Delete Schedule Confirm */}
       <ConfirmDialog
         isOpen={Boolean(pendingDeleteSched)}
         onClose={() => setPendingDeleteSched(null)}
         onConfirm={handleConfirmDeleteSchedule}
         title="Delete Backup Schedule"
-        message={`Remove automatic backup schedule "${pendingDeleteSched?.name || ''}"? Existing backup files in ${pendingDeleteSched?.output_dir || '/home/backup'} will NOT be deleted.`}
+        message={`Remove automatic backup schedule "${pendingDeleteSched?.name || ''}"? Existing backup files in ${pendingDeleteSched?.output_dir || defaultHostBackupDir} will NOT be deleted.`}
         confirmLabel="Delete Schedule"
         variant="danger"
       />

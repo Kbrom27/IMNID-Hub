@@ -16,6 +16,7 @@ import {
   JobPanel,
   Badge,
   FieldLabel,
+  FormSection,
 } from '../../ui';
 import { useToast } from '../../ui/ToastProvider';
 import { useAuth } from '../../context/AuthContext';
@@ -92,62 +93,59 @@ const CleaningPage = () => {
       />
 
       <Card>
-        <CardContent className="space-y-6">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <FieldLabel
-                label="Tracker CSV File"
-                tooltip="Upload the exported DHIS2 tracker CSV file to pivot into one row per tracked entity (patient)."
-              />
-              {selectedFile && (
+        <CardContent className="space-y-5">
+          <FormSection
+            step="1"
+            title="Input CSV File"
+            action={
+              selectedFile && (
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedFile(null);
                     setFilename('');
                   }}
-                  className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 font-semibold inline-flex items-center gap-1"
+                  className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" /> Clear file
                 </button>
-              )}
+              )
+            }
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <FileDropzone
+                label="Tracker CSV File"
+                tooltip="Upload the exported DHIS2 tracker CSV file to pivot into one row per tracked entity (patient)."
+                accept=".csv"
+                maxSize={100 * 1024 * 1024}
+                value={selectedFile}
+                onChange={handleFileChange}
+              />
             </div>
+          </FormSection>
 
-            <FileDropzone
-              accept=".csv"
-              maxSize={100 * 1024 * 1024}
-              value={selectedFile}
-              onChange={handleFileChange}
-            />
-
-            {selectedFile && (
-              <div className="p-2.5 rounded-lg bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <FileSpreadsheet className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                  <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{selectedFile.name}</span>
-                  <span className="text-slate-400">({(selectedFile.size / 1024 / 1024).toFixed(2)} MB)</span>
-                </div>
-                <Badge variant="teal">Loaded</Badge>
+          <FormSection step="2" title="Output Destination">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="md:col-span-2">
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where the transformed wide-format CSV file will be saved."
+                  value={outputDir}
+                  onChange={setOutputDir}
+                />
               </div>
-            )}
-          </div>
+              <TextInput
+                label="Output File Name"
+                tooltip="Custom output filename for the transformed CSV."
+                value={filename}
+                onChange={(e) => setFilename(e.target.value)}
+                placeholder={effectiveOutFilename}
+                leadingIcon={<FileText className="w-4 h-4 text-slate-400" />}
+              />
+            </div>
+          </FormSection>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <DirectoryPicker
-              label="Output Directory"
-              value={outputDir}
-              onChange={setOutputDir}
-            />
-            <TextInput
-              label="Output File Name"
-              value={filename}
-              onChange={(e) => setFilename(e.target.value)}
-              placeholder={effectiveOutFilename}
-              leadingIcon={<FileText className="w-4 h-4 text-slate-400" />}
-            />
-          </div>
-
-          <div className="flex justify-center pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex justify-center pt-2">
             <Button
               variant="primary"
               icon={<Sparkles className="w-4 h-4 mr-1.5" />}

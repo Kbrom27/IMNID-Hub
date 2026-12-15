@@ -17,7 +17,7 @@ FROM python:3.12-slim AS runner
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends     curl     ca-certificates     && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends     curl     ca-certificates     docker-cli     && rm -rf /var/lib/apt/lists/*
 
 # Create dedicated non-root user
 RUN groupadd -g 1001 appgroup &&     useradd -u 1001 -g appgroup -m -s /bin/bash appuser

@@ -10,6 +10,7 @@ import {
   CardContent,
   Button,
   TextInput,
+  Select,
   OptionCard,
   AdvancedOptionsPanel,
   RunSummaryBar,
@@ -901,8 +902,9 @@ const Legacy21ToolsPage = () => {
                 key={tool.id}
                 type="button"
                 aria-pressed={isSelected}
+                title={tool.desc || tool.name}
                 onClick={() => setSelectedToolId(tool.id)}
-                className={`group relative p-4 rounded-xl text-left transition-all duration-150 border flex flex-col gap-2 cursor-pointer ${
+                className={`group relative p-3.5 rounded-xl text-left transition-all duration-150 border flex flex-col gap-2 cursor-pointer ${
                   isSelected
                     ? 'bg-gradient-to-br from-teal-50/90 to-cyan-50/50 dark:from-teal-950/60 dark:to-cyan-950/30 border-teal-500 dark:border-teal-400 text-teal-950 dark:text-teal-50 shadow-card ring-2 ring-teal-500/20'
                     : 'border-slate-200/85 dark:border-slate-800 hover:border-teal-300 dark:hover:border-teal-700/80 bg-slate-50/50 dark:bg-slate-900/50 text-slate-800 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-900 hover:shadow-sm hover:-translate-y-0.5'
@@ -933,15 +935,8 @@ const Legacy21ToolsPage = () => {
                     <span className="w-2 h-2 rounded-full bg-teal-500 dark:bg-teal-400 shadow-[0_0_6px_rgba(20,184,166,0.7)] shrink-0" />
                   )}
                 </div>
-                <div className="space-y-1">
-                  <div className="font-bold text-sm leading-snug text-slate-900 dark:text-white">
-                    {tool.name}
-                  </div>
-                  {tool.desc && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
-                      {tool.desc}
-                    </p>
-                  )}
+                <div className="font-bold text-sm leading-snug text-slate-900 dark:text-white">
+                  {tool.name}
                 </div>
               </button>
             );
@@ -1181,7 +1176,7 @@ const Legacy21ToolsPage = () => {
                         </div>
                       )}
                       {inputs.cm11_export_mode !== 'db' && (
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
                           <TextInput
                             label="Batch Size"
                             tooltip="Number of concepts requested per REST API page (50 to 500)."
@@ -1201,7 +1196,7 @@ const Legacy21ToolsPage = () => {
                           <OptionCard
                             id="cm11-adaptive-throttle"
                             title="Adaptive Throttling"
-                            description="Auto-slows REST pages if server latency spikes"
+                            tooltip="Auto-slows REST pages if server latency spikes."
                             checked={Boolean(inputs.cm11_adaptive_throttle)}
                             onChange={(e) => handleInputChange('cm11_adaptive_throttle', e.target.checked)}
                           />
@@ -1211,7 +1206,7 @@ const Legacy21ToolsPage = () => {
                   </AdvancedOptionsPanel>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
                   <DirectoryPicker
                     label="Output Directory"
                     tooltip="Folder where the exported server concepts CSV file will be saved."
@@ -1232,31 +1227,32 @@ const Legacy21ToolsPage = () => {
             {/* CM-12 */}
             {selectedToolId === 'cm12_legacy_conv' && (
               <div className="space-y-5">
-                <FileDropzone
-                  label="Mapping File"
-                  tooltip="Excel or CSV spreadsheet mapping DHIS2 data elements to OpenMRS concepts."
-                  accept=".xlsx,.xls,.csv"
-                  filePath={inputs.cm12_input_file}
-                  uploading={uploadingField === 'cm12_input_file'}
-                  onFileSelect={(file) => handleFileUpload(file, 'cm12_input_file')}
-                  onRemove={() => handleInputChange('cm12_input_file', '')}
-                  helperText="Click to browse or drop DHIS2 mapping spreadsheet (.xlsx, .xls, .csv)"
-                />
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                  <FileDropzone
+                    label="Mapping File"
+                    tooltip="Excel or CSV spreadsheet mapping DHIS2 data elements to OpenMRS concepts (.xlsx, .xls, .csv)."
+                    accept=".xlsx,.xls,.csv"
+                    filePath={inputs.cm12_input_file}
+                    uploading={uploadingField === 'cm12_input_file'}
+                    onFileSelect={(file) => handleFileUpload(file, 'cm12_input_file')}
+                    onRemove={() => handleInputChange('cm12_input_file', '')}
+                  />
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <TextInput
-                    label="Output Folder Name"
-                    tooltip="Top-level subfolder name created to group generated concept files (for example, MID)."
-                    value={inputs.cm12_parent_folder}
-                    onChange={(e) => handleInputChange('cm12_parent_folder', e.target.value)}
-                    placeholder="MID"
-                  />
-                  <DirectoryPicker
-                    label="Output Directory"
-                    tooltip="Parent folder where the generated program and concept set files will be saved."
-                    value={inputs.cm12_output_dir}
-                    onChange={(val) => handleInputChange('cm12_output_dir', val)}
-                  />
+                  <div className="space-y-3">
+                    <DirectoryPicker
+                      label="Output Directory"
+                      tooltip="Parent folder where the generated program and concept set files will be saved."
+                      value={inputs.cm12_output_dir}
+                      onChange={(val) => handleInputChange('cm12_output_dir', val)}
+                    />
+                    <TextInput
+                      label="Output Folder Name"
+                      tooltip="Top-level subfolder name created to group generated concept files (for example, MID)."
+                      value={inputs.cm12_parent_folder}
+                      onChange={(e) => handleInputChange('cm12_parent_folder', e.target.value)}
+                      placeholder="MID"
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -1407,29 +1403,29 @@ const Legacy21ToolsPage = () => {
                   </div>
                 )}
 
-                {/* File / Folder Inputs */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* File / Folder Inputs & Output Directory */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
                   <div className="space-y-1.5">
+                    <div className="flex items-center justify-between min-h-[28px]">
+                      <FieldLabel
+                        label="Concepts Snapshot"
+                        tooltip="Optional CM-11 CSV export of existing server concepts to prevent duplicate creation. If left blank, the most recent export is used."
+                      />
+                    </div>
                     <FileDropzone
-                      label="Concepts Snapshot"
-                      tooltip="Optional CM-11 CSV export of existing server concepts to prevent duplicate creation."
                       accept=".csv"
                       filePath={inputs.cm13_export_file}
                       uploading={uploadingField === 'cm13_export_file'}
                       onFileSelect={(file) => handleFileUpload(file, 'cm13_export_file')}
                       onRemove={() => handleInputChange('cm13_export_file', '')}
-                      helperText="Click to browse or drop server export CSV"
                     />
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Export CSV from CM-11 or server. If left blank, the most recent export is used.
-                    </p>
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between min-h-[28px]">
                       <FieldLabel
                         label="Import Source"
-                        tooltip="Choose whether to load your concept package from a local folder tree or an uploaded ZIP archive."
+                        tooltip="Select a folder containing concepts.csv and concept_sets.csv (recursively scanned), or upload a .zip package exported from CM-12."
                       />
                       <div className="flex rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
                         <button
@@ -1446,7 +1442,7 @@ const Legacy21ToolsPage = () => {
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                           }`}
                         >
-                          📁 Folder Tree
+                          Folder Tree
                         </button>
                         <button
                           type="button"
@@ -1457,7 +1453,7 @@ const Legacy21ToolsPage = () => {
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                           }`}
                         >
-                          📦 Zip Archive
+                          Zip Archive
                         </button>
                       </div>
                     </div>
@@ -1468,7 +1464,6 @@ const Legacy21ToolsPage = () => {
                         value={inputs.cm13_folder?.endsWith('.zip') ? '' : inputs.cm13_folder}
                         onChange={(val) => handleInputChange('cm13_folder', val)}
                         allowFileUpload={true}
-                        helperText="Browse your computer or select a server folder tree containing concepts.csv / concept_sets.csv"
                       />
                     ) : (
                       <FileDropzone
@@ -1478,179 +1473,157 @@ const Legacy21ToolsPage = () => {
                         uploading={uploadingField === 'cm13_folder'}
                         onFileSelect={(file) => handleFileUpload(file, 'cm13_folder')}
                         onRemove={() => handleInputChange('cm13_folder', '')}
-                        helperText="Click to browse or drop .zip archive (e.g. from CM-12)"
                       />
                     )}
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {cm13FolderSource === 'folder'
-                        ? 'Select a folder containing concepts.csv and concept_sets.csv (recursively scanned).'
-                        : 'Upload a .zip package of concepts exported from CM-12 (auto-extracted on server).'}
-                    </p>
                   </div>
-                </div>
 
-                {/* Output Dir and Options */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <DirectoryPicker
                     label="Output Directory"
                     tooltip="Local folder where imported concept summaries and generated config files will be saved."
                     value={inputs.cm13_output_dir}
                     onChange={(val) => handleInputChange('cm13_output_dir', val)}
                   />
-
-                  <div className="flex flex-col justify-center gap-2.5 pt-1">
-                    <OptionCard
-                      id="cm13-add-to-obs-templates"
-                      title="Add to Observation Templates"
-                      description="Appends imported top-level sets while preserving existing templates"
-                      checked={Boolean(inputs.cm13_add_to_obs_templates)}
-                      onChange={(e) => handleInputChange('cm13_add_to_obs_templates', e.target.checked)}
-                    />
-                    <OptionCard
-                      id="cm13-deploy-configs-ssh"
-                      title="Deploy Configs via SSH"
-                      description="Backs up and deploys app.json & formConditions.js on Live Apply"
-                      tooltip="Even when unchecked, merged clinical configs are saved in your local output ZIP."
-                      badge={sshReady || isCm13LocalWindowsDocker ? 'Target Ready' : 'Not Configured'}
-                      badgeVariant={sshReady || isCm13LocalWindowsDocker ? 'primary' : 'warning'}
-                      checked={Boolean(inputs.cm13_deploy_configs_ssh)}
-                      onChange={(e) => handleInputChange('cm13_deploy_configs_ssh', e.target.checked)}
-                      footer={
-                        sshReady || isCm13LocalWindowsDocker ? (
-                          <span className="font-mono text-[10px]">
-                            Target:{' '}
-                            {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
-                              ? `Local Windows Docker (${savedSshConn.base_url})`
-                              : `${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url}`}
-                          </span>
-                        ) : (
-                          <span>
-                            Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">Bahmni Server (SSH) in Settings</Link> to auto-deploy.
-                          </span>
-                        )
-                      }
-                    />
-                    <AdvancedOptionsPanel
-                      title="Validation & API Throttling"
-                      hint="Controls request pacing, batch size, latency brake, and strict set check"
-                      isModified={Boolean(inputs.cm13_strict_set_check || Number(inputs.cm13_delay_ms) !== 200 || Number(inputs.cm13_batch_size) !== 100 || inputs.cm13_max_latency_ms)}
-                      summaryChips={[
-                        { label: 'Delay', value: `${inputs.cm13_delay_ms}ms`, modified: Number(inputs.cm13_delay_ms) !== 200 },
-                        { label: 'Batch', value: inputs.cm13_batch_size, modified: Number(inputs.cm13_batch_size) !== 100 },
-                        { label: 'Brake', value: inputs.cm13_max_latency_ms ? `${inputs.cm13_max_latency_ms}ms` : 'Auto', modified: Boolean(inputs.cm13_max_latency_ms) },
-                        { label: 'Strict Set', value: inputs.cm13_strict_set_check ? 'ON' : 'OFF', modified: Boolean(inputs.cm13_strict_set_check) },
-                      ]}
-                      presets={[
-                        {
-                          label: 'Fast (200ms)',
-                          active: Number(inputs.cm13_delay_ms) === 200 && Number(inputs.cm13_batch_size) === 100 && !inputs.cm13_strict_set_check,
-                          onClick: () => setInputs((prev) => ({ ...prev, cm13_delay_ms: 200, cm13_batch_size: 100, cm13_max_latency_ms: '', cm13_strict_set_check: false })),
-                        },
-                        {
-                          label: 'Gentle Server (500ms)',
-                          active: Number(inputs.cm13_delay_ms) === 500 && Number(inputs.cm13_batch_size) === 50,
-                          onClick: () => setInputs((prev) => ({ ...prev, cm13_delay_ms: 500, cm13_batch_size: 50 })),
-                        },
-                      ]}
-                      onReset={() => setInputs((prev) => ({
-                        ...prev,
-                        cm13_strict_set_check: false,
-                        cm13_delay_ms: 200,
-                        cm13_batch_size: 100,
-                        cm13_max_latency_ms: '',
-                      }))}
-                    >
-                      <div className="space-y-2.5">
-                        <OptionCard
-                          id="cm13-strict-set-check"
-                          title="Strict Set Check"
-                          description="Treat existing N/A concepts as non-sets instead of merging members"
-                          checked={Boolean(inputs.cm13_strict_set_check)}
-                          onChange={(e) => handleInputChange('cm13_strict_set_check', e.target.checked)}
-                        />
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          <TextInput
-                            label="API Delay (ms)"
-                            type="number"
-                            value={inputs.cm13_delay_ms}
-                            onChange={(e) => handleInputChange('cm13_delay_ms', e.target.value)}
-                          />
-                          <TextInput
-                            label="Batch Size"
-                            type="number"
-                            value={inputs.cm13_batch_size}
-                            onChange={(e) => handleInputChange('cm13_batch_size', e.target.value)}
-                          />
-                          <TextInput
-                            label="Latency Brake (ms)"
-                            type="number"
-                            value={inputs.cm13_max_latency_ms}
-                            onChange={(e) => handleInputChange('cm13_max_latency_ms', e.target.value)}
-                            placeholder="Auto (2.5–5s)"
-                          />
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Auto Latency Brake scales by server dictionary size (2500ms &lt;25k, 4000ms 25k–50k, 5000ms ≥50k concepts) and caps pure-latency slowdowns at 4s so large hospitals finish smoothly.
-                        </p>
-                      </div>
-                    </AdvancedOptionsPanel>
-                  </div>
                 </div>
+
+                {/* Balanced Import Options */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                  <OptionCard
+                    id="cm13-add-to-obs-templates"
+                    title="Add to Observation Templates"
+                    tooltip="Appends imported top-level sets while preserving existing templates."
+                    checked={Boolean(inputs.cm13_add_to_obs_templates)}
+                    onChange={(e) => handleInputChange('cm13_add_to_obs_templates', e.target.checked)}
+                  />
+                  <OptionCard
+                    id="cm13-deploy-configs-ssh"
+                    title="Deploy Configs via SSH"
+                    tooltip="Backs up and deploys app.json & formConditions.js on Live Apply. Even when unchecked, merged clinical configs are saved in your local output ZIP."
+                    badge={sshReady || isCm13LocalWindowsDocker ? 'Target Ready' : 'Not Configured'}
+                    badgeVariant={sshReady || isCm13LocalWindowsDocker ? 'primary' : 'warning'}
+                    checked={Boolean(inputs.cm13_deploy_configs_ssh)}
+                    onChange={(e) => handleInputChange('cm13_deploy_configs_ssh', e.target.checked)}
+                    footer={
+                      sshReady || isCm13LocalWindowsDocker ? (
+                        <span className="font-mono text-[10px]">
+                          Target:{' '}
+                          {savedSshConn?.local_windows_docker && !savedSshConn?.has_secret
+                            ? `Local Windows Docker (${savedSshConn.base_url})`
+                            : `${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url}`}
+                        </span>
+                      ) : (
+                        <span>
+                          Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">Bahmni Server (SSH) in Settings</Link> to auto-deploy.
+                        </span>
+                      )
+                    }
+                  />
+                </div>
+
+                <AdvancedOptionsPanel
+                  title="Validation & API Throttling"
+                  hint="Controls request pacing, batch size, latency brake, and strict set check"
+                  isModified={Boolean(inputs.cm13_strict_set_check || Number(inputs.cm13_delay_ms) !== 200 || Number(inputs.cm13_batch_size) !== 100 || inputs.cm13_max_latency_ms)}
+                  summaryChips={[
+                    { label: 'Delay', value: `${inputs.cm13_delay_ms}ms`, modified: Number(inputs.cm13_delay_ms) !== 200 },
+                    { label: 'Batch', value: inputs.cm13_batch_size, modified: Number(inputs.cm13_batch_size) !== 100 },
+                    { label: 'Brake', value: inputs.cm13_max_latency_ms ? `${inputs.cm13_max_latency_ms}ms` : 'Auto', modified: Boolean(inputs.cm13_max_latency_ms) },
+                    { label: 'Strict Set', value: inputs.cm13_strict_set_check ? 'ON' : 'OFF', modified: Boolean(inputs.cm13_strict_set_check) },
+                  ]}
+                  presets={[
+                    {
+                      label: 'Fast (200ms)',
+                      active: Number(inputs.cm13_delay_ms) === 200 && Number(inputs.cm13_batch_size) === 100 && !inputs.cm13_strict_set_check,
+                      onClick: () => setInputs((prev) => ({ ...prev, cm13_delay_ms: 200, cm13_batch_size: 100, cm13_max_latency_ms: '', cm13_strict_set_check: false })),
+                    },
+                    {
+                      label: 'Gentle Server (500ms)',
+                      active: Number(inputs.cm13_delay_ms) === 500 && Number(inputs.cm13_batch_size) === 50,
+                      onClick: () => setInputs((prev) => ({ ...prev, cm13_delay_ms: 500, cm13_batch_size: 50 })),
+                    },
+                  ]}
+                  onReset={() => setInputs((prev) => ({
+                    ...prev,
+                    cm13_strict_set_check: false,
+                    cm13_delay_ms: 200,
+                    cm13_batch_size: 100,
+                    cm13_max_latency_ms: '',
+                  }))}
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                    <TextInput
+                      label="API Delay (ms)"
+                      tooltip="Delay in milliseconds between API requests."
+                      type="number"
+                      value={inputs.cm13_delay_ms}
+                      onChange={(e) => handleInputChange('cm13_delay_ms', e.target.value)}
+                    />
+                    <TextInput
+                      label="Batch Size"
+                      tooltip="Number of concepts processed per batch."
+                      type="number"
+                      value={inputs.cm13_batch_size}
+                      onChange={(e) => handleInputChange('cm13_batch_size', e.target.value)}
+                    />
+                    <TextInput
+                      label="Latency Brake (ms)"
+                      tooltip="Auto Latency Brake scales by server dictionary size (2500ms <25k, 4000ms 25k–50k, 5000ms ≥50k concepts) and caps pure-latency slowdowns at 4s."
+                      type="number"
+                      value={inputs.cm13_max_latency_ms}
+                      onChange={(e) => handleInputChange('cm13_max_latency_ms', e.target.value)}
+                      placeholder="Auto (2.5–5s)"
+                    />
+                    <OptionCard
+                      id="cm13-strict-set-check"
+                      title="Strict Set Check"
+                      tooltip="Treat existing N/A concepts as non-sets instead of merging members."
+                      checked={Boolean(inputs.cm13_strict_set_check)}
+                      onChange={(e) => handleInputChange('cm13_strict_set_check', e.target.checked)}
+                    />
+                  </div>
+                </AdvancedOptionsPanel>
               </div>
             )}
 
             {/* CM-15 */}
             {selectedToolId === 'cm15_legacy_dd_diff_conv' && (
               <div className="space-y-5">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <FileDropzone
-                      id="cm15_dd_file_upload"
-                      label="DD Differences File"
-                      tooltip="Excel workbook listing new or modified Data Dictionary items compared against the server."
-                      accept=".xlsx,.xls"
-                      filePath={inputs.cm15_dd_file}
-                      uploading={uploadingField === 'cm15_dd_file'}
-                      onFileSelect={(file) => handleFileUpload(file, 'cm15_dd_file')}
-                      onRemove={() => handleInputChange('cm15_dd_file', '')}
-                      helperText="Click to browse or drop NCF_DD_Differences_with_sections.xlsx"
-                    />
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Reads the &apos;Added (New Only)&apos; sheet (Stage Name, Section Name, DE ID, DE Name, Data Type, Options).
-                    </p>
-                  </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <FileDropzone
+                    id="cm15_dd_file_upload"
+                    label="DD Differences File"
+                    tooltip="Excel workbook listing new or modified Data Dictionary items. Reads the 'Added (New Only)' sheet (Stage Name, Section Name, DE ID, DE Name, Data Type, Options)."
+                    accept=".xlsx,.xls"
+                    filePath={inputs.cm15_dd_file}
+                    uploading={uploadingField === 'cm15_dd_file'}
+                    onFileSelect={(file) => handleFileUpload(file, 'cm15_dd_file')}
+                    onRemove={() => handleInputChange('cm15_dd_file', '')}
+                  />
 
-                  <div className="space-y-1.5">
-                    <FileDropzone
-                      id="cm15_existing_concepts_upload"
-                      label="Concepts Snapshot"
-                      tooltip="Optional CM-11 CSV snapshot of concepts already on the target server to avoid UUID conflicts."
-                      accept=".csv"
-                      filePath={inputs.cm15_existing_concepts_file}
-                      uploading={uploadingField === 'cm15_existing_concepts_file'}
-                      onFileSelect={(file) => handleFileUpload(file, 'cm15_existing_concepts_file')}
-                      onRemove={() => handleInputChange('cm15_existing_concepts_file', '')}
-                      helperText="Click to browse or drop existing server concepts CSV"
-                    />
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Existing server export CSV (e.g. from CM-11) used to avoid UUID collisions.
-                    </p>
-                  </div>
+                  <FileDropzone
+                    id="cm15_existing_concepts_upload"
+                    label="Concepts Snapshot"
+                    tooltip="Optional CM-11 CSV snapshot of concepts already on the target server to avoid UUID collisions."
+                    accept=".csv"
+                    filePath={inputs.cm15_existing_concepts_file}
+                    uploading={uploadingField === 'cm15_existing_concepts_file'}
+                    onFileSelect={(file) => handleFileUpload(file, 'cm15_existing_concepts_file')}
+                    onRemove={() => handleInputChange('cm15_existing_concepts_file', '')}
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <DirectoryPicker
+                    label="Output Directory"
+                    tooltip="Parent folder where the generated delta concept files will be written."
+                    value={inputs.cm15_output_dir}
+                    onChange={(val) => handleInputChange('cm15_output_dir', val)}
+                  />
                   <TextInput
                     label="Output Folder Name"
                     tooltip="Subfolder name created to store the generated delta concept files (for example, NCF_Added)."
                     value={inputs.cm15_parent_folder}
                     onChange={(e) => handleInputChange('cm15_parent_folder', e.target.value)}
                     placeholder="NCF_Added"
-                  />
-                  <DirectoryPicker
-                    label="Output Directory"
-                    tooltip="Parent folder where the generated delta concept files will be written."
-                    value={inputs.cm15_output_dir}
-                    onChange={(val) => handleInputChange('cm15_output_dir', val)}
                   />
                 </div>
               </div>
@@ -1763,37 +1736,25 @@ const Legacy21ToolsPage = () => {
 
                   {inputs.cm16_source_mode === 'live' ? (
                     <div className="space-y-3">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-                            Saved Server Connection
-                          </label>
-                          <select
-                            value={inputs.cm16_server_type}
-                            onChange={(e) => handleInputChange('cm16_server_type', e.target.value)}
-                            className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"
-                          >
-                            <option value="bahmni">Bahmni 0.93 (Saved Connection)</option>
-                            <option value="openmrs">OpenMRS Connection</option>
-                          </select>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Reads <code className="text-[11px]">/bahmni_config/openmrs/apps/clinical/app.json</code> &amp;{' '}
-                            <code className="text-[11px]">formConditions.js</code> live over HTTPS.
-                          </p>
-                        </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                        <Select
+                          label="Saved Server Connection"
+                          tooltip="Reads /bahmni_config/openmrs/apps/clinical/app.json and formConditions.js live over HTTPS from the selected saved server connection."
+                          value={inputs.cm16_server_type}
+                          onChange={(e) => handleInputChange('cm16_server_type', e.target.value)}
+                          options={[
+                            { value: 'bahmni', label: 'Bahmni 0.93 (Saved Connection)' },
+                            { value: 'openmrs', label: 'OpenMRS Connection' },
+                          ]}
+                        />
 
-                        <div className="space-y-1.5">
-                          <TextInput
-                            label="Custom Bahmni URL"
-                            tooltip="Optional hospital Bahmni server URL to override your saved connection for this run."
-                            value={inputs.cm16_base_url}
-                            onChange={(e) => handleInputChange('cm16_base_url', e.target.value)}
-                            placeholder="e.g. https://172.16.75.128 or https://hospital-emr.local/openmrs"
-                          />
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Leave blank to use the saved Bahmni connection URL, or enter any hospital&apos;s Bahmni IP/URL.
-                          </p>
-                        </div>
+                        <TextInput
+                          label="Custom Bahmni URL"
+                          tooltip="Leave blank to use the saved Bahmni connection URL, or enter another hospital's Bahmni IP/URL for this run."
+                          value={inputs.cm16_base_url}
+                          onChange={(e) => handleInputChange('cm16_base_url', e.target.value)}
+                          placeholder="e.g. https://172.16.75.128"
+                        />
                       </div>
 
                       {sshReady || isCm16LocalWindowsDocker ? (
@@ -1903,16 +1864,37 @@ const Legacy21ToolsPage = () => {
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            loading={sshTesting}
+                            icon={<Terminal className="w-3.5 h-3.5" />}
+                            onClick={handleTestSsh}
+                          >
+                            Test SSH
+                          </Button>
                           <Link
                             to="/settings"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs"
+                            className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs"
                           >
                             <SettingsIcon className="w-3.5 h-3.5" />
-                            <span>Settings &amp; Connections</span>
+                            <span>Settings</span>
                           </Link>
                         </div>
                       </div>
+                      {sshTestResult && (
+                        <div
+                          className={`px-3 py-2 rounded-lg border text-xs font-medium ${
+                            sshTestResult.ok
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {sshTestResult.message}
+                        </div>
+                      )}
 
                       <AdvancedOptionsPanel
                         title="Per-Run SSH & Path Overrides"
@@ -1959,24 +1941,20 @@ const Legacy21ToolsPage = () => {
                             />
                           </div>
 
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-                                SSH Password Override
-                              </label>
-                              <input
-                                type="password"
-                                value={inputs.cm16_ssh_password}
-                                onChange={(e) => handleInputChange('cm16_ssh_password', e.target.value)}
-                                placeholder={
-                                  savedSshConn?.has_secret
-                                    ? 'Leave blank to use saved vault password'
-                                    : 'Enter SSH password (or save it in Settings)'
-                                }
-                                autoComplete="new-password"
-                                className="w-full h-10 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
-                              />
-                            </div>
+                          <div className={`grid grid-cols-1 ${isDockerMode(inputs.cm16_deployment_type) ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 items-start`}>
+                            <TextInput
+                              label="SSH Password Override"
+                              tooltip="Optional SSH password override for this run. Leave blank to use the saved vault password."
+                              type="password"
+                              value={inputs.cm16_ssh_password}
+                              onChange={(e) => handleInputChange('cm16_ssh_password', e.target.value)}
+                              placeholder={
+                                savedSshConn?.has_secret
+                                  ? 'Leave blank to use saved password'
+                                  : 'Enter SSH password'
+                              }
+                              autoComplete="new-password"
+                            />
                             <TextInput
                               label="Config Path"
                               tooltip="Optional folder path on the Bahmni server where clinical configuration files live."
@@ -1984,93 +1962,45 @@ const Legacy21ToolsPage = () => {
                               onChange={(e) => handleInputChange('cm16_ssh_remote_dir', e.target.value)}
                               placeholder={
                                 inputs.cm16_deployment_type === 'windows_docker'
-                                  ? 'Leave blank to auto-discover (or C:\\bahmni-config\\openmrs\\apps\\clinical)'
+                                  ? 'Auto-discover (or C:\\bahmni-config\\...)'
                                   : inputs.cm16_deployment_type === 'docker'
-                                  ? 'Leave blank to auto-discover Docker mount/volume/container'
+                                  ? 'Auto-discover mount/volume'
                                   : '/var/www/bahmni_config/openmrs/apps/clinical'
                               }
                             />
+                            {isDockerMode(inputs.cm16_deployment_type) && (
+                              <TextInput
+                                label="Container Name"
+                                tooltip="Optional Docker container name if your Bahmni server uses a custom container."
+                                value={inputs.cm16_docker_container}
+                                onChange={(e) => handleInputChange('cm16_docker_container', e.target.value)}
+                                placeholder="Leave blank to auto-discover"
+                              />
+                            )}
                           </div>
-                          {isDockerMode(inputs.cm16_deployment_type) && (
-                            <TextInput
-                              label="Container Name"
-                              tooltip="Optional Docker container name if your Bahmni server uses a custom container."
-                              value={inputs.cm16_docker_container}
-                              onChange={(e) => handleInputChange('cm16_docker_container', e.target.value)}
-                              placeholder="Leave blank to auto-discover (or enter e.g. bahmni-standard-proxy-1 / bahmni-web)"
-                            />
-                          )}
                         </div>
                       </AdvancedOptionsPanel>
 
-                      {/* SSH Connection Test & Safety Toggle */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            loading={sshTesting}
-                            icon={<Terminal className="w-4 h-4 mr-1.5" />}
-                            onClick={handleTestSsh}
-                          >
-                            Test SSH Connection
-                          </Button>
-                          {sshTestResult && (
-                            <span
-                              className={`text-xs font-medium ${
-                                sshTestResult.ok
-                                  ? 'text-emerald-700 dark:text-emerald-300'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              {sshTestResult.message}
-                            </span>
-                          )}
-                        </div>
-
-                        <div
-                          className={`p-3 rounded-xl border border-l-[3px] transition-all ${
-                            inputs.cm16_ssh_deploy
-                              ? 'border-amber-200/90 dark:border-amber-800/70 border-l-amber-500 bg-amber-50/40 dark:bg-amber-950/25'
-                              : 'border-slate-200 dark:border-slate-800 border-l-teal-500 bg-slate-50/80 dark:bg-slate-900/50'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <div>
-                              <span
-                                className={`text-xs font-bold ${
-                                  inputs.cm16_ssh_deploy
-                                    ? 'text-amber-800 dark:text-amber-300'
-                                    : 'text-teal-800 dark:text-teal-300'
-                                }`}
-                              >
-                                {inputs.cm16_ssh_deploy
-                                  ? '⚠️ Deploy Merged Configs via SSH (with Remote Backup)'
-                                  : '🛡️ Safe SSH Dry-Run (Fetch & Merge Locally Only)'}
-                              </span>
-                              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                                {inputs.cm16_ssh_deploy
-                                  ? isDockerMode(inputs.cm16_deployment_type)
-                                    ? `Auto-discovers Docker mount/volume/container, backs up originals on ${inputs.cm16_deployment_type === 'windows_docker' ? 'Windows' : 'Ubuntu'} host, deploys safely, and verifies JSON + HTTP(S).`
-                                    : 'Creates timestamped CentOS backup, writes in-place (SELinux-safe), and verifies JSON + HTTP 200.'
-                                  : isDockerMode(inputs.cm16_deployment_type)
-                                    ? `Reads server configs via SSH from ${platformLabel(inputs.cm16_deployment_type)} and produces merged files locally without modifying the server.`
-                                    : 'Reads server configs via SSH and produces merged files locally without modifying CentOS.'}
-                              </p>
-                            </div>
-                            <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                              <input
-                                type="checkbox"
-                                className="sr-only peer"
-                                checked={inputs.cm16_ssh_deploy}
-                                onChange={(e) => handleInputChange('cm16_ssh_deploy', e.target.checked)}
-                              />
-                              <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
-                            </label>
-                          </div>
-                        </div>
-                      </div>
+                      {/* Full-width SSH Safety Toggle */}
+                      <OptionCard
+                        id="cm16-ssh-deploy-toggle"
+                        title={
+                          inputs.cm16_ssh_deploy
+                            ? 'Deploy Merged Configs via SSH (with Remote Backup)'
+                            : 'Safe SSH Dry-Run (Fetch & Merge Locally Only)'
+                        }
+                        tooltip={
+                          inputs.cm16_ssh_deploy
+                            ? isDockerMode(inputs.cm16_deployment_type)
+                              ? `Auto-discovers Docker mount/volume/container, backs up originals on ${inputs.cm16_deployment_type === 'windows_docker' ? 'Windows' : 'Ubuntu'} host, deploys safely, and verifies JSON + HTTP(S).`
+                              : 'Creates timestamped CentOS backup, writes in-place (SELinux-safe), and verifies JSON + HTTP 200.'
+                            : 'Reads server configs via SSH and produces merged files locally without modifying the remote server.'
+                        }
+                        badge={inputs.cm16_ssh_deploy ? 'Live Deploy' : 'Dry-Run'}
+                        badgeVariant={inputs.cm16_ssh_deploy ? 'warning' : 'neutral'}
+                        checked={Boolean(inputs.cm16_ssh_deploy)}
+                        onChange={(e) => handleInputChange('cm16_ssh_deploy', e.target.checked)}
+                      />
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2104,7 +2034,7 @@ const Legacy21ToolsPage = () => {
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                      2. Generated IMNID Config Files (from CM-13)
+                      2. Generated IMNID Config Files (from CM-13) &amp; Output Directory
                     </label>
                     <div className="flex rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
                       <button
@@ -2132,50 +2062,51 @@ const Legacy21ToolsPage = () => {
                     </div>
                   </div>
 
-                  {cm16GeneratedSource === 'zip' ? (
-                    <FileDropzone
-                      id="cm16_generated_zip_upload"
-                      label="CM-13 Result ZIP"
-                      tooltip="ZIP archive from CM-13 containing generated conceptSetUI.json and formConditions.js files."
-                      accept=".zip"
-                      filePath={inputs.cm16_generated_zip_file}
-                      uploading={uploadingField === 'cm16_generated_zip_file'}
-                      onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_zip_file')}
-                      onRemove={() => handleInputChange('cm16_generated_zip_file', '')}
-                      helperText="Drop legacy21_import_result_*.zip (auto-extracts config/conceptSetUI.json and config/formConditions.js)"
+                  <div className={`grid grid-cols-1 ${cm16GeneratedSource === 'zip' ? 'lg:grid-cols-2' : 'lg:grid-cols-3'} gap-4 items-start`}>
+                    {cm16GeneratedSource === 'zip' ? (
+                      <FileDropzone
+                        id="cm16_generated_zip_upload"
+                        label="CM-13 Result ZIP"
+                        tooltip="ZIP archive from CM-13 containing generated conceptSetUI.json and formConditions.js files."
+                        accept=".zip"
+                        filePath={inputs.cm16_generated_zip_file}
+                        uploading={uploadingField === 'cm16_generated_zip_file'}
+                        onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_zip_file')}
+                        onRemove={() => handleInputChange('cm16_generated_zip_file', '')}
+                        helperText="Drop legacy21_import_result_*.zip (auto-extracts config/conceptSetUI.json and config/formConditions.js)"
+                      />
+                    ) : (
+                      <>
+                        <FileDropzone
+                          id="cm16_generated_ui_upload"
+                          label="Generated conceptSetUI.json"
+                          accept=".json"
+                          filePath={inputs.cm16_generated_ui_file}
+                          uploading={uploadingField === 'cm16_generated_ui_file'}
+                          onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_ui_file')}
+                          onRemove={() => handleInputChange('cm16_generated_ui_file', '')}
+                          helperText="Drop generated config/conceptSetUI.json"
+                        />
+                        <FileDropzone
+                          id="cm16_generated_fc_upload"
+                          label="Generated formConditions.js"
+                          accept=".js"
+                          filePath={inputs.cm16_generated_fc_file}
+                          uploading={uploadingField === 'cm16_generated_fc_file'}
+                          onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_fc_file')}
+                          onRemove={() => handleInputChange('cm16_generated_fc_file', '')}
+                          helperText="Drop generated config/formConditions.js"
+                        />
+                      </>
+                    )}
+                    <DirectoryPicker
+                      label="Output Directory"
+                      tooltip="Local folder where the merged configuration files will be saved."
+                      value={inputs.cm16_output_dir}
+                      onChange={(val) => handleInputChange('cm16_output_dir', val)}
                     />
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <FileDropzone
-                        id="cm16_generated_ui_upload"
-                        label="Generated conceptSetUI.json"
-                        accept=".json"
-                        filePath={inputs.cm16_generated_ui_file}
-                        uploading={uploadingField === 'cm16_generated_ui_file'}
-                        onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_ui_file')}
-                        onRemove={() => handleInputChange('cm16_generated_ui_file', '')}
-                        helperText="Drop generated config/conceptSetUI.json"
-                      />
-                      <FileDropzone
-                        id="cm16_generated_fc_upload"
-                        label="Generated formConditions.js"
-                        accept=".js"
-                        filePath={inputs.cm16_generated_fc_file}
-                        uploading={uploadingField === 'cm16_generated_fc_file'}
-                        onFileSelect={(file) => handleFileUpload(file, 'cm16_generated_fc_file')}
-                        onRemove={() => handleInputChange('cm16_generated_fc_file', '')}
-                        helperText="Drop generated config/formConditions.js"
-                      />
-                    </div>
-                  )}
+                  </div>
                 </div>
-
-                <DirectoryPicker
-                  label="Output Directory"
-                  tooltip="Local folder where the merged configuration files will be saved."
-                  value={inputs.cm16_output_dir}
-                  onChange={(val) => handleInputChange('cm16_output_dir', val)}
-                />
               </div>
             )}
 
@@ -2304,13 +2235,13 @@ const Legacy21ToolsPage = () => {
                   {renderServerPathOverrides('cm17')}
                 </div>
 
-                {/* Package ZIP / Folder + Optional Server Export Snapshot */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Package ZIP / Folder + Optional Server Export Snapshot + Output Directory */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between min-h-[28px]">
                       <FieldLabel
                         label="Form Package"
-                        tooltip="Choose whether to upload a Tabular Form ZIP package or browse a local folder."
+                        tooltip="Upload a Tabular Form ZIP package (e.g. LCG_bahmni_import.zip) or select a folder containing concepts.csv, concept_sets.csv & optional config/ snippets."
                       />
                       <div className="flex rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
                         <button
@@ -2322,7 +2253,7 @@ const Legacy21ToolsPage = () => {
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                           }`}
                         >
-                          📦 Zip Archive
+                          Zip Archive
                         </button>
                         <button
                           type="button"
@@ -2338,7 +2269,7 @@ const Legacy21ToolsPage = () => {
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                           }`}
                         >
-                          📁 Folder Tree
+                          Folder Tree
                         </button>
                       </div>
                     </div>
@@ -2351,7 +2282,6 @@ const Legacy21ToolsPage = () => {
                         uploading={uploadingField === 'cm17_folder'}
                         onFileSelect={(file) => handleFileUpload(file, 'cm17_folder')}
                         onRemove={() => handleInputChange('cm17_folder', '')}
-                        helperText="Drop tabular form ZIP (e.g. LCG_bahmni_import.zip with concepts.csv, concept_sets.csv & config/)"
                       />
                     ) : (
                       <DirectoryPicker
@@ -2359,161 +2289,144 @@ const Legacy21ToolsPage = () => {
                         value={inputs.cm17_folder?.endsWith('.zip') ? '' : inputs.cm17_folder}
                         onChange={(val) => handleInputChange('cm17_folder', val)}
                         allowFileUpload={true}
-                        helperText="Select a folder containing concepts.csv, concept_sets.csv, and optional config/ JSON snippets"
                       />
                     )}
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Auto-detects package <code className="text-[11px]">config/app_conceptSetUI_snippet.json</code>,{' '}
-                      <code className="text-[11px]">config/dashboard_snippet.json</code> &amp; optional{' '}
-                      <code className="text-[11px]">formConditions.js</code> (or synthesizes UI snippets if absent).
-                    </p>
                   </div>
 
                   <div className="space-y-1.5">
+                    <div className="flex items-center justify-between min-h-[28px]">
+                      <FieldLabel
+                        label="Concepts Snapshot"
+                        tooltip="Optional fresh CM-11 export from this target server. Leave blank for prefixed packages like LCG. Any unexpected name clash auto-replans safely."
+                      />
+                    </div>
                     <FileDropzone
                       id="cm17_export_upload"
-                      label="Concepts Snapshot"
-                      tooltip="Optional fresh CM-11 export from this target server. Leave blank for prefixed packages like LCG."
                       accept=".csv"
                       filePath={inputs.cm17_export_file}
                       uploading={uploadingField === 'cm17_export_file'}
                       onFileSelect={(file) => handleFileUpload(file, 'cm17_export_file')}
                       onRemove={() => handleInputChange('cm17_export_file', '')}
-                      helperText="Optional fresh CM-11 export from THIS target server (leave blank for prefixed packages like LCG)"
                     />
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Never silently reuses stale exports from other servers. Any unexpected name clash auto-replans safely.
-                    </p>
                   </div>
-                </div>
 
-                {/* Table View & Dashboard Layout Configuration */}
-                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                      Tabular View &amp; Dashboard Placement
-                    </span>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      HTML Grid, Forms 2.0 &amp; dashboard.json
-                    </span>
-                  </div>
-                  <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Widget Mode
-                      </label>
-                      <select
-                        value={inputs.cm17_table_widget_mode}
-                        onChange={(e) => handleInputChange('cm17_table_widget_mode', e.target.value)}
-                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
-                      >
-                        <option value="interactive_html">Interactive Table Grid / WHO LCG + Forms 2.0 (Recommended)</option>
-                        <option value="interactive_both">Interactive Table Grid + obsToObsFlowSheet + Forms 2.0</option>
-                        <option value="primary">Standard obsToObsFlowSheet + Forms 2.0</option>
-                        <option value="fallback">Fallback flowSheet (By Encounters)</option>
-                        <option value="both">Both Standard Widgets (obsToObsFlowSheet + flowSheet)</option>
-                      </select>
-                      {(inputs.cm17_table_widget_mode === 'interactive_html' || inputs.cm17_table_widget_mode === 'interactive_both') && (
-                        <p className="text-[11px] text-teal-700 dark:text-teal-300">
-                          Embeds a live auto-updating table (WHO LCG or generic tabular chart) directly inside <strong>Consultation &rarr; Observations</strong> when opening the form, updates live as values are entered, and builds Forms 2.0 bundles in <code>config/forms2/</code>.
-                        </p>
-                      )}
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Table Placement
-                      </label>
-                      <select
-                        value={inputs.cm17_dashboard_tab_placement}
-                        onChange={(e) => handleInputChange('cm17_dashboard_tab_placement', e.target.value)}
-                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg px-3 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
-                      >
-                        <option value="observations">Inside Consultation &rarr; Observations Only (Recommended)</option>
-                        <option value="dedicated">Dedicated Patient Dashboard Tab (+ Live in Observations)</option>
-                        <option value="general">General Patient Dashboard Tab (+ Live in Observations)</option>
-                        <option value="both">Both Dashboard Tabs (+ Live in Observations)</option>
-                      </select>
-                    </div>
-                  </div>
-                  {(inputs.cm17_dashboard_tab_placement === 'dedicated' || inputs.cm17_dashboard_tab_placement === 'both') && (
-                    <TextInput
-                      label="Tab Title"
-                      tooltip="Optional custom display title shown for this dashboard tab inside Bahmni."
-                      value={inputs.cm17_dedicated_tab_title}
-                      onChange={(e) => handleInputChange('cm17_dedicated_tab_title', e.target.value)}
-                      placeholder="Blank = auto-use widget title (e.g. WHO Labour Care Guide)"
-                    />
-                  )}
-                  </div>
-                </div>
-
-                {/* Output Dir and Checkboxes */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <DirectoryPicker
                     label="Output Directory"
                     tooltip="Local folder where generated package files and merged configs will be saved."
                     value={inputs.cm17_output_dir}
                     onChange={(val) => handleInputChange('cm17_output_dir', val)}
                   />
-                  <div className="flex flex-col justify-center gap-2.5 pt-1">
-                    <OptionCard
-                      id="cm17-add-to-obs-templates"
-                      title="Add to Observation Templates"
-                      description="Includes imported form(s) in All Observation Templates"
-                      disabled={inputs.cm17_config_only}
-                      checked={Boolean(inputs.cm17_add_to_obs_templates)}
-                      onChange={(e) => handleInputChange('cm17_add_to_obs_templates', e.target.checked)}
-                    />
-                    <OptionCard
-                      id="cm17-auto-allow-decimal"
-                      title="Auto-Enable Allow Decimal"
-                      description="Sets Allow Decimal on decimal numeric concepts (e.g. Temp 36.5 °C)"
-                      disabled={inputs.cm17_config_only}
-                      checked={Boolean(inputs.cm17_auto_allow_decimal)}
-                      onChange={(e) => handleInputChange('cm17_auto_allow_decimal', e.target.checked)}
-                    />
-                    <OptionCard
-                      id="cm17-native-tabular-obs"
-                      title="Native Observations Table"
-                      description="Sets isTabular + allowAddMore in app.json for table entry in Observations"
-                      tooltip="Renders repeating rows as an HTML table inside Consultation → Observations and uses compact dropdowns for coded cells."
-                      checked={Boolean(inputs.cm17_enable_native_tabular_obs)}
-                      onChange={(e) => handleInputChange('cm17_enable_native_tabular_obs', e.target.checked)}
-                    />
-                    <OptionCard
-                      id="cm17-publish-forms2"
-                      title="Auto-Publish Forms 2.0"
-                      description="Publishes Form Builder JSON on Live Apply when Form Builder is installed"
-                      tooltip="Safely skips without failing if the server does not have Bahmni Form Builder (/implementer-interface)."
-                      checked={Boolean(inputs.cm17_publish_forms2)}
-                      onChange={(e) => handleInputChange('cm17_publish_forms2', e.target.checked)}
-                    />
-                    <OptionCard
-                      id="cm17-deploy-configs-ssh"
-                      title="Deploy Configs via SSH"
-                      description="Backs up & deploys app.json, dashboard.json & customDisplayControl"
-                      tooltip="When disabled, merged files are still saved inside the local output ZIP."
-                      badge={sshReady || isCm17LocalWindowsDocker ? 'Target Ready' : 'Not Configured'}
-                      badgeVariant={sshReady || isCm17LocalWindowsDocker ? 'primary' : 'warning'}
-                      checked={Boolean(inputs.cm17_deploy_configs_ssh)}
-                      onChange={(e) => handleInputChange('cm17_deploy_configs_ssh', e.target.checked)}
-                      footer={
-                        sshReady || isCm17LocalWindowsDocker ? (
-                          <span className="font-mono text-[10px]">
-                            Target:{' '}
-                            {(savedSshConn?.local_windows_docker || isCm17LocalWindowsDocker) && !savedSshConn?.has_secret
-                              ? `Local Windows Docker (${savedSshConn?.base_url || 'localhost'})`
-                              : `${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url}`}
-                          </span>
-                        ) : (
-                          <span>
-                            Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">Bahmni Server (SSH) in Settings</Link> to auto-deploy.
-                          </span>
-                        )
-                      }
-                    />
+                </div>
+
+                {/* Table View & Dashboard Layout Configuration */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
+                  <FieldLabel
+                    label="Tabular View & Dashboard Placement"
+                    tooltip="Configures HTML Grid, Forms 2.0, and dashboard.json placement for tabular forms."
+                    className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 select-none"
+                  />
+                  <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                    <div
+                      className={`grid grid-cols-1 ${
+                        inputs.cm17_dashboard_tab_placement === 'dedicated' || inputs.cm17_dashboard_tab_placement === 'both'
+                          ? 'md:grid-cols-3'
+                          : 'md:grid-cols-2'
+                      } gap-4 items-start`}
+                    >
+                      <Select
+                        label="Widget Mode"
+                        tooltip="Interactive mode embeds a live auto-updating table (WHO LCG or generic tabular chart) directly inside Consultation → Observations when opening the form, updates live as values are entered, and builds Forms 2.0 bundles."
+                        value={inputs.cm17_table_widget_mode}
+                        onChange={(e) => handleInputChange('cm17_table_widget_mode', e.target.value)}
+                        options={[
+                          { value: 'interactive_html', label: 'Interactive Table Grid / WHO LCG + Forms 2.0 (Recommended)' },
+                          { value: 'interactive_both', label: 'Interactive Table Grid + obsToObsFlowSheet + Forms 2.0' },
+                          { value: 'primary', label: 'Standard obsToObsFlowSheet + Forms 2.0' },
+                          { value: 'fallback', label: 'Fallback flowSheet (By Encounters)' },
+                          { value: 'both', label: 'Both Standard Widgets (obsToObsFlowSheet + flowSheet)' },
+                        ]}
+                      />
+                      <Select
+                        label="Table Placement"
+                        tooltip="Choose where the live tabular view is displayed in Bahmni."
+                        value={inputs.cm17_dashboard_tab_placement}
+                        onChange={(e) => handleInputChange('cm17_dashboard_tab_placement', e.target.value)}
+                        options={[
+                          { value: 'observations', label: 'Inside Consultation → Observations Only (Recommended)' },
+                          { value: 'dedicated', label: 'Dedicated Patient Dashboard Tab (+ Live in Observations)' },
+                          { value: 'general', label: 'General Patient Dashboard Tab (+ Live in Observations)' },
+                          { value: 'both', label: 'Both Dashboard Tabs (+ Live in Observations)' },
+                        ]}
+                      />
+                      {(inputs.cm17_dashboard_tab_placement === 'dedicated' || inputs.cm17_dashboard_tab_placement === 'both') && (
+                        <TextInput
+                          label="Tab Title"
+                          tooltip="Optional custom display title shown for this dashboard tab inside Bahmni."
+                          value={inputs.cm17_dedicated_tab_title}
+                          onChange={(e) => handleInputChange('cm17_dedicated_tab_title', e.target.value)}
+                          placeholder="Blank = auto-use widget title (e.g. WHO Labour Care Guide)"
+                        />
+                      )}
+                    </div>
                   </div>
+                </div>
+
+                {/* Balanced 3+2 Options Grid + Wide SSH Deploy */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-stretch">
+                  <OptionCard
+                    id="cm17-add-to-obs-templates"
+                    title="Add to Observation Templates"
+                    tooltip="Includes imported form(s) in All Observation Templates."
+                    disabled={inputs.cm17_config_only}
+                    checked={Boolean(inputs.cm17_add_to_obs_templates)}
+                    onChange={(e) => handleInputChange('cm17_add_to_obs_templates', e.target.checked)}
+                  />
+                  <OptionCard
+                    id="cm17-auto-allow-decimal"
+                    title="Auto-Enable Allow Decimal"
+                    tooltip="Sets Allow Decimal on decimal numeric concepts (e.g. Temp 36.5 °C)."
+                    disabled={inputs.cm17_config_only}
+                    checked={Boolean(inputs.cm17_auto_allow_decimal)}
+                    onChange={(e) => handleInputChange('cm17_auto_allow_decimal', e.target.checked)}
+                  />
+                  <OptionCard
+                    id="cm17-native-tabular-obs"
+                    title="Native Observations Table"
+                    tooltip="Sets isTabular + allowAddMore in app.json for table entry in Consultation → Observations with compact dropdowns for coded cells."
+                    checked={Boolean(inputs.cm17_enable_native_tabular_obs)}
+                    onChange={(e) => handleInputChange('cm17_enable_native_tabular_obs', e.target.checked)}
+                  />
+                  <OptionCard
+                    id="cm17-publish-forms2"
+                    title="Auto-Publish Forms 2.0"
+                    tooltip="Publishes Form Builder JSON on Live Apply when Form Builder is installed; safely skips if unavailable."
+                    checked={Boolean(inputs.cm17_publish_forms2)}
+                    onChange={(e) => handleInputChange('cm17_publish_forms2', e.target.checked)}
+                  />
+                  <OptionCard
+                    className="lg:col-span-2"
+                    id="cm17-deploy-configs-ssh"
+                    title="Deploy Configs via SSH"
+                    tooltip="Backs up & deploys app.json, dashboard.json & customDisplayControl. When disabled, merged files are still saved inside the local output ZIP."
+                    badge={sshReady || isCm17LocalWindowsDocker ? 'Target Ready' : 'Not Configured'}
+                    badgeVariant={sshReady || isCm17LocalWindowsDocker ? 'primary' : 'warning'}
+                    checked={Boolean(inputs.cm17_deploy_configs_ssh)}
+                    onChange={(e) => handleInputChange('cm17_deploy_configs_ssh', e.target.checked)}
+                    footer={
+                      sshReady || isCm17LocalWindowsDocker ? (
+                        <span className="font-mono text-[10px]">
+                          Target:{' '}
+                          {(savedSshConn?.local_windows_docker || isCm17LocalWindowsDocker) && !savedSshConn?.has_secret
+                            ? `Local Windows Docker (${savedSshConn?.base_url || 'localhost'})`
+                            : `${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url}`}
+                        </span>
+                      ) : (
+                        <span>
+                          Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">Bahmni Server (SSH) in Settings</Link> to auto-deploy.
+                        </span>
+                      )
+                    }
+                  />
                 </div>
               </div>
             )}

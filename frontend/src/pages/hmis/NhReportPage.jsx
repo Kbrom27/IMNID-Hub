@@ -211,33 +211,37 @@ const NhReportPage = () => {
             <CardTitle>Generate NICU Register from CSV</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <FileDropzone
-              accept=".csv"
-              maxSizeMb={50}
-              file={csvFile}
-              onFileSelect={handleFileChange}
-              helperText="Upload CSV export of Neonatal Care Form"
-            />
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <TextInput
-                label="Region Filter"
-                placeholder="e.g. Oromia or Amhara"
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              <FileDropzone
+                accept=".csv"
+                maxSizeMb={50}
+                file={csvFile}
+                onFileSelect={handleFileChange}
+                helperText="Upload CSV export of Neonatal Care Form"
               />
-              <TextInput
-                label="Facility Filter"
-                placeholder="e.g. Asella Referral Hospital"
-                value={facility}
-                onChange={(e) => setFacility(e.target.value)}
-              />
+              <div className="space-y-3">
+                <TextInput
+                  label="Region Filter"
+                  placeholder="e.g. Oromia or Amhara"
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                />
+                <TextInput
+                  label="Facility Filter"
+                  placeholder="e.g. Asella Referral Hospital"
+                  value={facility}
+                  onChange={(e) => setFacility(e.target.value)}
+                />
+                <div className="min-h-[42px] flex items-center">
+                  <Checkbox
+                    label="Split by Facility"
+                    tooltip="Generate a separate Excel worksheet tab for each health facility."
+                    checked={sheetPerFacility}
+                    onChange={(e) => setSheetPerFacility(e.target.checked)}
+                  />
+                </div>
+              </div>
             </div>
-            <Checkbox
-              label="Split by Facility"
-              tooltip="Generate a separate Excel worksheet tab for each health facility."
-              checked={sheetPerFacility}
-              onChange={(e) => setSheetPerFacility(e.target.checked)}
-            />
             <div className="flex justify-center pt-2">
               <Button
                 variant="primary"
@@ -273,7 +277,7 @@ const NhReportPage = () => {
                 onChange={(e) => setFacility(e.target.value)}
               />
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
               <TextInput
                 type="date"
                 label="Start Date"
@@ -286,13 +290,15 @@ const NhReportPage = () => {
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
               />
+              <div className="min-h-[42px] flex items-center">
+                <Checkbox
+                  label="Split by Facility"
+                  tooltip="Generate a separate Excel worksheet tab for each health facility."
+                  checked={sheetPerFacility}
+                  onChange={(e) => setSheetPerFacility(e.target.checked)}
+                />
+              </div>
             </div>
-            <Checkbox
-              label="Split by Facility"
-              tooltip="Generate a separate Excel worksheet tab for each health facility."
-              checked={sheetPerFacility}
-              onChange={(e) => setSheetPerFacility(e.target.checked)}
-            />
             <div className="flex justify-center pt-2">
               <Button
                 variant="primary"
@@ -313,7 +319,7 @@ const NhReportPage = () => {
             <CardTitle>04.2 NH Monthly Aggregate Indicators</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <TextInput
                 label="Reporting Period"
                 tooltip="Month to report in YYYYMM format (for example, 201806)."
@@ -327,40 +333,42 @@ const NhReportPage = () => {
                 value={facility}
                 onChange={(e) => setFacility(e.target.value)}
               />
+              <TextInput
+                label="Dataset UID"
+                tooltip="DHIS2 monthly Aggregate Dataset UID for HMIS 04.2 indicators."
+                placeholder="e.g. ds042Uid..."
+                value={datasetUid}
+                onChange={(e) => setDatasetUid(e.target.value)}
+              />
             </div>
-            <TextInput
-              label="Dataset UID"
-              tooltip="DHIS2 monthly Aggregate Dataset UID for HMIS 04.2 indicators."
-              placeholder="e.g. ds042Uid..."
-              value={datasetUid}
-              onChange={(e) => setDatasetUid(e.target.value)}
-            />
             <div className="p-3 bg-slate-50 dark:bg-slate-900 rounded-lg space-y-2">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block">
                 Execution Mode:
               </span>
-              <label className="flex items-center gap-2 text-xs cursor-pointer">
-                <input
-                  type="radio"
-                  name="nh_dry_run"
-                  checked={dryRun}
-                  onChange={() => setDryRun(true)}
-                  className="text-teal-600 focus:ring-teal-500"
-                />
-                <span>Dry Run</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs cursor-pointer">
-                <input
-                  type="radio"
-                  name="nh_dry_run"
-                  checked={!dryRun}
-                  onChange={() => setDryRun(false)}
-                  className="text-amber-600 focus:ring-amber-500"
-                />
-                <span className="font-bold text-amber-700 dark:text-amber-400">
-                  Live Submission
-                </span>
-              </label>
+              <div className="flex flex-wrap items-center gap-6">
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="radio"
+                    name="nh_dry_run"
+                    checked={dryRun}
+                    onChange={() => setDryRun(true)}
+                    className="text-teal-600 focus:ring-teal-500"
+                  />
+                  <span>Dry Run</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="radio"
+                    name="nh_dry_run"
+                    checked={!dryRun}
+                    onChange={() => setDryRun(false)}
+                    className="text-amber-600 focus:ring-amber-500"
+                  />
+                  <span className="font-bold text-amber-700 dark:text-amber-400">
+                    Live Submission
+                  </span>
+                </label>
+              </div>
             </div>
             <div className="flex justify-center pt-2">
               <Button

@@ -717,20 +717,22 @@ const EnterpriseGovernancePanels = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
-                  <TextInput label="Facility Name" value={newFac.name} onChange={(e) => setNewFac({ ...newFac, name: e.target.value })} placeholder="Tikur Anbessa Hospital" />
-                  <TextInput label="Code" value={newFac.code} onChange={(e) => setNewFac({ ...newFac, code: e.target.value })} placeholder="TAH" />
-                  <TextInput
-                    label="OrgUnit UID"
-                    tooltip="Unique 11-character DHIS2 organisation unit ID matching this hospital or clinic."
-                    value={newFac.dhis2_org_unit_id}
-                    onChange={(e) => setNewFac({ ...newFac, dhis2_org_unit_id: e.target.value })}
-                    placeholder="Optional"
-                  />
-                  <TextInput label="MFR Code" value={newFac.mfr_code} onChange={(e) => setNewFac({ ...newFac, mfr_code: e.target.value })} placeholder="Optional" />
-                  <div className="flex items-end">
+                <div className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start">
+                    <TextInput label="Facility Name" value={newFac.name} onChange={(e) => setNewFac({ ...newFac, name: e.target.value })} placeholder="Tikur Anbessa Hospital" />
+                    <TextInput label="Code" value={newFac.code} onChange={(e) => setNewFac({ ...newFac, code: e.target.value })} placeholder="TAH" />
+                    <TextInput
+                      label="OrgUnit UID"
+                      tooltip="Unique 11-character DHIS2 organisation unit ID matching this hospital or clinic."
+                      value={newFac.dhis2_org_unit_id}
+                      onChange={(e) => setNewFac({ ...newFac, dhis2_org_unit_id: e.target.value })}
+                      placeholder="Optional"
+                    />
+                    <TextInput label="MFR Code" value={newFac.mfr_code} onChange={(e) => setNewFac({ ...newFac, mfr_code: e.target.value })} placeholder="Optional" />
+                  </div>
+                  <div className="flex justify-end">
                     <Button
-                      size="sm"
+                      size="md"
                       variant="primary"
                       icon={<Plus className="w-3.5 h-3.5" />}
                       onClick={async () => {
@@ -821,7 +823,7 @@ const EnterpriseGovernancePanels = () => {
             </div>
 
             {!isViewer && (
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
                 <Select
                   label="Code System"
                   value={newBinding.source_system}
@@ -844,30 +846,29 @@ const EnterpriseGovernancePanels = () => {
                   placeholder="abc123UID99"
                 />
                 <TextInput label="DHIS2 Field Name" value={newBinding.dhis2_field_name} onChange={(e) => setNewBinding({ ...newBinding, dhis2_field_name: e.target.value })} placeholder="Optional" />
-                <div className="flex items-end">
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<Plus className="w-3.5 h-3.5" />}
-                    onClick={async () => {
-                      try {
-                        await callJson('/api/v1/interop/terminology', 'POST', newBinding);
-                        showToast('Terminology binding saved.', 'success');
-                        setNewBinding({ source_system: 'CIEL', source_code: '', source_display: '', dhis2_data_element_uid: '', dhis2_field_name: '' });
-                        loadData();
-                      } catch (e) {
-                        showToast(e.message, 'error');
-                      }
-                    }}
-                  >
-                    Add Binding
-                  </Button>
-                </div>
+                <Button
+                  size="md"
+                  variant="primary"
+                  className="w-full"
+                  icon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    try {
+                      await callJson('/api/v1/interop/terminology', 'POST', newBinding);
+                      showToast('Terminology binding saved.', 'success');
+                      setNewBinding({ source_system: 'CIEL', source_code: '', source_display: '', dhis2_data_element_uid: '', dhis2_field_name: '' });
+                      loadData();
+                    } catch (e) {
+                      showToast(e.message, 'error');
+                    }
+                  }}
+                >
+                  Add Binding
+                </Button>
               </div>
             )}
 
             {!isViewer && (
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
                 <TextInput label="OCL Org" value={oclForm.org} onChange={(e) => setOclForm({ ...oclForm, org: e.target.value })} />
                 <Select
                   label="Resource Type"
@@ -894,30 +895,29 @@ const EnterpriseGovernancePanels = () => {
                   onChange={(e) => setOclForm({ ...oclForm, token: e.target.value })}
                   placeholder="Optional API token"
                 />
-                <div className="flex items-end">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<RefreshCw className="w-3.5 h-3.5" />}
-                    onClick={async () => {
-                      try {
-                        const r = await callJson('/api/v1/interop/terminology/sync-ocl', 'POST', {
-                          org: oclForm.org,
-                          source: oclForm.source,
-                          resource_type: oclForm.resource_type,
-                          ocl_url: oclForm.ocl_url || undefined,
-                          token: oclForm.token || undefined,
-                        });
-                        showToast(`Imported ${r.imported} OCL mapping(s).`, 'success');
-                        loadData();
-                      } catch (e) {
-                        showToast(e.message, 'error');
-                      }
-                    }}
-                  >
-                    Sync OCL
-                  </Button>
-                </div>
+                <Button
+                  size="md"
+                  variant="secondary"
+                  className="w-full"
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    try {
+                      const r = await callJson('/api/v1/interop/terminology/sync-ocl', 'POST', {
+                        org: oclForm.org,
+                        source: oclForm.source,
+                        resource_type: oclForm.resource_type,
+                        ocl_url: oclForm.ocl_url || undefined,
+                        token: oclForm.token || undefined,
+                      });
+                      showToast(`Imported ${r.imported} OCL mapping(s).`, 'success');
+                      loadData();
+                    } catch (e) {
+                      showToast(e.message, 'error');
+                    }
+                  }}
+                >
+                  Sync OCL
+                </Button>
               </div>
             )}
 
@@ -1133,7 +1133,7 @@ const EnterpriseGovernancePanels = () => {
             </div>
 
             {isAdmin && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
                 <TextInput
                   label="OpenHIM Core URL"
                   value={openhimReg.core_url}
@@ -1153,41 +1153,40 @@ const EnterpriseGovernancePanels = () => {
                   onChange={(e) => setOpenhimReg({ ...openhimReg, password: e.target.value })}
                   placeholder="••••••••"
                 />
-                <div className="flex items-end">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    loading={registeringOpenhim}
-                    icon={<ShieldCheck className="w-3.5 h-3.5" />}
-                    onClick={async () => {
-                      setRegisteringOpenhim(true);
-                      try {
-                        const r = await callJson('/api/v1/interop/openhim/register', 'POST', {
-                          core_url: openhimReg.core_url || undefined,
-                          username: openhimReg.username || undefined,
-                          password: openhimReg.password || undefined,
-                        });
-                        showToast(
-                          r.registered ? `Registered mediator ${r.urn} with OpenHIM Core.` : r.reason || 'Registration skipped.',
-                          r.registered ? 'success' : 'info'
-                        );
-                        loadData();
-                      } catch (e) {
-                        showToast(e.message, 'error');
-                      } finally {
-                        setRegisteringOpenhim(false);
-                      }
-                    }}
-                  >
-                    Register Mediator
-                  </Button>
-                </div>
+                <Button
+                  size="md"
+                  variant="secondary"
+                  className="w-full"
+                  loading={registeringOpenhim}
+                  icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    setRegisteringOpenhim(true);
+                    try {
+                      const r = await callJson('/api/v1/interop/openhim/register', 'POST', {
+                        core_url: openhimReg.core_url || undefined,
+                        username: openhimReg.username || undefined,
+                        password: openhimReg.password || undefined,
+                      });
+                      showToast(
+                        r.registered ? `Registered mediator ${r.urn} with OpenHIM Core.` : r.reason || 'Registration skipped.',
+                        r.registered ? 'success' : 'info'
+                      );
+                      loadData();
+                    } catch (e) {
+                      showToast(e.message, 'error');
+                    } finally {
+                      setRegisteringOpenhim(false);
+                    }
+                  }}
+                >
+                  Register Mediator
+                </Button>
               </div>
             )}
 
             {isAdmin && (
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
-                <TextInput label="Alert Channel Name" value={newAlert.name} onChange={(e) => setNewAlert({ ...newAlert, name: e.target.value })} placeholder="MOH Ops Webhook" />
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
+                <TextInput label="Channel Name" value={newAlert.name} onChange={(e) => setNewAlert({ ...newAlert, name: e.target.value })} placeholder="MOH Ops Webhook" />
                 <Select
                   label="Type"
                   value={newAlert.channel_type}
@@ -1203,8 +1202,15 @@ const EnterpriseGovernancePanels = () => {
                     newAlert.channel_type === 'telegram'
                       ? 'Telegram Chat ID'
                       : newAlert.channel_type === 'smtp'
-                      ? 'host:port|from@domain|to@domain'
+                      ? 'SMTP Target'
                       : 'Webhook URL'
+                  }
+                  tooltip={
+                    newAlert.channel_type === 'smtp'
+                      ? 'Format: host:port|from@domain|to@domain'
+                      : newAlert.channel_type === 'telegram'
+                      ? 'Numeric Telegram chat or channel ID.'
+                      : 'HTTPS webhook endpoint URL.'
                   }
                   value={newAlert.target}
                   onChange={(e) => setNewAlert({ ...newAlert, target: e.target.value })}
@@ -1219,10 +1225,18 @@ const EnterpriseGovernancePanels = () => {
                 <TextInput
                   label={
                     newAlert.channel_type === 'telegram'
-                      ? 'Bot Token (required)'
+                      ? 'Bot Token'
                       : newAlert.channel_type === 'smtp'
-                      ? 'SMTP user:password'
-                      : 'Bearer Secret (optional)'
+                      ? 'SMTP Credentials'
+                      : 'Bearer Secret'
+                  }
+                  required={newAlert.channel_type === 'telegram'}
+                  tooltip={
+                    newAlert.channel_type === 'smtp'
+                      ? 'Format: username:password for SMTP authentication.'
+                      : newAlert.channel_type === 'telegram'
+                      ? 'Required Telegram BotFather API token.'
+                      : 'Optional Bearer secret sent in the Authorization header.'
                   }
                   type="password"
                   value={newAlert.secret}
@@ -1238,25 +1252,24 @@ const EnterpriseGovernancePanels = () => {
                   value={String(newAlert.error_rate_threshold)}
                   onChange={(e) => setNewAlert({ ...newAlert, error_rate_threshold: Math.min(1, Math.max(0, Number(e.target.value) || 0.2)) })}
                 />
-                <div className="flex items-end">
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<Plus className="w-3.5 h-3.5" />}
-                    onClick={async () => {
-                      try {
-                        await callJson('/api/v1/interop/alerts', 'POST', newAlert);
-                        showToast('Alert channel added.', 'success');
-                        setNewAlert({ name: '', channel_type: 'webhook', target: '', secret: '', error_rate_threshold: 0.2 });
-                        loadData();
-                      } catch (e) {
-                        showToast(e.message, 'error');
-                      }
-                    }}
-                  >
-                    Add Alert
-                  </Button>
-                </div>
+                <Button
+                  size="md"
+                  variant="primary"
+                  className="w-full"
+                  icon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    try {
+                      await callJson('/api/v1/interop/alerts', 'POST', newAlert);
+                      showToast('Alert channel added.', 'success');
+                      setNewAlert({ name: '', channel_type: 'webhook', target: '', secret: '', error_rate_threshold: 0.2 });
+                      loadData();
+                    } catch (e) {
+                      showToast(e.message, 'error');
+                    }
+                  }}
+                >
+                  Add Alert
+                </Button>
               </div>
             )}
 

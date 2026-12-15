@@ -98,7 +98,7 @@ const QUICK_ACTIONS = [
   },
   {
     label: 'Database Backup',
-    caption: 'Automated OpenMRS 3 backups',
+    caption: 'OpenMRS 3 & Bahmni DB backups',
     to: '/server-management/db-backup',
     icon: Server,
     accent: 'from-sky-500/15 to-blue-500/10 text-sky-600 dark:text-sky-400 border-sky-200/80 dark:border-sky-800/70',

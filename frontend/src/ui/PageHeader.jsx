@@ -36,7 +36,8 @@ const ROUTE_LABEL_MAP = {
   'delivery-register': { key: 'nav.deliveryRegister', label: 'Delivery Register' },
   'moh-aggregate': { key: 'nav.mohAggregate', label: 'MOH Aggregate Exporter' },
   'server-management': { key: 'nav.serverManagement', label: 'Server Management' },
-  'db-backup': { key: 'nav.dbBackup', label: 'OpenMRS 3 Database Backup' },
+  'db-backup': { key: 'nav.dbBackup', label: 'Database Backup' },
+  'db-restore': { key: 'nav.dbRestore', label: 'Database Restore' },
   'jobs': { key: 'nav.jobMonitor', label: 'Job Monitor' },
   'settings': { key: 'nav.settings', label: 'Settings & Connections' },
 };
@@ -87,6 +88,7 @@ export const PageHeader = ({
     if (p.startsWith('/hmis')) return 'emerald';
     if (p.startsWith('/concepts')) return 'violet';
     if (p.startsWith('/smartcare')) return 'amber';
+    if (p.startsWith('/server-management')) return 'sky';
     return accent || 'teal';
   }, [accent, location.pathname]);
 

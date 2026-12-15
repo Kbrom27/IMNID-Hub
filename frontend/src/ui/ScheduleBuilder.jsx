@@ -254,13 +254,23 @@ const ScheduleBuilder = ({
     ...(state.frequency === 'custom' ? [{ value: 'custom', label: 'Custom (Existing Rule)' }] : []),
   ];
 
+  const gridColsClass =
+    state.frequency === 'hourly' || state.frequency === 'monthly'
+      ? 'grid-cols-1 sm:grid-cols-2'
+      : 'grid-cols-1 sm:grid-cols-3';
+
   return (
     <div className={`p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850/60 space-y-3 ${className}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-          <Calendar className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-          Recurrence &amp; Run Time
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+            <Calendar className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            Recurrence &amp; Run Time
+          </span>
+          <span className="inline-flex items-center text-[11px] font-medium text-teal-800 dark:text-teal-300 bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-800/60 rounded-md px-2 py-0.5">
+            {describeCronExpression(value)}
+          </span>
+        </div>
         {timezoneLabel && (
           <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
             <Clock className="w-3 h-3" />
@@ -269,7 +279,7 @@ const ScheduleBuilder = ({
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className={`grid ${gridColsClass} gap-3 items-start`}>
         <Select
           id={`${prefix}-frequency`}
           label="Schedule Frequency"
@@ -363,10 +373,6 @@ const ScheduleBuilder = ({
           </div>
         </div>
       )}
-
-      <p className="text-xs font-medium text-teal-800 dark:text-teal-300 bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/70 dark:border-teal-800/60 rounded-lg px-3 py-1.5">
-        {describeCronExpression(value)}
-      </p>
     </div>
   );
 };

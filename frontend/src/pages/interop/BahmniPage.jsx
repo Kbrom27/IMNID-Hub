@@ -27,6 +27,8 @@ import {
   JobPanel,
   ConfirmDialog,
   Alert,
+  FieldLabel,
+  FormSection,
 } from '../../ui';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../ui/ToastProvider';
@@ -430,7 +432,7 @@ const BahmniPage = () => {
           )}
         </div>
       ) : (
-        <div className="space-y-3 pt-1">{uploadFields}</div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start pt-1">{uploadFields}</div>
       )}
     </div>
   );
@@ -555,124 +557,118 @@ const BahmniPage = () => {
               />
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SearchableFacilitySelect
-                label="Target Facility"
-                value={exportForm.facility_name}
-                facilities={facilities}
-                onSelect={(fac) =>
-                  setExportForm({
-                    ...exportForm,
-                    facility_name: fac.name,
-                    facility_code: fac.code || '',
-                  })
-                }
-              />
-
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label htmlFor="bahmni-visit-type-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300">Visit Type</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleLoadVisitTypes(
-                        'bahmni',
-                        showCredsOverride
-                          ? {
-                              url: exportForm.emr_base_url,
-                              username: exportForm.emr_username,
-                              password: exportForm.emr_password,
-                            }
-                          : null
-                      )
-                    }
-                    disabled={loadingVisitTypes}
-                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
-                    Reload from EMR
-                  </button>
-                </div>
-                <MultiVisitTypeSelect
-                  id="bahmni-visit-type-select"
-                  ariaLabel="Visit Type"
-                  value={exportForm.visit_type_names}
-                  onChange={(nextList) =>
+            <FormSection
+              step="1"
+              title="Facility, Visit & Date Range"
+              action={
+                <>
+                  <span className="text-slate-400 text-[11px]">Presets:</span>
+                  {[
+                    { key: 'all', label: 'All Time' },
+                    { key: 'last30', label: 'Last 30 Days' },
+                    { key: 'month', label: 'This Month' },
+                    { key: 'year', label: 'This Year' },
+                  ].map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => applyDatePreset(p.key, 'export')}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </>
+              }
+            >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <SearchableFacilitySelect
+                  label="Target Facility"
+                  tooltip="Choose the facility whose Bahmni clinical records you want to export."
+                  value={exportForm.facility_name}
+                  facilities={facilities}
+                  onSelect={(fac) =>
                     setExportForm({
                       ...exportForm,
-                      visit_type_names: nextList,
-                      visit_type_name: nextList.join(', '),
+                      facility_name: fac.name,
+                      facility_code: fac.code || '',
                     })
                   }
-                  options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+                />
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center gap-2 min-h-[20px]">
+                    <FieldLabel
+                      htmlFor="bahmni-visit-type-select"
+                      label="Visit Type"
+                      tooltip="Select one or more Bahmni visit types. Patients appearing in multiple selected visit types are merged into one record with all forms combined."
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleLoadVisitTypes(
+                          'bahmni',
+                          showCredsOverride
+                            ? {
+                                url: exportForm.emr_base_url,
+                                username: exportForm.emr_username,
+                                password: exportForm.emr_password,
+                              }
+                            : null
+                        )
+                      }
+                      disabled={loadingVisitTypes}
+                      className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
+                      Reload from EMR
+                    </button>
+                  </div>
+                  <MultiVisitTypeSelect
+                    id="bahmni-visit-type-select"
+                    ariaLabel="Visit Type"
+                    value={exportForm.visit_type_names}
+                    onChange={(nextList) =>
+                      setExportForm({
+                        ...exportForm,
+                        visit_type_names: nextList,
+                        visit_type_name: nextList.join(', '),
+                      })
+                    }
+                    options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+                  />
+                </div>
+
+                <DateInput
+                  label="Start Date"
+                  value={exportForm.start_date}
+                  onChange={(e) => setExportForm({ ...exportForm, start_date: e.target.value })}
+                />
+                <DateInput
+                  label="End Date"
+                  value={exportForm.end_date}
+                  onChange={(e) => setExportForm({ ...exportForm, end_date: e.target.value })}
                 />
               </div>
-
-              {/* Date Presets Row */}
-              <div className="col-span-1 md:col-span-2 flex items-center justify-between border-t border-slate-100 dark:border-slate-800 pt-3">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Visit Date Range Filter
-                </span>
-                <div className="flex items-center gap-1.5 text-xs">
-                  <span className="text-slate-400 mr-0.5 text-[11px]">Presets:</span>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('all', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    All Time
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('last30', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    Last 30 Days
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('month', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Month
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('year', 'export')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Year
-                  </button>
-                </div>
-              </div>
-
-              <DateInput
-                label="Start Date"
-                value={exportForm.start_date}
-                onChange={(e) => setExportForm({ ...exportForm, start_date: e.target.value })}
-              />
-              <DateInput
-                label="End Date"
-                value={exportForm.end_date}
-                onChange={(e) => setExportForm({ ...exportForm, end_date: e.target.value })}
-              />
               {exportDateInvalid && (
-                <div className="col-span-1 md:col-span-2">
-                  <Alert variant="danger" description="End date must be the same as or later than the start date." />
-                </div>
+                <Alert variant="danger" description="End date must be the same as or later than the start date." />
               )}
+            </FormSection>
 
-              <DirectoryPicker
-                label="Output Directory"
-                value={exportForm.output_dir}
-                onChange={(dir) => setExportForm({ ...exportForm, output_dir: dir })}
-              />
-              <TextInput
-                label="Output File Base Name"
-                value={exportForm.filename}
-                onChange={(e) => setExportForm({ ...exportForm, filename: e.target.value })}
-              />
-              <div className="col-span-1 md:col-span-2">
+            <FormSection step="2" title="Output Destination & Format">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where exported Bahmni patient files will be saved."
+                  value={exportForm.output_dir}
+                  onChange={(dir) => setExportForm({ ...exportForm, output_dir: dir })}
+                />
+                <TextInput
+                  label="Output File Base Name"
+                  tooltip="Base filename for the exported files (without extension)."
+                  value={exportForm.filename}
+                  onChange={(e) => setExportForm({ ...exportForm, filename: e.target.value })}
+                />
                 <Select
                   label="Output Format"
                   tooltip="Choose HL7 FHIR R4 JSON, CSV, or both (recommended for offline LAN sharing)."
@@ -686,7 +682,7 @@ const BahmniPage = () => {
                   ]}
                 />
               </div>
-            </div>
+            </FormSection>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -709,60 +705,29 @@ const BahmniPage = () => {
           <CardHeader>
             <CardTitle>Part 2: Transform EMR Data to DHIS2 Tracker Format</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <FileUploadField
-              label="Exported EMR File"
-              tooltip="Exported HL7 FHIR R4 Bundle (.json) or CSV data from Part 1."
-              value={transformForm.input_csv}
-              onChange={(val) => setTransformForm({ ...transformForm, input_csv: val })}
-              placeholder="/data/exports/openmrs_export.fhir.json"
-              accept=".json,.csv"
-            />
-
-            {renderMappingModeSection(
-              transformMappingMode,
-              setTransformMappingMode,
-              <>
+          <CardContent className="space-y-5">
+            <FormSection step="1" title="Source, Output & Format">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
                 <FileUploadField
-                  label="Mapping File"
-                  tooltip="Excel (.xlsx) mapping EMR fields to DHIS2 data elements."
-                  value={transformForm.mapping_file}
-                  onChange={(val) => setTransformForm({ ...transformForm, mapping_file: val })}
-                  placeholder="Select or upload facility mapping file (.xlsx)"
-                  accept=".xlsx,.xls,.csv"
+                  label="Exported EMR File"
+                  tooltip="Exported HL7 FHIR R4 Bundle (.json) or CSV data from Part 1."
+                  value={transformForm.input_csv}
+                  onChange={(val) => setTransformForm({ ...transformForm, input_csv: val })}
+                  placeholder="/data/exports/openmrs_export.fhir.json"
+                  accept=".json,.csv"
                 />
-                <FileUploadField
-                  label="Data Dictionary"
-                  tooltip="Optional DHIS2 dictionary Excel (.xlsx) used to validate codes and option sets."
-                  value={transformForm.dictionary_file}
-                  onChange={(val) => setTransformForm({ ...transformForm, dictionary_file: val })}
-                  placeholder="Leave empty to use packaged dictionary"
-                  accept=".xlsx,.xls"
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where transformed DHIS2 files will be written."
+                  value={transformForm.output_dir}
+                  onChange={(dir) => setTransformForm({ ...transformForm, output_dir: dir })}
                 />
-                <FileUploadField
-                  label="Value Mapping"
-                  tooltip="Optional CSV translating EMR terms to DHIS2 codes."
-                  value={transformForm.value_mapping_file}
-                  onChange={(val) => setTransformForm({ ...transformForm, value_mapping_file: val })}
-                  placeholder="Leave empty to use active value mappings"
-                  accept=".csv"
+                <TextInput
+                  label="Output Filename"
+                  tooltip="Base filename used for generated transformed files (without file extension)."
+                  value={transformForm.filename}
+                  onChange={(e) => setTransformForm({ ...transformForm, filename: e.target.value })}
                 />
-              </>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              <DirectoryPicker
-                label="Output Directory"
-                value={transformForm.output_dir}
-                onChange={(dir) => setTransformForm({ ...transformForm, output_dir: dir })}
-              />
-              <TextInput
-                label="Output Filename"
-                tooltip="Base filename used for generated transformed files (without file extension)."
-                value={transformForm.filename}
-                onChange={(e) => setTransformForm({ ...transformForm, filename: e.target.value })}
-              />
-              <div className="col-span-1 md:col-span-2">
                 <Select
                   label="Output Format"
                   tooltip="Choose whether to save DHIS2 Tracker JSON, companion CSV, or both formats."
@@ -775,7 +740,40 @@ const BahmniPage = () => {
                   ]}
                 />
               </div>
-            </div>
+            </FormSection>
+
+            <FormSection step="2" title="Mapping Mode & Overrides">
+              {renderMappingModeSection(
+                transformMappingMode,
+                setTransformMappingMode,
+                <>
+                  <FileUploadField
+                    label="Mapping File"
+                    tooltip="Excel (.xlsx) mapping EMR fields to DHIS2 data elements."
+                    value={transformForm.mapping_file}
+                    onChange={(val) => setTransformForm({ ...transformForm, mapping_file: val })}
+                    placeholder="Select or upload facility mapping file (.xlsx)"
+                    accept=".xlsx,.xls,.csv"
+                  />
+                  <FileUploadField
+                    label="Data Dictionary"
+                    tooltip="Optional DHIS2 dictionary Excel (.xlsx) used to validate codes and option sets."
+                    value={transformForm.dictionary_file}
+                    onChange={(val) => setTransformForm({ ...transformForm, dictionary_file: val })}
+                    placeholder="Leave empty to use packaged dictionary"
+                    accept=".xlsx,.xls"
+                  />
+                  <FileUploadField
+                    label="Value Mapping"
+                    tooltip="Optional CSV translating EMR terms to DHIS2 codes."
+                    value={transformForm.value_mapping_file}
+                    onChange={(val) => setTransformForm({ ...transformForm, value_mapping_file: val })}
+                    placeholder="Leave empty to use active value mappings"
+                    accept=".csv"
+                  />
+                </>
+              )}
+            </FormSection>
 
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -798,29 +796,36 @@ const BahmniPage = () => {
           <CardHeader>
             <CardTitle>Part 3: Import Transformed Data into DHIS2 Tracker</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <Dhis2TargetSelector
-              target={importTarget}
-              setTarget={setImportTarget}
-              vaultConns={vaultConns}
-            />
+          <CardContent className="space-y-5">
+            <FormSection step="1" title="Destination & Transformed File">
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+                <div className="xl:col-span-2">
+                  <Dhis2TargetSelector
+                    target={importTarget}
+                    setTarget={setImportTarget}
+                    vaultConns={vaultConns}
+                  />
+                </div>
+                <FileUploadField
+                  label="Transformed Tracker File"
+                  tooltip="Converted .dhis2.json or .csv file ready to import into DHIS2."
+                  value={importForm.input_csv}
+                  onChange={(val) => setImportForm({ ...importForm, input_csv: val })}
+                  placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
+                  accept=".json,.csv"
+                />
+              </div>
+            </FormSection>
 
-            <FileUploadField
-              label="Transformed Tracker File"
-              tooltip="Converted .dhis2.json or .csv file ready to import into DHIS2."
-              value={importForm.input_csv}
-              onChange={(val) => setImportForm({ ...importForm, input_csv: val })}
-              placeholder="/data/exports/dhis2_tracker_import.dhis2.json"
-              accept=".json,.csv"
-            />
-
-            <TrackerEngineOptionsPanel
-              form={importForm}
-              setForm={setImportForm}
-              isOpen={showAdvancedOptions}
-              onToggle={() => setShowAdvancedOptions((v) => !v)}
-              idPrefix="bahmni-import"
-            />
+            <FormSection step="2" title="Import Engine">
+              <TrackerEngineOptionsPanel
+                form={importForm}
+                setForm={setImportForm}
+                isOpen={showAdvancedOptions}
+                onToggle={() => setShowAdvancedOptions((v) => !v)}
+                idPrefix="bahmni-import"
+              />
+            </FormSection>
 
             <RunSummaryBar
               items={[
@@ -864,190 +869,185 @@ const BahmniPage = () => {
             <CardTitle>Part 4: Full End-to-End Synchronization</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Dhis2TargetSelector
-              target={syncTarget}
-              setTarget={setSyncTarget}
-              vaultConns={vaultConns}
-            />
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SearchableFacilitySelect
-                label="Target Facility"
-                value={syncForm.facility_name}
-                facilities={facilities}
-                onSelect={(fac) => {
-                  const keepNid = canUseNeonatalNidTarget({
-                    facilities,
-                    facilityCode: fac.code || '',
-                    facilityName: fac.name,
-                    visitTypeName: syncForm.visit_type_name,
-                    visitTypeNames: syncForm.visit_type_names,
-                  });
-                  setSyncForm({
-                    ...syncForm,
-                    facility_name: fac.name,
-                    facility_code: fac.code || '',
-                    neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
-                  });
-                }}
+            <FormSection step="1" title="Source & Destination">
+              <Dhis2TargetSelector
+                target={syncTarget}
+                setTarget={setSyncTarget}
+                vaultConns={vaultConns}
               />
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label htmlFor="bahmni-sync-visit-type-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300">Visit Type</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleLoadVisitTypes(
-                        'bahmni',
-                        showCredsOverride
-                          ? {
-                              url: exportForm.emr_base_url,
-                              username: exportForm.emr_username,
-                              password: exportForm.emr_password,
-                            }
-                          : null
-                      )
-                    }
-                    disabled={loadingVisitTypes}
-                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
-                    Reload from EMR
-                  </button>
-                </div>
-                <MultiVisitTypeSelect
-                  id="bahmni-sync-visit-type-select"
-                  ariaLabel="Visit Type"
-                  value={syncForm.visit_type_names}
-                  onChange={(nextList) => {
-                    const nextLabel = nextList.join(', ');
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <SearchableFacilitySelect
+                  label="Target Facility"
+                  tooltip="Choose the facility to synchronize from Bahmni into DHIS2 Tracker."
+                  value={syncForm.facility_name}
+                  facilities={facilities}
+                  onSelect={(fac) => {
                     const keepNid = canUseNeonatalNidTarget({
                       facilities,
-                      facilityCode: syncForm.facility_code,
-                      facilityName: syncForm.facility_name,
-                      visitTypeName: nextLabel,
-                      visitTypeNames: nextList,
+                      facilityCode: fac.code || '',
+                      facilityName: fac.name,
+                      visitTypeName: syncForm.visit_type_name,
+                      visitTypeNames: syncForm.visit_type_names,
                     });
                     setSyncForm({
                       ...syncForm,
-                      visit_type_names: nextList,
-                      visit_type_name: nextLabel,
+                      facility_name: fac.name,
+                      facility_code: fac.code || '',
                       neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
                     });
                   }}
-                  options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
                 />
-              </div>
-
-              {/* Date Presets */}
-              <div className="md:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 pb-1">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Quick Date Presets:</span>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('all', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    All Time
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('last30', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    Last 30 Days
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('month', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Month
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyDatePreset('year', 'sync')}
-                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
-                  >
-                    This Year
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center gap-2 min-h-[20px]">
+                    <FieldLabel
+                      htmlFor="bahmni-sync-visit-type-select"
+                      label="Visit Type"
+                      tooltip="Select one or more Bahmni visit types. Patients appearing in multiple selected visit types are merged into one record with all forms combined."
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleLoadVisitTypes(
+                          'bahmni',
+                          showCredsOverride
+                            ? {
+                                url: exportForm.emr_base_url,
+                                username: exportForm.emr_username,
+                                password: exportForm.emr_password,
+                              }
+                            : null
+                        )
+                      }
+                      disabled={loadingVisitTypes}
+                      className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingVisitTypes ? 'animate-spin' : ''}`} />
+                      Reload from EMR
+                    </button>
+                  </div>
+                  <MultiVisitTypeSelect
+                    id="bahmni-sync-visit-type-select"
+                    ariaLabel="Visit Type"
+                    value={syncForm.visit_type_names}
+                    onChange={(nextList) => {
+                      const nextLabel = nextList.join(', ');
+                      const keepNid = canUseNeonatalNidTarget({
+                        facilities,
+                        facilityCode: syncForm.facility_code,
+                        facilityName: syncForm.facility_name,
+                        visitTypeName: nextLabel,
+                        visitTypeNames: nextList,
+                      });
+                      setSyncForm({
+                        ...syncForm,
+                        visit_type_names: nextList,
+                        visit_type_name: nextLabel,
+                        neonatal_target: keepNid ? syncForm.neonatal_target : 'ncf',
+                      });
+                    }}
+                    options={visitTypes.map((vt) => ({ value: vt.name, label: vt.name }))}
+                  />
                 </div>
               </div>
 
-              <DateInput
-                label="Start Date"
-                value={syncForm.start_date}
-                onChange={(e) => setSyncForm({ ...syncForm, start_date: e.target.value })}
+              <NeonatalTargetSelector
+                value={syncForm.neonatal_target}
+                onChange={(val) => setSyncForm({ ...syncForm, neonatal_target: val })}
+                facilities={facilities}
+                facilityCode={syncForm.facility_code}
+                facilityName={syncForm.facility_name}
+                visitTypeName={syncForm.visit_type_name}
+                visitTypeNames={syncForm.visit_type_names}
+                namePrefix="bahmni_sync"
               />
-              <DateInput
-                label="End Date"
-                value={syncForm.end_date}
-                onChange={(e) => setSyncForm({ ...syncForm, end_date: e.target.value })}
-              />
+            </FormSection>
+
+            <FormSection
+              step="2"
+              title="Date Range & Mapping"
+              action={
+                <>
+                  <span className="text-slate-400 text-[11px]">Presets:</span>
+                  {[
+                    { key: 'all', label: 'All Time' },
+                    { key: 'last30', label: 'Last 30 Days' },
+                    { key: 'month', label: 'This Month' },
+                    { key: 'year', label: 'This Year' },
+                  ].map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => applyDatePreset(p.key, 'sync')}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </>
+              }
+            >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <DateInput
+                  label="Start Date"
+                  value={syncForm.start_date}
+                  onChange={(e) => setSyncForm({ ...syncForm, start_date: e.target.value })}
+                />
+                <DateInput
+                  label="End Date"
+                  value={syncForm.end_date}
+                  onChange={(e) => setSyncForm({ ...syncForm, end_date: e.target.value })}
+                />
+              </div>
               {syncDateInvalid && (
-                <div className="md:col-span-2">
-                  <Alert variant="danger" description="End date must be the same as or later than the start date." />
-                </div>
+                <Alert variant="danger" description="End date must be the same as or later than the start date." />
               )}
-            </div>
 
-            {renderMappingModeSection(
-              syncMappingMode,
-              setSyncMappingMode,
-              <>
-                <FileUploadField
-                  label="Mapping File"
-                  tooltip="Optional Excel (.xlsx) mapping file (leave blank to use default system mapping)."
-                  value={syncForm.mapping_path}
-                  onChange={(val) => setSyncForm({ ...syncForm, mapping_path: val })}
-                  placeholder="Leave empty to use default packaged mapping"
-                  accept=".xlsx,.xls,.csv"
-                />
-                <FileUploadField
-                  label="Data Dictionary"
-                  tooltip="Optional DHIS2 dictionary (.xlsx) override."
-                  value={syncForm.dict_path}
-                  onChange={(val) => setSyncForm({ ...syncForm, dict_path: val })}
-                  placeholder="Leave empty to use standard packaged dictionary"
-                  accept=".xlsx,.xls"
-                />
-                <FileUploadField
-                  label="Value Mapping"
-                  tooltip="Optional CSV translating EMR terms to DHIS2 option codes."
-                  value={syncForm.value_mapping_path}
-                  onChange={(val) => setSyncForm({ ...syncForm, value_mapping_path: val })}
-                  placeholder="Leave empty to use active value mappings"
-                  accept=".csv"
-                />
-              </>
-            )}
+              {renderMappingModeSection(
+                syncMappingMode,
+                setSyncMappingMode,
+                <>
+                  <FileUploadField
+                    label="Mapping File"
+                    tooltip="Optional Excel (.xlsx) mapping file (leave blank to use default system mapping)."
+                    value={syncForm.mapping_path}
+                    onChange={(val) => setSyncForm({ ...syncForm, mapping_path: val })}
+                    placeholder="Leave empty to use default packaged mapping"
+                    accept=".xlsx,.xls,.csv"
+                  />
+                  <FileUploadField
+                    label="Data Dictionary"
+                    tooltip="Optional DHIS2 dictionary (.xlsx) override."
+                    value={syncForm.dict_path}
+                    onChange={(val) => setSyncForm({ ...syncForm, dict_path: val })}
+                    placeholder="Leave empty to use standard packaged dictionary"
+                    accept=".xlsx,.xls"
+                  />
+                  <FileUploadField
+                    label="Value Mapping"
+                    tooltip="Optional CSV translating EMR terms to DHIS2 option codes."
+                    value={syncForm.value_mapping_path}
+                    onChange={(val) => setSyncForm({ ...syncForm, value_mapping_path: val })}
+                    placeholder="Leave empty to use active value mappings"
+                    accept=".csv"
+                  />
+                </>
+              )}
+            </FormSection>
 
-            <NeonatalTargetSelector
-              value={syncForm.neonatal_target}
-              onChange={(val) => setSyncForm({ ...syncForm, neonatal_target: val })}
-              facilities={facilities}
-              facilityCode={syncForm.facility_code}
-              facilityName={syncForm.facility_name}
-              visitTypeName={syncForm.visit_type_name}
-              visitTypeNames={syncForm.visit_type_names}
-              namePrefix="bahmni_sync"
-            />
-
-            <div className="space-y-2.5 pt-1">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <FormSection step="3" title="Sync Options & Engine">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
                 <OptionCard
                   id="bahmni-sync-incremental"
                   title="Incremental Delta Sync"
-                  description="Sync only records created or updated since the last facility watermark"
-                  tooltip="Speeds up repeat runs by resuming from the last clean facility checkpoint."
+                  tooltip="Sync only records created or updated since the last facility watermark, speeding up repeat runs."
                   checked={Boolean(syncForm.incremental)}
                   onChange={(e) => setSyncForm({ ...syncForm, incremental: e.target.checked })}
                 />
                 <OptionCard
                   id="bahmni-sync-emit-fhir"
                   title="Emit FHIR R4 Bundle"
-                  description="Generate a validated HL7 FHIR R4 transaction bundle alongside DHIS2 sync"
-                  tooltip="Includes Patient, Encounter, Observation, Condition, MedicationRequest & Provenance."
+                  tooltip="Generate a validated HL7 FHIR R4 transaction bundle (Patient, Encounter, Observation, Condition, MedicationRequest & Provenance) alongside DHIS2 sync."
                   badge="Recommended"
                   checked={Boolean(syncForm.emit_fhir_bundle)}
                   onChange={(e) =>
@@ -1058,40 +1058,38 @@ const BahmniPage = () => {
                     })
                   }
                 />
+                <OptionCard
+                  id="bahmni-sync-push-shr"
+                  title="Push to External FHIR SHR"
+                  tooltip="Auto-enables FHIR bundle export and forwards it to your External SHR server."
+                  badge={shrConfigured ? 'SHR Ready' : 'Not Configured'}
+                  badgeVariant={shrConfigured ? 'primary' : 'warning'}
+                  checked={Boolean(syncForm.push_fhir_shr)}
+                  onChange={(e) =>
+                    setSyncForm({
+                      ...syncForm,
+                      push_fhir_shr: e.target.checked,
+                      emit_fhir_bundle: e.target.checked ? true : syncForm.emit_fhir_bundle,
+                    })
+                  }
+                  footer={
+                    !shrConfigured ? (
+                      <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">
+                        Configure fhir_shr in Settings
+                      </Link>
+                    ) : null
+                  }
+                />
               </div>
 
-              <OptionCard
-                id="bahmni-sync-push-shr"
-                indented={true}
-                title="Push to External FHIR SHR"
-                description="Auto-enables FHIR bundle export and forwards it to your External SHR server"
-                badge={shrConfigured ? 'SHR Ready' : 'Not Configured'}
-                badgeVariant={shrConfigured ? 'primary' : 'warning'}
-                checked={Boolean(syncForm.push_fhir_shr)}
-                onChange={(e) =>
-                  setSyncForm({
-                    ...syncForm,
-                    push_fhir_shr: e.target.checked,
-                    emit_fhir_bundle: e.target.checked ? true : syncForm.emit_fhir_bundle,
-                  })
-                }
-                footer={
-                  !shrConfigured ? (
-                    <span>
-                      Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">External FHIR R4 Server (fhir_shr) in Settings</Link> to push externally (currently skipped if unchecked).
-                    </span>
-                  ) : null
-                }
+              <TrackerEngineOptionsPanel
+                form={syncForm}
+                setForm={setSyncForm}
+                isOpen={showAdvancedOptions}
+                onToggle={() => setShowAdvancedOptions((v) => !v)}
+                idPrefix="bahmni-sync"
               />
-            </div>
-
-            <TrackerEngineOptionsPanel
-              form={syncForm}
-              setForm={setSyncForm}
-              isOpen={showAdvancedOptions}
-              onToggle={() => setShowAdvancedOptions((v) => !v)}
-              idPrefix="bahmni-sync"
-            />
+            </FormSection>
 
             <RunSummaryBar
               items={[
