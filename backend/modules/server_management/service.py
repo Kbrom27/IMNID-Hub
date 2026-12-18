@@ -2059,8 +2059,11 @@ def run_openmrs_backup_worker(
         _notify_schedule(schedule_id, ctx.job_id, "completed", result["path"], final_size)
 
     except Exception as exc:
-        ctx.add_error(f"{emr_label} database backup failed: {exc}")
-        ctx.status = "failed"
+        err_msg = f"{emr_label} database backup failed: {exc}"
+        ctx.add_error(err_msg)
+        with ctx._lock:
+            ctx.status = "failed"
+            ctx.message = err_msg
         _notify_schedule(schedule_id, ctx.job_id, "failed", None, 0)
 
 
@@ -2318,8 +2321,11 @@ def run_emr_restore_worker(
         ctx.status = "completed"
 
     except Exception as exc:
-        ctx.add_error(f"{emr_label} database restore failed: {exc}")
-        ctx.status = "failed"
+        err_msg = f"{emr_label} database restore failed: {exc}"
+        ctx.add_error(err_msg)
+        with ctx._lock:
+            ctx.status = "failed"
+            ctx.message = err_msg
     finally:
         # Always restart stopped EMR backend service even if restore failed
         try:

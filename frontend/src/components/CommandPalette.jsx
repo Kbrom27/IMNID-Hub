@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
   LayoutDashboard,
@@ -9,6 +9,7 @@ import {
   Boxes,
   FileSpreadsheet,
   Settings,
+  BookOpen,
   History,
   ArrowRight,
   X,
@@ -36,6 +37,7 @@ const RECENT_STORAGE_KEY = 'imnid_recent_commands';
 const SEARCH_ITEMS = [
   { id: 'nav-dashboard', label: 'Dashboard', desc: 'System overview & health status', to: '/', icon: LayoutDashboard, category: 'General' },
   { id: 'nav-jobs', label: 'Job Monitor', desc: 'Execution history, statuses, and live logs', to: '/jobs', icon: History, category: 'General' },
+  { id: 'nav-guide', label: 'User Guide & Field Manual', desc: 'Step-by-step instructions and field reference across every module & page', to: '/guide', icon: BookOpen, category: 'General' },
   { id: 'nav-settings', label: 'Settings & Credentials', desc: 'Manage DHIS2, OpenMRS, and REDCap connections', to: '/settings', icon: Settings, category: 'General' },
   { id: 'nav-users', label: 'User Management & RBAC', desc: 'Manage accounts, roles, and facility access scopes', to: '/settings?tab=users', icon: Users, category: 'General' },
   { id: 'nav-audit', label: 'Security Audit Trail', desc: 'Inspect logins, RBAC changes, and vault audit events', to: '/settings?tab=audit', icon: ShieldCheck, category: 'General' },
@@ -97,6 +99,7 @@ export const CommandPalette = ({ isOpen, onClose }) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef(null);
   const navigate = useNavigate();
+  const location = useLocation();
   const auth = useAuth() || {};
   const { theme, toggleTheme } = useTheme();
   const { locale, toggleLocale } = useI18n();
@@ -148,6 +151,22 @@ export const CommandPalette = ({ isOpen, onClose }) => {
         icon: RefreshCw,
         category: 'Quick Actions',
         onExecute: () => testAll?.(),
+      },
+      {
+        id: 'act-page-guide',
+        label: 'How to Use Current Page (User Guide)',
+        desc: 'Open interactive manual & field descriptions for the screen you are on',
+        icon: BookOpen,
+        category: 'Quick Actions',
+        onExecute: () =>
+          window.dispatchEvent(
+            new CustomEvent('imnid:open-guide', {
+              detail: {
+                pathname: location.pathname,
+                search: location.search || '',
+              },
+            })
+          ),
       },
       {
         id: 'act-shortcuts',

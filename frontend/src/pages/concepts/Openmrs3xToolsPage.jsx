@@ -75,6 +75,11 @@ const Openmrs3xToolsPage = () => {
   const [cm08Programs, setCm08Programs] = useState([]);
   const [cm08LoadingPrograms, setCm08LoadingPrograms] = useState(false);
   const [cm08Stages, setCm08Stages] = useState([]);
+  const [cm19ScanResult, setCm19ScanResult] = useState(null);
+  const [cm19Scanning, setCm19Scanning] = useState(false);
+  const [cm19PublishForms, setCm19PublishForms] = useState([]);
+  const [cm20ScanResult, setCm20ScanResult] = useState(null);
+  const [cm20Scanning, setCm20Scanning] = useState(false);
   const [uploadingField, setUploadingField] = useState(null);
 
   const eventSourceRef = useRef(null);
@@ -133,6 +138,20 @@ const Openmrs3xToolsPage = () => {
     cm18_ssh_password: '',
     cm18_docker_container: '',
     cm18_spa_dir: '',
+    cm19_snapshot_path: '',
+    cm19_bundle_path: '',
+    cm19_existing_form_policy: 'side_by_side',
+    cm19_maternal_encounter_type: '',
+    cm19_neonatal_encounter_type: '',
+    cm19_output_dir: '/data/exports/openmrs3-careforms-import',
+    cm19_base_url: '',
+    cm20_forms_path: '',
+    cm20_update_mode: 'rules_only',
+    cm20_publish_mode: 'preserve',
+    cm20_clear_removed_rules: false,
+    cm20_target_form_override: '',
+    cm20_output_dir: '/data/exports/openmrs3-form-updates',
+    cm20_base_url: '',
   });
 
   const handleInputChange = (field, value) => {
@@ -304,6 +323,12 @@ const Openmrs3xToolsPage = () => {
         }
         if (targetField === 'cm08_metadata_file') {
           await handleLoadCm08Metadata(data.filepath);
+        }
+        if (targetField === 'cm19_bundle_path') {
+          await handleScanCm19Bundle(data.filepath);
+        }
+        if (targetField === 'cm20_forms_path') {
+          await handleScanCm20Forms(data.filepath);
         }
       } else {
         showToast(data.detail || 'Upload failed', 'error');
@@ -661,10 +686,78 @@ const Openmrs3xToolsPage = () => {
     }
   }, [selectedToolId]);
 
+  const handleScanCm19Bundle = async (pathOverride) => {
+    const targetPath = (pathOverride ?? inputs.cm19_bundle_path ?? '').trim();
+    if (!targetPath) {
+      showToast('Please upload a Careforms ZIP or enter the bundle folder path first.', 'warning');
+      return;
+    }
+    setCm19Scanning(true);
+    try {
+      const res = await fetch('/api/concepts/careforms-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({ bundle_path: targetPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCm19ScanResult(null);
+        setCm19PublishForms([]);
+        showToast(data.detail || 'Could not scan Careforms bundle.', 'error');
+        return;
+      }
+      setCm19ScanResult(data);
+      // Unchecked by default — only explicitly checked forms are published.
+      setCm19PublishForms([]);
+      showToast(
+        `Scanned ${data.forms_count || 0} form(s), ${data.concepts_count || 0} concept(s), ${data.sets_count || 0} ConvSet(s).`,
+        'success'
+      );
+    } catch (err) {
+      showToast('Scan error: ' + err.message, 'error');
+    } finally {
+      setCm19Scanning(false);
+    }
+  };
+
+  const toggleCm19PublishForm = (formKey) => {
+    setCm19PublishForms((prev) =>
+      prev.includes(formKey) ? prev.filter((k) => k !== formKey) : [...prev, formKey]
+    );
+  };
+
+  const handleScanCm20Forms = async (pathOverride) => {
+    const targetPath = (pathOverride ?? inputs.cm20_forms_path ?? '').trim();
+    if (!targetPath) {
+      showToast('Please upload a .json/.zip schema file or enter a folder path first.', 'warning');
+      return;
+    }
+    setCm20Scanning(true);
+    try {
+      const res = await fetch('/api/concepts/form-update-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({ forms_path: targetPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCm20ScanResult(null);
+        showToast(data.detail || 'Could not scan form schema(s).', 'error');
+        return;
+      }
+      setCm20ScanResult(data);
+      showToast(`Found ${data.forms_count || 0} valid O3 form schema(s).`, 'success');
+    } catch (err) {
+      showToast('Scan error: ' + err.message, 'error');
+    } finally {
+      setCm20Scanning(false);
+    }
+  };
+
   const currentTool = TOOLS_3X.find((t) => t.id === selectedToolId) || TOOLS_3X[0];
 
   const handleRunTool = (isDryRun = false) => {
-    const isWrite = ['cm02_import', 'cm05_bulk_import', 'cm10_import_schemas', 'cm14_import_drugs', 'cm18_o3_tabular'].includes(selectedToolId);
+    const isWrite = ['cm02_import', 'cm05_bulk_import', 'cm10_import_schemas', 'cm14_import_drugs', 'cm18_o3_tabular', 'cm19_o3_careforms', 'cm20_o3_form_update'].includes(selectedToolId);
     if (!isDryRun && isWrite) {
       setShowConfirm(true);
     } else {
@@ -857,6 +950,41 @@ const Openmrs3xToolsPage = () => {
         ssh_password: inputs.cm18_ssh_password || null,
         docker_container: inputs.cm18_docker_container?.trim() || null,
         spa_dir: inputs.cm18_spa_dir?.trim() || null,
+      });
+    } else if (selectedToolId === 'cm19_o3_careforms') {
+      if (!inputs.cm19_snapshot_path?.trim()) {
+        showToast('Please upload or enter the CM-07 server concept snapshot (.json recommended or .csv).', 'warning');
+        return;
+      }
+      if (!inputs.cm19_bundle_path?.trim()) {
+        showToast('Please upload a Careforms ZIP or enter the bundle folder path.', 'warning');
+        return;
+      }
+      submitJob('/api/concepts/careforms-import', {
+        bundle_path: inputs.cm19_bundle_path.trim(),
+        snapshot_path: inputs.cm19_snapshot_path.trim(),
+        apply: !isDryRun,
+        existing_form_policy: inputs.cm19_existing_form_policy || 'side_by_side',
+        publish_forms: cm19PublishForms,
+        maternal_encounter_type: inputs.cm19_maternal_encounter_type?.trim() || null,
+        neonatal_encounter_type: inputs.cm19_neonatal_encounter_type?.trim() || null,
+        base_url: inputs.cm19_base_url?.trim() || null,
+        output_dir: inputs.cm19_output_dir?.trim() || null,
+      });
+    } else if (selectedToolId === 'cm20_o3_form_update') {
+      if (!inputs.cm20_forms_path?.trim()) {
+        showToast('Please upload an updated .json/.zip form schema or enter its path.', 'warning');
+        return;
+      }
+      submitJob('/api/concepts/form-update', {
+        forms_path: inputs.cm20_forms_path.trim(),
+        update_mode: inputs.cm20_update_mode || 'rules_only',
+        publish_mode: inputs.cm20_publish_mode || 'preserve',
+        clear_removed_rules: Boolean(inputs.cm20_clear_removed_rules),
+        target_form_override: inputs.cm20_target_form_override?.trim() || null,
+        apply: !isDryRun,
+        base_url: inputs.cm20_base_url?.trim() || null,
+        output_dir: inputs.cm20_output_dir?.trim() || null,
       });
     }
   };
@@ -2651,6 +2779,449 @@ const Openmrs3xToolsPage = () => {
               </div>
             )}
 
+            {/* CM-19: OpenMRS 3 Careforms Bundle Importer (Concepts + UUID-Safe Schemas) */}
+            {selectedToolId === 'cm19_o3_careforms' && (
+              <div className="space-y-4">
+                <Alert variant="info">
+                  First export all existing concepts from the target OpenMRS 3 server using <strong>CM-07 (JSON format recommended)</strong>.
+                  Then provide that snapshot and your Careforms bundle folder (or ZIP). Existing hospital concepts are <strong>never modified</strong>;
+                  renamed or reused concepts are automatically remapped by UUID inside copied form schemas (including expressions).
+                </Alert>
+
+                {/* 1. Snapshot & Bundle inputs */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2.5">
+                    <FileDropzone
+                      id="cm19_snapshot_upload"
+                      label="CM-07 Server Concept Snapshot"
+                      required
+                      tooltip="Full concept export from the target OpenMRS 3 server generated by CM-07 (.json recommended to preserve answers & set flags; .csv also accepted)."
+                      accept=".json,.csv"
+                      filePath={inputs.cm19_snapshot_path}
+                      uploading={uploadingField === 'cm19_snapshot_path'}
+                      onFileSelect={(file) => handleFileUpload(file, 'cm19_snapshot_path')}
+                      onRemove={() => handleInputChange('cm19_snapshot_path', '')}
+                    />
+                    <TextInput
+                      label="Snapshot File Path"
+                      tooltip="Optional server path to the CM-07 snapshot file instead of uploading."
+                      value={inputs.cm19_snapshot_path}
+                      onChange={(e) => handleInputChange('cm19_snapshot_path', e.target.value)}
+                      placeholder="/data/exports/openmrs_all_concepts.json"
+                    />
+                  </div>
+
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2.5">
+                    <FileDropzone
+                      id="cm19_bundle_upload"
+                      label="Careforms Bundle (ZIP or Folder)"
+                      required
+                      tooltip="ZIP archive or server folder containing both concept folders (concepts_import.json / concept_sets_import.json) and O3 Form Builder schema JSONs."
+                      accept=".zip"
+                      filePath={inputs.cm19_bundle_path}
+                      uploading={uploadingField === 'cm19_bundle_path'}
+                      onFileSelect={(file) => handleFileUpload(file, 'cm19_bundle_path')}
+                      onRemove={() => {
+                        handleInputChange('cm19_bundle_path', '');
+                        setCm19ScanResult(null);
+                        setCm19PublishForms([]);
+                      }}
+                    />
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                      <div className="flex-1">
+                        <TextInput
+                          label="Bundle Folder / ZIP Path"
+                          tooltip="Local server folder path (e.g. /home/kbrom/Work/IMNID/Openmrs 03/IMNID Careforms) or uploaded ZIP path."
+                          value={inputs.cm19_bundle_path}
+                          onChange={(e) => handleInputChange('cm19_bundle_path', e.target.value)}
+                          placeholder="/home/kbrom/Work/IMNID/Openmrs 03/IMNID Careforms"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        loading={cm19Scanning}
+                        disabled={!inputs.cm19_bundle_path?.trim()}
+                        onClick={() => handleScanCm19Bundle()}
+                        icon={<Search className="w-3.5 h-3.5" />}
+                      >
+                        Scan Bundle
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Existing Form Policy Checkboxes & Output Directory */}
+                <div className="space-y-2.5">
+                  <FieldLabel
+                    label="When an existing form with the same name / UUID is found"
+                    tooltip="Identical active forms are always skipped. Choose whether differing forms create a side-by-side duplicate, update the existing form in place, or are skipped."
+                  />
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+                    <OptionCard
+                      id="cm19-policy-duplicate"
+                      title="Duplicate (Create copy)"
+                      description="Keeps original untouched and creates '<Name> (IMNID)'"
+                      checked={inputs.cm19_existing_form_policy === 'side_by_side'}
+                      onChange={() => handleInputChange('cm19_existing_form_policy', 'side_by_side')}
+                    />
+                    <OptionCard
+                      id="cm19-policy-update"
+                      title="Update existing form"
+                      description="Updates in place without duplicating (draft unless checked below)"
+                      checked={inputs.cm19_existing_form_policy === 'update_draft'}
+                      onChange={() => handleInputChange('cm19_existing_form_policy', 'update_draft')}
+                    />
+                    <OptionCard
+                      id="cm19-policy-skip"
+                      title="Skip existing form"
+                      description="Leaves existing form untouched; saves rewritten JSON in ZIP"
+                      checked={inputs.cm19_existing_form_policy === 'skip'}
+                      onChange={() => handleInputChange('cm19_existing_form_policy', 'skip')}
+                    />
+                  </div>
+                </div>
+
+                <DirectoryPicker
+                  label="Output Directory"
+                  tooltip="Folder where import_plan.csv, uuid_map.csv, concept_rename_report.csv, rewritten_forms/, and the result ZIP are saved."
+                  value={inputs.cm19_output_dir}
+                  onChange={(val) => handleInputChange('cm19_output_dir', val)}
+                  presetDirs={['/data/exports/openmrs3-careforms-import', '/data/exports']}
+                />
+
+                {/* 3. Selective Publish Checklist (unchecked by default — publish only if checked) */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <FieldLabel
+                        label="Publish Forms Checklist"
+                        tooltip="Just like 'Add to Observation Templates' in CM-13: only checked forms are published immediately. All unchecked forms are imported safely as unpublished drafts."
+                      />
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-950/50 border border-violet-200/80 dark:border-violet-800/60 text-violet-700 dark:text-violet-300">
+                        {cm19PublishForms.length} / {cm19ScanResult?.forms?.length || 0} selected to publish
+                      </span>
+                    </div>
+                    {cm19ScanResult?.forms?.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setCm19PublishForms(cm19ScanResult.forms.map((f) => f.key))}
+                          className="font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          Select All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCm19PublishForms(
+                              cm19ScanResult.forms.filter((f) => f.category === 'maternal').map((f) => f.key)
+                            )
+                          }
+                          className="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+                        >
+                          Maternal Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCm19PublishForms(
+                              cm19ScanResult.forms.filter((f) => f.category === 'neonatal').map((f) => f.key)
+                            )
+                          }
+                          className="font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                        >
+                          Neonatal Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCm19PublishForms([])}
+                          className="font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline cursor-pointer"
+                        >
+                          Clear All
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {cm19ScanResult?.forms?.length > 0 ? (
+                    <>
+                      <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span><strong>{cm19ScanResult.concepts_count}</strong> concept(s)</span>
+                        <span><strong>{cm19ScanResult.sets_count}</strong> ConvSet(s)</span>
+                        <span><strong>{cm19ScanResult.forms_count}</strong> form(s)</span>
+                        {cm19ScanResult.placeholders_count > 0 && (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            <strong>{cm19ScanResult.placeholders_count}</strong> broken placeholder(s) will be skipped
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
+                        {cm19ScanResult.forms.map((fm) => {
+                          const checked = cm19PublishForms.includes(fm.key);
+                          return (
+                            <label
+                              key={fm.key}
+                              className={`p-2.5 rounded-lg border text-xs cursor-pointer transition-all flex items-start gap-2.5 ${
+                                checked
+                                  ? 'bg-teal-50/70 dark:bg-teal-950/35 border-teal-500 text-slate-900 dark:text-slate-100 ring-1 ring-teal-500/30'
+                                  : 'bg-slate-50/70 dark:bg-slate-850 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleCm19PublishForm(fm.key)}
+                                className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold truncate">{fm.name}</div>
+                                <div className="flex items-center gap-1.5 mt-0.5 text-[10px]">
+                                  <span
+                                    className={`uppercase font-bold px-1.5 py-0.5 rounded ${
+                                      fm.category === 'neonatal'
+                                        ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300'
+                                        : fm.category === 'maternal'
+                                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300'
+                                        : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {fm.category}
+                                  </span>
+                                  <span className="text-slate-400 truncate">
+                                    {checked ? 'Will Publish' : 'Draft Only'}
+                                  </span>
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Upload a Careforms ZIP or enter the bundle folder path and click <strong>Scan Bundle</strong> to pick which forms to publish.
+                      If none are checked, all imported forms are saved safely as <strong>unpublished drafts</strong>.
+                    </p>
+                  )}
+                </div>
+
+                {/* 4. Advanced Encounter Type & Server Overrides */}
+                <AdvancedOptionsPanel
+                  title="Encounter Type & Server Overrides"
+                  hint="Optional overrides for Maternal / Neonatal encounter types. Blank auto-matches 'Delivery Encounter' (Maternal) and 'NICU Encounter' (Neonatal) on the target server."
+                  isModified={Boolean(
+                    inputs.cm19_maternal_encounter_type ||
+                      inputs.cm19_neonatal_encounter_type ||
+                      inputs.cm19_base_url
+                  )}
+                  onReset={() => {
+                    handleInputChange('cm19_maternal_encounter_type', '');
+                    handleInputChange('cm19_neonatal_encounter_type', '');
+                    handleInputChange('cm19_base_url', '');
+                  }}
+                  summaryChips={[
+                    {
+                      label: 'Maternal Enc',
+                      value: inputs.cm19_maternal_encounter_type || 'Auto (Delivery Encounter)',
+                      modified: Boolean(inputs.cm19_maternal_encounter_type),
+                    },
+                    {
+                      label: 'Neonatal Enc',
+                      value: inputs.cm19_neonatal_encounter_type || 'Auto (NICU Encounter)',
+                      modified: Boolean(inputs.cm19_neonatal_encounter_type),
+                    },
+                  ]}
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+                    <TextInput
+                      label="Maternal Encounter Type"
+                      tooltip="Name or UUID on the target OpenMRS 3 server for Maternal forms (blank auto-matches Delivery Encounter)."
+                      value={inputs.cm19_maternal_encounter_type}
+                      onChange={(e) => handleInputChange('cm19_maternal_encounter_type', e.target.value)}
+                      placeholder="Delivery Encounter"
+                    />
+                    <TextInput
+                      label="Neonatal Encounter Type"
+                      tooltip="Name or UUID on the target OpenMRS 3 server for Neonatal forms (blank auto-matches NICU Encounter)."
+                      value={inputs.cm19_neonatal_encounter_type}
+                      onChange={(e) => handleInputChange('cm19_neonatal_encounter_type', e.target.value)}
+                      placeholder="NICU Encounter"
+                    />
+                    <TextInput
+                      label="OpenMRS 3 URL Override"
+                      tooltip="Optional OpenMRS 3 base URL (blank uses Settings & Connections)."
+                      value={inputs.cm19_base_url}
+                      onChange={(e) => handleInputChange('cm19_base_url', e.target.value)}
+                      placeholder="Use Settings Vault"
+                    />
+                  </div>
+                </AdvancedOptionsPanel>
+              </div>
+            )}
+
+            {/* CM-20: Update Existing O3 Form Schema (Rules Only — Zero Concept Changes) */}
+            {selectedToolId === 'cm20_o3_form_update' && (
+              <div className="space-y-4">
+                <Alert variant="info">
+                  Safely update existing OpenMRS 3 forms (for example, adding <strong>LNMP → GA / EDD</strong> auto-calculation,
+                  validators, or skip logic to <em>Maternal History</em> or <em>NICU Admission Careform</em>) with{' '}
+                  <strong>zero concept writes</strong> and an automatic backup of the previous schema saved inside the output ZIP.
+                </Alert>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2.5">
+                    <FileDropzone
+                      id="cm20_forms_upload"
+                      label="Updated Form Schema (.json or .zip)"
+                      required
+                      tooltip="Upload a single updated Form Builder .json/.form.json file (e.g. Maternal History.json) or a .zip containing multiple updated schemas."
+                      accept=".json,.zip"
+                      filePath={inputs.cm20_forms_path}
+                      uploading={uploadingField === 'cm20_forms_path'}
+                      onFileSelect={(file) => handleFileUpload(file, 'cm20_forms_path')}
+                      onRemove={() => {
+                        handleInputChange('cm20_forms_path', '');
+                        setCm20ScanResult(null);
+                      }}
+                    />
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                      <div className="flex-1">
+                        <TextInput
+                          label="Schema File / Folder / ZIP Path"
+                          tooltip="Optional server path to an updated .json file, folder, or .zip archive."
+                          value={inputs.cm20_forms_path}
+                          onChange={(e) => handleInputChange('cm20_forms_path', e.target.value)}
+                          placeholder="/data/uploads/Maternal History.json"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        loading={cm20Scanning}
+                        disabled={!inputs.cm20_forms_path?.trim()}
+                        onClick={() => handleScanCm20Forms()}
+                        icon={<Search className="w-3.5 h-3.5" />}
+                      >
+                        Scan Schema(s)
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <Select
+                      label="Update Mode"
+                      tooltip="Rules Only (Recommended) keeps the live form's structure, labels, answers, and concept UUIDs untouched and patches only calculate/validator/hide/readonly/disabled rules. Replace Schema replaces the entire schema JSON while preserving form UUID, name, encounterType, and published state."
+                      value={inputs.cm20_update_mode}
+                      onChange={(e) => handleInputChange('cm20_update_mode', e.target.value)}
+                      options={[
+                        { value: 'rules_only', label: 'Rules & Calculations Only (Recommended — keeps live concepts/layout)' },
+                        { value: 'replace_schema', label: 'Replace Full JSON Schema (keeps form metadata & 0 concept writes)' },
+                      ]}
+                    />
+                    <Select
+                      label="Published State Policy"
+                      tooltip="Preserves each form's current published/draft status by default so nothing changes unexpectedly."
+                      value={inputs.cm20_publish_mode}
+                      onChange={(e) => handleInputChange('cm20_publish_mode', e.target.value)}
+                      options={[
+                        { value: 'preserve', label: 'Preserve current published / draft status (Recommended)' },
+                        { value: 'draft', label: 'Set updated form(s) to unpublished draft' },
+                        { value: 'publish', label: 'Publish updated form(s) immediately' },
+                      ]}
+                    />
+                    <DirectoryPicker
+                      label="Backup & Report Directory"
+                      tooltip="Folder where backups/<form>.backup.json, rules_diff.csv, update_report.csv, and the ZIP archive are saved."
+                      value={inputs.cm20_output_dir}
+                      onChange={(val) => handleInputChange('cm20_output_dir', val)}
+                      presetDirs={['/data/exports/openmrs3-form-updates', '/data/exports']}
+                    />
+                  </div>
+                </div>
+
+                {cm20ScanResult?.forms?.length > 0 && (
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2">
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      Detected Schema(s) to Match ({cm20ScanResult.forms_count})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {cm20ScanResult.forms.map((fm) => (
+                        <div
+                          key={fm.rel_path}
+                          className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850 text-xs space-y-1"
+                        >
+                          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">{fm.name}</div>
+                          <div className="flex flex-wrap gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                            <span>{fm.questions} Qs</span>
+                            <span>{fm.calculate} calc</span>
+                            <span>{fm.validators} validators</span>
+                            <span>{fm.hide} hide</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <AdvancedOptionsPanel
+                  title="Target Form & Rule Sync Options"
+                  hint="Optional override if the live form has a renamed title (e.g. 'MCH Maternal History'), or enable clearing rules removed from your file."
+                  isModified={Boolean(
+                    inputs.cm20_target_form_override ||
+                      inputs.cm20_clear_removed_rules ||
+                      inputs.cm20_base_url
+                  )}
+                  onReset={() => {
+                    handleInputChange('cm20_target_form_override', '');
+                    handleInputChange('cm20_clear_removed_rules', false);
+                    handleInputChange('cm20_base_url', '');
+                  }}
+                  summaryChips={[
+                    {
+                      label: 'Target Override',
+                      value: inputs.cm20_target_form_override || 'Auto-match by UUID / Name',
+                      modified: Boolean(inputs.cm20_target_form_override),
+                    },
+                    {
+                      label: 'Clear Removed',
+                      value: inputs.cm20_clear_removed_rules ? 'Yes' : 'No (Keep)',
+                      modified: Boolean(inputs.cm20_clear_removed_rules),
+                    },
+                  ]}
+                >
+                  <div className="space-y-3">
+                    <OptionCard
+                      id="cm20-clear-removed"
+                      title="Clear rules omitted from uploaded JSON"
+                      tooltip="Unchecked (recommended): only adds/updates rules present in the uploaded file. Checked: also removes existing calculate/validator/hide rules if missing from the uploaded file."
+                      disabled={inputs.cm20_update_mode !== 'rules_only'}
+                      checked={Boolean(inputs.cm20_clear_removed_rules)}
+                      onChange={(e) => handleInputChange('cm20_clear_removed_rules', e.target.checked)}
+                    />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                      <TextInput
+                        label="Target Form Name or UUID (Single Form)"
+                        tooltip="Use when uploading one .json file whose name differs from the live server form (e.g. 'MCH Maternal History')."
+                        value={inputs.cm20_target_form_override}
+                        onChange={(e) => handleInputChange('cm20_target_form_override', e.target.value)}
+                        placeholder="Blank = auto-match UUID or name"
+                      />
+                      <TextInput
+                        label="OpenMRS 3 URL Override"
+                        tooltip="Optional OpenMRS 3 base URL (blank uses Settings & Connections)."
+                        value={inputs.cm20_base_url}
+                        onChange={(e) => handleInputChange('cm20_base_url', e.target.value)}
+                        placeholder="Use Settings Vault"
+                      />
+                    </div>
+                  </div>
+                </AdvancedOptionsPanel>
+              </div>
+            )}
+
             <RunSummaryBar
               items={[
                 { label: 'Tool', value: currentTool.code || currentTool.name },
@@ -2673,6 +3244,18 @@ const Openmrs3xToolsPage = () => {
                       { label: 'Scope', value: inputs.cm18_config_only ? 'Form + Live Table Only' : 'Full Import' },
                       { label: 'Publish', value: inputs.cm18_publish_form ? 'Auto-Publish' : 'Draft' },
                       { label: 'Live Table SPA', value: inputs.cm18_deploy_spa_ssh ? `SSH (${inputs.cm18_deployment_type})` : 'ZIP Only' },
+                    ]
+                  : selectedToolId === 'cm19_o3_careforms'
+                  ? [
+                      { label: 'Form Policy', value: inputs.cm19_existing_form_policy === 'side_by_side' ? 'Side-by-Side Copy' : inputs.cm19_existing_form_policy === 'update_draft' ? 'Update Existing' : 'Skip Existing' },
+                      { label: 'Publish', value: cm19PublishForms.length > 0 ? `${cm19PublishForms.length} Selected` : 'All Draft' },
+                      { label: 'Snapshot', value: inputs.cm19_snapshot_path ? inputs.cm19_snapshot_path.split('/').pop() : 'Required', tone: inputs.cm19_snapshot_path ? undefined : 'warning' },
+                    ]
+                  : selectedToolId === 'cm20_o3_form_update'
+                  ? [
+                      { label: 'Mode', value: inputs.cm20_update_mode === 'rules_only' ? 'Rules Only' : 'Replace Schema' },
+                      { label: 'Publish', value: inputs.cm20_publish_mode === 'preserve' ? 'Preserve Current' : inputs.cm20_publish_mode === 'publish' ? 'Publish' : 'Draft' },
+                      { label: 'Concepts', value: '0 Writes (Safe)' },
                     ]
                   : []),
               ]}

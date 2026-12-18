@@ -8,7 +8,7 @@ import ServerManagementIndex from '../pages/server-management/ServerManagementIn
 import { validateHostDirectoryPath } from '../pages/server-management/HostFolderBrowserModal';
 import SchedulerPage from '../pages/interop/SchedulerPage';
 import ConfirmDialog from '../ui/ConfirmDialog';
-import { Checkbox, OptionCard, Switch, FormField, DirectoryPicker } from '../ui';
+import { Checkbox, OptionCard, Switch, FormField, DirectoryPicker, JobPanel } from '../ui';
 import { MODULE_DEFINITIONS, getModuleForPath } from '../utils/permissions';
 
 const STABLE_AUTH_HEADER = () => ({ Authorization: 'Bearer test-token' });
@@ -613,5 +613,142 @@ describe('Server Management Separate Backup & Restore Menus + Schedule Delete Fi
       expect(mockMkdirBodies.length).toBe(1);
     });
     expect(mockMkdirBodies[0].path).toBe('/mnt/usb/nightly_sql');
+  });
+
+  it('displays live output JobPanel on uploaded Bahmni restore and hides checkpoint resume on failed DB restore jobs', async () => {
+    const origEventSource = globalThis.EventSource;
+    const listeners = {};
+    const mockEsInstance = {
+      addEventListener: vi.fn((ev, cb) => {
+        listeners[ev] = cb;
+      }),
+      close: vi.fn(),
+      onmessage: null,
+      onerror: null,
+    };
+    globalThis.EventSource = vi.fn(function MockES() {
+      return mockEsInstance;
+    });
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/server-management/backups/upload') && opts.method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            filename: 'upload-abc12345-bahmni.sql.gz',
+            original_filename: 'bahmni.sql.gz',
+            size_bytes: 2048,
+            size_human: '2.0 KB',
+            file_format: 'sql.gz',
+            detail: 'Verified valid SQL.GZ dump (2.0 KB).',
+          }),
+        };
+      }
+      if (u.includes('/api/jobs/restore_job_1') && !u.includes('/stream') && !u.includes('/logs')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'restore_job_1',
+            module: 'server_management',
+            action: 'bahmni_db_restore',
+            status: 'failed',
+            progress: 12,
+            message: 'Bahmni database restore failed: SSH connection timed out',
+            errors: ['Bahmni database restore failed: SSH connection timed out'],
+            can_resume: false,
+            checkpoint_summary: null,
+          }),
+        };
+      }
+      if (u.includes('/api/jobs/restore_job_1/logs')) {
+        return {
+          ok: true,
+          text: async () => 'Started job restore_job_1 (server_management: bahmni_db_restore)\nStarting Bahmni Database RESTORE\n',
+        };
+      }
+      return prevFetch(url, opts);
+    });
+
+    try {
+      const { unmount } = render(
+        <MemoryRouter initialEntries={['/server-management/db-restore']}>
+          <DbRestorePage />
+        </MemoryRouter>
+      );
+
+      fireEvent.change(screen.getByLabelText(/Target EMR System/i), { target: { value: 'bahmni' } });
+
+      // Switch to Uploaded .sql / .sql.gz source mode & upload dump
+      const sourceSelect = screen.getByLabelText(/Backup Source/i);
+      fireEvent.change(sourceSelect, { target: { value: 'uploaded' } });
+
+      const fileInput = document.querySelector('input[type="file"]');
+      expect(fileInput).toBeTruthy();
+      const testFile = new File(['-- MariaDB dump'], 'bahmni.sql.gz', { type: 'application/gzip' });
+      fireEvent.change(fileInput, { target: { files: [testFile] } });
+
+      await waitFor(() => {
+        expect(screen.getByText(/Validated & Ready/i)).toBeInTheDocument();
+        expect(screen.getAllByText('bahmni.sql.gz').length).toBeGreaterThan(0);
+      });
+
+      const confirmInput = screen.getByLabelText(/Type "RESTORE" to unlock/i);
+      fireEvent.change(confirmInput, { target: { value: 'RESTORE' } });
+      fireEvent.click(screen.getByRole('button', { name: /Restore Database Now/i }));
+
+      await waitFor(() => {
+        const restoreCall = postedBodies.find((p) => p._endpoint === 'restore');
+        expect(restoreCall).toBeTruthy();
+        expect(restoreCall.source_type).toBe('uploaded');
+        expect(restoreCall.filename).toBe('upload-abc12345-bahmni.sql.gz');
+      });
+
+      // Live Output Stream JobPanel mounts immediately and subscribes via SSE
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { name: 'Bahmni Database Restore' })).toBeInTheDocument();
+        expect(screen.getByText('#restore_job_1')).toBeInTheDocument();
+        expect(screen.getByText(/Live Output Stream/i)).toBeInTheDocument();
+      });
+
+      // Emit a log & terminal failed status over SSE -> must show failure WITHOUT Resume from Checkpoint
+      if (listeners.log) {
+        listeners.log({ data: JSON.stringify({ line: 'Verifying live Bahmni database target...' }) });
+      }
+      if (listeners.status) {
+        listeners.status({
+          data: JSON.stringify({
+            status: 'failed',
+            progress: 12,
+            message: 'Bahmni database restore failed: SSH connection timed out',
+            can_resume: false,
+          }),
+        });
+      }
+
+      await waitFor(() => {
+        expect(screen.getByText(/Job Execution Failed/i)).toBeInTheDocument();
+      });
+      expect(screen.queryByRole('button', { name: /Resume from Checkpoint/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Resume from checkpoint available/i)).not.toBeInTheDocument();
+      unmount();
+
+      // Standalone JobPanel with allowResume={false} must never expose Resume even if can_resume is omitted
+      render(
+        <JobPanel
+          jobId="db00fa96"
+          allowResume={false}
+          jobState={{ status: 'failed', progress: 12, message: '' }}
+          isStreaming={false}
+        />
+      );
+      expect(screen.getByText(/Job Execution Failed/i)).toBeInTheDocument();
+      expect(screen.getByText(/Review the live output logs below for details/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Resume from Checkpoint/i })).not.toBeInTheDocument();
+    } finally {
+      globalThis.EventSource = origEventSource;
+      globalThis.fetch = prevFetch;
+    }
   });
 });

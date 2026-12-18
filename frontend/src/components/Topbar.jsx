@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu,
   Activity,
+  BookOpen,
   Search,
   Bell,
   Sun,
@@ -39,6 +40,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
   const { summary, secondsAgo, testSingle, testAll, testingAll } = useConnections();
   const { jobs, runningJobs, recentResumableJobs, isTrayOpen, toggleTray } = useActiveJobs();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [showConnPopover, setShowConnPopover] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -135,7 +137,7 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
 
   return (
     <>
-      <header className="h-16 bg-white/80 dark:bg-[#0a101d]/80 backdrop-blur-md text-slate-700 dark:text-slate-200 border-b border-slate-200/80 dark:border-slate-800/85 z-30 flex-shrink-0 sticky top-0 px-3 sm:px-6 select-none transition-colors">
+      <header className="h-16 bg-white/80 dark:bg-[#0a101d]/80 backdrop-blur-md text-slate-700 dark:text-slate-200 border-b border-slate-200/80 dark:border-slate-800/85 z-30 flex-shrink-0 sticky top-0 px-3 sm:px-6 select-none transition-colors print:hidden">
         <div className="w-full h-full flex items-center justify-between gap-3 sm:gap-4">
           {/* Left: Sidebar Toggle + Mobile Brand */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-shrink-0">
@@ -453,6 +455,24 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
               )}
             </div>
 
+            {/* Contextual Page Guide (How to Use) */}
+            <Tooltip content={t('guide.howToUse', 'How to Use This Page')}>
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('imnid:open-guide', {
+                      detail: { pathname: location.pathname, search: location.search || '' },
+                    })
+                  )
+                }
+                className="p-2 text-slate-500 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 rounded-xl hover:bg-teal-50/80 dark:hover:bg-teal-950/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 cursor-pointer"
+                aria-label="Open User Guide for current page"
+              >
+                <BookOpen className="w-4 h-4" />
+              </button>
+            </Tooltip>
+
             {/* Language Switcher (English / Amharic) */}
             <Tooltip content={t('topbar.switchLanguage', 'Switch language (English / አማርኛ)')}>
               <button
@@ -523,6 +543,18 @@ export const Topbar = ({ onMenuClick, isCollapsed, onToggleCollapse }) => {
                   </div>
 
                   <div className="py-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        navigate('/guide');
+                      }}
+                      className="w-full text-left px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <BookOpen className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                      <span>{t('nav.userGuide', 'User Guide')}</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {

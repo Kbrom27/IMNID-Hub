@@ -426,6 +426,7 @@ def trigger_backup_schedule_now(
         description=f"{tag} {sched['name']} ({emr.upper()}, .{sched['file_format']} -> {sched['output_dir']})",
         module="server_management",
         worker_fn=run_openmrs_backup_worker,
+        resumable=False,
         emr_system=emr,
         deployment_type=sched.get("deployment_type") or "auto",
         target_mode=sched["target_mode"],

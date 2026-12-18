@@ -43,6 +43,8 @@ from backend.modules.concepts.service import (
     run_legacy21_export_worker,
     run_legacy21_tabular_import_worker,
     run_merge_schemas_worker,
+    run_openmrs3_careforms_import_worker,
+    run_openmrs3_form_update_worker,
     run_openmrs3_tabular_import_worker,
 )
 from backend.modules.concepts.openmrs_importer import check_concept_classes
@@ -1409,6 +1411,167 @@ async def openmrs3_tabular_import(
         ssh_password=req.ssh_password,
         docker_container=req.docker_container,
         spa_dir=req.spa_dir,
+    )
+    return {"status": "submitted", "job_id": job_id}
+
+
+# ==============================================================================
+# CM-19: OpenMRS 3 Careforms Bundle Importer (Concepts + UUID-Safe Schemas)
+# ==============================================================================
+class Openmrs3CareformsScanRequest(BaseModel):
+    bundle_path: str
+
+
+class Openmrs3CareformsImportRequest(BaseModel):
+    bundle_path: str
+    snapshot_path: str
+    apply: bool = False
+    existing_form_policy: str = "side_by_side"  # 'side_by_side' | 'update_draft' | 'skip'
+    publish_forms: List[str] = Field(default_factory=list)
+    maternal_encounter_type: Optional[str] = None
+    neonatal_encounter_type: Optional[str] = None
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    output_dir: Optional[str] = None
+
+
+@router.post("/careforms-scan")
+async def openmrs3_careforms_scan(
+    req: Openmrs3CareformsScanRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    import zipfile
+    from backend.modules.concepts.openmrs3_careforms_importer import preview_careforms_bundle
+    from backend.modules.concepts.service import _resolve_careforms_input_path
+
+    try:
+        resolved = _resolve_careforms_input_path(req.bundle_path, "Careforms bundle folder or ZIP")
+        if resolved.is_file() and resolved.suffix.lower() == ".zip":
+            import shutil
+
+            extract_dir = settings.uploads_dir / f"careforms_scan_{resolved.stem}"
+            shutil.rmtree(extract_dir, ignore_errors=True)
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(resolved, "r") as zf:
+                zf.extractall(extract_dir)
+            target_dir = extract_dir
+        elif resolved.is_dir():
+            target_dir = resolved
+        else:
+            raise ValueError("Careforms bundle must be a folder or .zip archive.")
+        preview = preview_careforms_bundle(target_dir)
+        return {"status": "success", **preview}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/careforms-import")
+async def openmrs3_careforms_import(
+    req: Openmrs3CareformsImportRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not (req.bundle_path or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Careforms bundle folder or ZIP archive path is required.",
+        )
+    if not (req.snapshot_path or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="CM-07 server concept snapshot (.json recommended or .csv) is required.",
+        )
+
+    job_id = _start_concept_job(
+        "openmrs3_careforms_import",
+        run_openmrs3_careforms_import_worker,
+        bundle_path=req.bundle_path,
+        snapshot_path=req.snapshot_path,
+        apply=req.apply,
+        existing_form_policy=req.existing_form_policy or "side_by_side",
+        publish_forms=list(req.publish_forms or []),
+        maternal_encounter_type=req.maternal_encounter_type,
+        neonatal_encounter_type=req.neonatal_encounter_type,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
+        output_dir=req.output_dir,
+    )
+    return {"status": "submitted", "job_id": job_id}
+
+
+# ==============================================================================
+# CM-20: OpenMRS 3 Existing Form Schema & Rules Updater (Zero Concept Writes)
+# ==============================================================================
+class Openmrs3FormUpdateScanRequest(BaseModel):
+    forms_path: str
+
+
+class Openmrs3FormUpdateRequest(BaseModel):
+    forms_path: str
+    update_mode: str = "rules_only"  # 'rules_only' | 'replace_schema'
+    publish_mode: str = "preserve"  # 'preserve' | 'draft' | 'publish'
+    clear_removed_rules: bool = False
+    target_form_override: Optional[str] = None
+    apply: bool = False
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    output_dir: Optional[str] = None
+
+
+@router.post("/form-update-scan")
+async def openmrs3_form_update_scan(
+    req: Openmrs3FormUpdateScanRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    import zipfile
+    from backend.modules.concepts.openmrs3_form_updater import preview_form_update_inputs
+    from backend.modules.concepts.service import _resolve_careforms_input_path
+
+    try:
+        resolved = _resolve_careforms_input_path(req.forms_path, "Updated form schema (.json / folder / .zip)")
+        if resolved.is_file() and resolved.suffix.lower() == ".zip":
+            import shutil
+
+            extract_dir = settings.uploads_dir / f"form_update_scan_{resolved.stem}"
+            shutil.rmtree(extract_dir, ignore_errors=True)
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(resolved, "r") as zf:
+                zf.extractall(extract_dir)
+            target = extract_dir
+        else:
+            target = resolved
+        preview = preview_form_update_inputs(target)
+        return {"status": "success", **preview}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/form-update")
+async def openmrs3_form_update(
+    req: Openmrs3FormUpdateRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not (req.forms_path or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Updated form schema file (.json), folder, or .zip path is required.",
+        )
+
+    job_id = _start_concept_job(
+        "openmrs3_form_update",
+        run_openmrs3_form_update_worker,
+        forms_path=req.forms_path,
+        update_mode=req.update_mode or "rules_only",
+        publish_mode=req.publish_mode or "preserve",
+        clear_removed_rules=bool(req.clear_removed_rules),
+        target_form_override=req.target_form_override,
+        apply=bool(req.apply),
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
+        output_dir=req.output_dir,
     )
     return {"status": "submitted", "job_id": job_id}
 

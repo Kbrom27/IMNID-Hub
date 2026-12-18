@@ -3597,6 +3597,346 @@ def run_openmrs3_tabular_import_worker(
         ctx.status = "failed"
 
 
+# ==============================================================================
+# CM-19: OpenMRS 3 Careforms Bundle Importer (Concepts + UUID-Safe Schemas)
+# ==============================================================================
+def _resolve_careforms_input_path(raw_path: str, label: str = "Path") -> Path:
+    clean = str(raw_path or "").strip().strip("'\"")
+    if clean.startswith("[Local Folder]"):
+        clean = clean[len("[Local Folder]"):].strip()
+    if not clean:
+        raise ValueError(f"{label} is required.")
+    p = Path(clean)
+    if p.exists():
+        return p
+    for cand in [
+        settings.uploads_dir / clean,
+        settings.uploads_dir / p.name,
+        settings.exports_dir / clean,
+        settings.exports_dir / p.name,
+        Path(settings.DATA_DIR) / clean.lstrip("/"),
+    ]:
+        if cand.exists():
+            return cand
+    raise ValueError(f"{label} not found on server: {raw_path}")
+
+
+def run_openmrs3_careforms_import_worker(
+    ctx: JobContext,
+    bundle_path: str,
+    snapshot_path: str,
+    apply: bool = False,
+    existing_form_policy: str = "side_by_side",
+    publish_forms: Optional[List[str]] = None,
+    maternal_encounter_type: Optional[str] = None,
+    neonatal_encounter_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    output_dir: Optional[str] = None,
+):
+    from backend.modules.concepts.openmrs3_careforms_importer import run_o3_careforms_import
+    from backend.modules.concepts.openmrs_importer import OpenMRSClient
+
+    try:
+        mode_lbl = "LIVE APPLY" if apply else "DRY RUN"
+        pub_count = len(publish_forms or [])
+        ctx.update_progress(
+            4,
+            100,
+            f"Initializing OpenMRS 3 Careforms Bundle Importer ({mode_lbl}, policy={existing_form_policy}, publish_selected={pub_count})...",
+        )
+
+        # 1. Resolve inputs (bundle folder/ZIP & CM-07 snapshot JSON/CSV)
+        resolved_snap = _resolve_careforms_input_path(snapshot_path, "CM-07 concept snapshot file")
+        if not resolved_snap.is_file():
+            raise ValueError(f"CM-07 concept snapshot must be a .json or .csv file: {resolved_snap}")
+
+        resolved_bundle = _resolve_careforms_input_path(bundle_path, "Careforms bundle folder or ZIP")
+        job_dest_dir = settings.exports_dir / f"openmrs3_careforms_{ctx.job_id}"
+        job_dest_dir.mkdir(parents=True, exist_ok=True)
+        user_out_path = _resolve_user_output_dir(output_dir, ctx)
+
+        if resolved_bundle.is_file() and resolved_bundle.suffix.lower() == ".zip":
+            unpacked = job_dest_dir / "unpacked_bundle"
+            unpacked.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(resolved_bundle, "r") as zf:
+                zf.extractall(unpacked)
+            bundle_dir = unpacked
+            ctx.log(f"Extracted Careforms bundle ZIP: {resolved_bundle.name}")
+        elif resolved_bundle.is_dir():
+            bundle_dir = resolved_bundle
+        else:
+            raise ValueError(f"Careforms bundle must be a folder or .zip archive: {resolved_bundle}")
+
+        # 2. Resolve OpenMRS 3 REST credentials (required on Live Apply; optional read-only check on Dry-Run)
+        if not base_url or not username or not password:
+            conn = get_server_connection("openmrs")
+            if conn:
+                base_url = base_url or conn.get("base_url")
+                username = username or conn.get("username")
+                password = password or conn.get("secret")
+        if base_url:
+            base_url = normalize_container_url(base_url)
+        elif apply:
+            base_url = normalize_container_url(settings.OPENMRS_URL or "")
+            username = username or settings.OPENMRS_USERNAME
+            password = password or settings.OPENMRS_PASSWORD
+
+        if apply and (not base_url or not username or not password):
+            raise ValueError(
+                "Live Apply requires OpenMRS 3 server credentials. "
+                "Please configure OpenMRS 3 in Settings & Connections."
+            )
+
+        client: Optional[OpenMRSClient] = None
+        if base_url and username and password:
+            try:
+                cand_client = OpenMRSClient(base_url, username, password)
+                cand_client.authenticate()
+                client = cand_client
+                ctx.log(f"Authenticated to OpenMRS 3 REST API ({base_url}).")
+            except Exception as auth_exc:
+                if apply:
+                    raise RuntimeError(f"Failed authenticating to OpenMRS 3 ({base_url}): {auth_exc}")
+                ctx.log(f"NOTE: Could not connect to OpenMRS 3 for read-only form comparison ({auth_exc}); continuing offline dry-run.")
+
+        # 3. Execute planner + UUID rewriter + optional Live Apply
+        result = run_o3_careforms_import(
+            bundle_dir=bundle_dir,
+            snapshot_path=resolved_snap,
+            out_dir=job_dest_dir,
+            client=client,
+            apply=apply,
+            existing_form_policy=existing_form_policy,
+            publish_forms=list(publish_forms or []),
+            maternal_encounter_type=maternal_encounter_type,
+            neonatal_encounter_type=neonatal_encounter_type,
+            log_fn=ctx.log,
+            progress_fn=lambda cur, tot, msg: ctx.update_progress(progress=cur, total=tot, message=msg, log_update=False),
+            cancel_fn=ctx.is_canceled,
+        )
+
+        # 4. Package downloadable ZIP containing reports + rewritten_forms/
+        zip_name = f"openmrs3_careforms_{ctx.job_id}.zip"
+        zip_path = job_dest_dir / zip_name
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(job_dest_dir.rglob("*")):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(job_dest_dir)
+                if item == zip_path or rel.parts[0] == "unpacked_bundle":
+                    continue
+                zf.write(item, arcname=rel.as_posix())
+
+        if user_out_path and user_out_path.resolve() != job_dest_dir.resolve():
+            try:
+                user_out_path.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(zip_path, user_out_path / zip_name)
+                for fn in (
+                    "import_plan.csv",
+                    "uuid_map.csv",
+                    "concept_rename_report.csv",
+                    "missing_external_concepts.csv",
+                    "form_import_report.csv",
+                    "rewrite_report.csv",
+                    "summary.txt",
+                ):
+                    src_f = job_dest_dir / fn
+                    if src_f.is_file():
+                        shutil.copy2(src_f, user_out_path / fn)
+                ctx.log(f"Copied reports & ZIP to: {user_out_path}")
+            except Exception as copy_exc:
+                ctx.log(f"WARNING: Could not copy outputs to {user_out_path}: {copy_exc}")
+
+        ctx.set_result_file(str(zip_path))
+        ctx.artifacts.update(
+            {
+                "counts": result.counts,
+                "created": result.created,
+                "reused": result.reused,
+                "renamed": result.renamed,
+                "failed": result.failed,
+                "forms_created": result.forms_created,
+                "forms_updated": result.forms_updated,
+                "forms_skipped": result.forms_skipped,
+                "forms_published": result.forms_published,
+                "forms_draft": result.forms_draft,
+                "warnings": result.warnings,
+            }
+        )
+        if result.summary_path and Path(result.summary_path).is_file():
+            ctx.artifacts["summary"] = Path(result.summary_path).read_text(encoding="utf-8")
+
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = result.stop_msg or "OpenMRS 3 Careforms import canceled (checkpoint saved)."
+        elif apply and result.failed > 0:
+            ctx.status = "failed"
+            ctx.message = (
+                f"Careforms import finished with {result.failed} error(s) "
+                f"({result.created} created, {result.reused} reused, {result.renamed} renamed — click Resume to retry)."
+            )
+        else:
+            if not apply:
+                done_msg = (
+                    f"Careforms Dry-Run plan complete: {result.counts.get('reuse', 0)} reuse, "
+                    f"{result.counts.get('create', 0)} create, {result.counts.get('create_renamed', 0)} renamed, "
+                    f"{result.forms_created + result.forms_updated + result.forms_skipped} form(s) analyzed."
+                )
+            else:
+                done_msg = (
+                    f"Careforms import complete: {result.created} created, {result.reused} reused, "
+                    f"{result.renamed} renamed | forms: {result.forms_created} created, {result.forms_updated} updated, "
+                    f"{result.forms_skipped} skipped ({result.forms_published} published, {result.forms_draft} draft)."
+                )
+            ctx.update_progress(progress=100, message=done_msg)
+            ctx.status = "completed"
+    except Exception as e:
+        err_msg = f"OpenMRS 3 Careforms import failed: {str(e)}"
+        ctx.add_error(err_msg)
+        ctx.message = err_msg
+        ctx.status = "failed"
+
+
+# ==============================================================================
+# CM-20: OpenMRS 3 Existing Form Schema & Rules Updater (Zero Concept Writes)
+# ==============================================================================
+def run_openmrs3_form_update_worker(
+    ctx: JobContext,
+    forms_path: str,
+    update_mode: str = "rules_only",
+    publish_mode: str = "preserve",
+    clear_removed_rules: bool = False,
+    target_form_override: Optional[str] = None,
+    apply: bool = False,
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    output_dir: Optional[str] = None,
+):
+    from backend.modules.concepts.openmrs3_form_updater import run_o3_form_update
+    from backend.modules.concepts.openmrs_importer import OpenMRSClient
+
+    try:
+        mode_lbl = "LIVE APPLY" if apply else "DRY RUN"
+        ctx.update_progress(
+            5,
+            100,
+            f"Initializing OpenMRS 3 Form Schema & Rules Updater ({mode_lbl}, {update_mode}, publish={publish_mode})...",
+        )
+
+        resolved_input = _resolve_careforms_input_path(forms_path, "Updated form schema (.json / folder / .zip)")
+        job_dest_dir = settings.exports_dir / f"openmrs3_form_update_{ctx.job_id}"
+        job_dest_dir.mkdir(parents=True, exist_ok=True)
+        user_out_path = _resolve_user_output_dir(output_dir, ctx)
+
+        if resolved_input.is_file() and resolved_input.suffix.lower() == ".zip":
+            unpacked = job_dest_dir / "unpacked_forms"
+            unpacked.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(resolved_input, "r") as zf:
+                zf.extractall(unpacked)
+            target_path = unpacked
+            ctx.log(f"Extracted form schemas ZIP: {resolved_input.name}")
+        else:
+            target_path = resolved_input
+
+        if not base_url or not username or not password:
+            conn = get_server_connection("openmrs")
+            if conn:
+                base_url = base_url or conn.get("base_url")
+                username = username or conn.get("username")
+                password = password or conn.get("secret")
+        if base_url:
+            base_url = normalize_container_url(base_url)
+        else:
+            base_url = normalize_container_url(settings.OPENMRS_URL or "")
+            username = username or settings.OPENMRS_USERNAME
+            password = password or settings.OPENMRS_PASSWORD
+
+        if not base_url or not username or not password:
+            raise ValueError(
+                "OpenMRS 3 server credentials are required to fetch and compare existing live forms. "
+                "Please configure OpenMRS 3 in Settings & Connections."
+            )
+
+        client = OpenMRSClient(base_url, username, password)
+        client.authenticate()
+        ctx.log(f"Authenticated to OpenMRS 3 REST API ({base_url}).")
+
+        res = run_o3_form_update(
+            forms_path=target_path,
+            out_dir=job_dest_dir,
+            client=client,
+            update_mode=update_mode,
+            publish_mode=publish_mode,
+            clear_removed_rules=clear_removed_rules,
+            target_form_override=target_form_override,
+            apply=apply,
+            log_fn=ctx.log,
+            progress_fn=lambda cur, tot, msg: ctx.update_progress(progress=cur, total=tot, message=msg, log_update=False),
+            cancel_fn=ctx.is_canceled,
+        )
+
+        zip_name = f"openmrs3_form_update_{ctx.job_id}.zip"
+        zip_path = job_dest_dir / zip_name
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(job_dest_dir.rglob("*")):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(job_dest_dir)
+                if item == zip_path or rel.parts[0] == "unpacked_forms":
+                    continue
+                zf.write(item, arcname=rel.as_posix())
+
+        if user_out_path and user_out_path.resolve() != job_dest_dir.resolve():
+            try:
+                user_out_path.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(zip_path, user_out_path / zip_name)
+                for fn in ("update_report.csv", "rules_diff.csv", "summary.txt"):
+                    sf = job_dest_dir / fn
+                    if sf.is_file():
+                        shutil.copy2(sf, user_out_path / fn)
+                ctx.log(f"Copied backup ZIP & reports to: {user_out_path}")
+            except Exception as copy_exc:
+                ctx.log(f"WARNING: Could not copy outputs to {user_out_path}: {copy_exc}")
+
+        ctx.set_result_file(str(zip_path))
+        ctx.artifacts.update(
+            {
+                "updated": res.updated,
+                "unchanged": res.unchanged,
+                "not_found": res.not_found,
+                "failed": res.failed,
+                "total_rule_changes": res.total_rule_changes,
+                "warnings": res.warnings,
+            }
+        )
+        if res.summary_path and Path(res.summary_path).is_file():
+            ctx.artifacts["summary"] = Path(res.summary_path).read_text(encoding="utf-8")
+
+        if ctx.is_canceled():
+            ctx.status = "canceled"
+            ctx.message = "Form schema update canceled by operator."
+        elif apply and res.failed > 0:
+            ctx.status = "failed"
+            ctx.message = f"Form schema update finished with {res.failed} error(s) ({res.updated} updated)."
+        else:
+            if not apply:
+                done_msg = f"Dry-Run diff complete: {res.updated} form(s) would update ({res.total_rule_changes} change(s)), {res.unchanged} unchanged, {res.not_found} not found."
+            else:
+                done_msg = f"Updated {res.updated} form(s) ({res.total_rule_changes} change(s), 0 concepts touched). Backups saved in output ZIP."
+            ctx.update_progress(progress=100, message=done_msg)
+            ctx.status = "completed"
+    except Exception as e:
+        err_msg = f"OpenMRS 3 form schema update failed: {str(e)}"
+        ctx.add_error(err_msg)
+        ctx.message = err_msg
+        ctx.status = "failed"
+
+
+
+
 
 
 

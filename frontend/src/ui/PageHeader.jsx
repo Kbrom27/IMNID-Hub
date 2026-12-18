@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { BookOpen, ChevronRight } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 
 const ROUTE_LABEL_MAP = {
@@ -39,6 +39,7 @@ const ROUTE_LABEL_MAP = {
   'db-backup': { key: 'nav.dbBackup', label: 'Database Backup' },
   'db-restore': { key: 'nav.dbRestore', label: 'Database Restore' },
   'jobs': { key: 'nav.jobMonitor', label: 'Job Monitor' },
+  'guide': { key: 'nav.userGuide', label: 'User Guide' },
   'settings': { key: 'nav.settings', label: 'Settings & Connections' },
 };
 
@@ -74,11 +75,22 @@ export const PageHeader = ({
   icon,
   accent = 'teal',
   hero = false,
+  showGuide = true,
   className = '',
 }) => {
   const location = useLocation();
   const { t } = useI18n();
   const conciseSubtitle = subtitle || description;
+  const displayGuideBtn = showGuide && !location.pathname.startsWith('/guide');
+
+  const handleOpenPageGuide = () => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('imnid:open-guide', {
+        detail: { pathname: location.pathname, search: location.search || '' },
+      })
+    );
+  };
 
   // Auto-infer tasteful domain accent from route if not explicitly provided
   const resolvedAccent = React.useMemo(() => {
@@ -181,9 +193,20 @@ export const PageHeader = ({
           </div>
         </div>
 
-        {actions && (
+        {(actions || displayGuideBtn) && (
           <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap flex-shrink-0">
             {actions}
+            {displayGuideBtn && (
+              <button
+                type="button"
+                onClick={handleOpenPageGuide}
+                title="Open step-by-step instructions and field reference for this page"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/90 dark:bg-slate-900/80 hover:bg-teal-50/70 dark:hover:bg-teal-950/40 hover:border-teal-300 dark:hover:border-teal-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 shadow-2xs transition-all cursor-pointer print:hidden"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>{t('guide.howToUse', 'How to Use')}</span>
+              </button>
+            )}
           </div>
         )}
       </div>

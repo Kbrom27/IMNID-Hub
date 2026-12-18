@@ -6,6 +6,7 @@ import Topbar from './Topbar';
 import PageFooter from './PageFooter';
 import ActiveJobsTray from './ActiveJobsTray';
 import KeyboardShortcutsModal from './KeyboardShortcutsModal';
+import GuideDrawer from './GuideDrawer';
 import { ErrorBoundary } from '../ui';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
@@ -47,6 +48,7 @@ const ROUTE_TITLES = {
   'db-backup': 'Database Backup',
   'db-restore': 'Database Restore',
   'jobs': 'Job Monitor',
+  'guide': 'User Guide',
   'settings': 'Settings & Connections',
 };
 
@@ -220,6 +222,7 @@ const Layout = () => {
 
       <ActiveJobsTray />
       <KeyboardShortcutsModal />
+      <GuideDrawer />
     </div>
   );
 };

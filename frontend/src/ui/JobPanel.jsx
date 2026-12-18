@@ -98,6 +98,7 @@ const JobPanel = ({
   className = '',
   showDownloadButtons = true,
   autoSaveOnComplete = true,
+  allowResume = true,
 }) => {
   const incomingLogs = (logs && logs.length > 0) ? logs : (liveLogs && liveLogs.length > 0) ? liveLogs : [];
   const [fetchedLogs, setFetchedLogs] = useState([]);
@@ -117,7 +118,14 @@ const JobPanel = ({
   const token = getAuthToken();
   const handleReset = onReset || onDismiss;
   const isResumableStatus = status === 'failed' || status === 'canceled' || status === 'cancelled';
-  const canResume = Boolean(!isViewer && jobId && !isStreaming && isResumableStatus && safeJobState.can_resume !== false);
+  const canResume = Boolean(
+    allowResume &&
+      !isViewer &&
+      jobId &&
+      !isStreaming &&
+      isResumableStatus &&
+      safeJobState.can_resume !== false
+  );
   const checkpointItemsDone = Number(safeJobState.checkpoint_summary?.items_done || 0);
 
   const handleResumeJob = async () => {
@@ -548,9 +556,13 @@ const JobPanel = ({
             >
               {formatPanelText(
                 safeJobState.message || (safeJobState.errors && safeJobState.errors[0]),
-                status === 'failed'
-                  ? 'An error occurred during execution. Click Resume to continue from where it stopped.'
-                  : 'Operation was stopped. Click Resume to continue from where it stopped.'
+                canResume
+                  ? status === 'failed'
+                    ? 'An error occurred during execution. Click Resume to continue from where it stopped.'
+                    : 'Operation was stopped. Click Resume to continue from where it stopped.'
+                  : status === 'failed'
+                  ? 'An error occurred during execution. Review the live output logs below for details.'
+                  : 'Operation was stopped by operator.'
               )}
             </p>
           </div>

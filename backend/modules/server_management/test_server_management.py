@@ -568,6 +568,126 @@ class TestServerManagementBackups(unittest.TestCase):
             self.assertTrue(any(sc["path"] == WINDOWS_DRIVES_ROOT for sc in drives_view["shortcuts"]))
             self.assertTrue(drives_view["host_info"]["is_windows"])
 
+    def test_backup_and_restore_api_return_job_status_and_never_mark_resumable(self):
+        from backend.core.jobs.engine import job_engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            dump_file = out_dir / "bahmni-backup-20261218-020000.sql.gz"
+            with gzip.open(dump_file, "wb") as gz:
+                gz.write(FAKE_SQL_DUMP)
+
+            with (
+                patch("backend.modules.server_management.router.run_openmrs_backup_worker") as mock_backup_worker,
+                patch(
+                    "backend.modules.server_management.service.detect_openmrs_environment",
+                    return_value={
+                        "effective_deployment": "docker",
+                        "docker_available": False,
+                        "docker_error": "Docker daemon not reachable (simulated)",
+                    },
+                ),
+                TestClient(app) as client,
+            ):
+                # 1. Manual backup API must return HTTP 200 with job_id + valid status (no _JobRef.status error)
+                r_bkp = client.post(
+                    "/api/server-management/backups/run",
+                    headers=self.admin_headers,
+                    json={
+                        "emr_system": "openmrs3",
+                        "target_mode": "local",
+                        "output_dir": str(out_dir),
+                        "file_format": "sql.gz",
+                    },
+                )
+                self.assertEqual(r_bkp.status_code, 200, r_bkp.text)
+                bkp_data = r_bkp.json()
+                self.assertTrue(bkp_data["job_id"])
+                self.assertIn(bkp_data["status"], ("pending", "running", "completed", "failed"))
+
+                # 2. Upload backup file then immediately start Bahmni restore
+                with open(dump_file, "rb") as fh:
+                    r_up = client.post(
+                        "/api/server-management/backups/upload",
+                        headers=self.admin_headers,
+                        files={"file": (dump_file.name, fh, "application/gzip")},
+                    )
+                self.assertEqual(r_up.status_code, 200, r_up.text)
+                uploaded_name = r_up.json()["filename"]
+
+                r_res = client.post(
+                    "/api/server-management/backups/restore",
+                    headers=self.admin_headers,
+                    json={
+                        "emr_system": "bahmni",
+                        "deployment_type": "auto",
+                        "target_mode": "local",
+                        "source_type": "uploaded",
+                        "backup_dir": str(out_dir),
+                        "filename": uploaded_name,
+                        "create_safety_backup": True,
+                        "safety_backup_dir": str(out_dir),
+                        "restart_emr_service": True,
+                        "confirm_text": "RESTORE",
+                    },
+                )
+                self.assertEqual(r_res.status_code, 200, r_res.text)
+                res_data = r_res.json()
+                restore_jid = res_data["job_id"]
+                self.assertTrue(restore_jid)
+                self.assertIn(res_data["status"], ("pending", "running", "completed", "failed"))
+                self.assertEqual(res_data["emr_system"], "bahmni")
+                self.assertEqual(res_data["source_file"], uploaded_name)
+
+                # Wait for restore background job to fail cleanly with diagnostic message
+                deadline = time.time() + 5.0
+                job_detail = None
+                while time.time() < deadline:
+                    j_resp = client.get(f"/api/jobs/{restore_jid}", headers=self.admin_headers)
+                    if j_resp.status_code == 200 and j_resp.json()["status"] in ("failed", "completed"):
+                        job_detail = j_resp.json()
+                        break
+                    time.sleep(0.05)
+
+                self.assertIsNotNone(job_detail)
+                self.assertEqual(job_detail["status"], "failed")
+                self.assertFalse(job_detail["can_resume"])
+                self.assertIsNone(job_detail["checkpoint_summary"])
+                self.assertIn("Docker daemon not reachable", job_detail.get("message") or "")
+
+                # Verify list endpoint & legacy DB row also never advertise checkpoint resume
+                listed = client.get("/api/jobs?limit=20&module=server_management", headers=self.admin_headers)
+                self.assertEqual(listed.status_code, 200)
+                match = [j for j in listed.json()["jobs"] if j["id"] == restore_jid]
+                self.assertEqual(len(match), 1)
+                self.assertFalse(match[0]["can_resume"])
+
+                # Simulate pre-upgrade persisted bahmni_db_restore row with stale worker_spec
+                from backend.core.jobs.resume import JobCheckpoint
+
+                legacy_jid = "db00fa96"
+                conn = get_db_connection()
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO jobs (id, module, action, status, progress, total, success_count, fail_count, message, errors, created_at, completed_at)
+                    VALUES (?, 'server_management', 'bahmni_db_restore', 'failed', 12, 0, 0, 1, 'Failed', '[]', '2026-12-18T00:00:00Z', '2026-12-18T00:01:00Z')
+                    """,
+                    (legacy_jid,),
+                )
+                conn.commit()
+                conn.close()
+                JobCheckpoint(legacy_jid).save_worker_spec(
+                    module_path="backend.modules.server_management.service",
+                    func_name="run_emr_restore_worker",
+                    job_module="server_management",
+                    job_action="bahmni_db_restore",
+                    kwargs={},
+                )
+                self.assertFalse(job_engine.can_resume_job(legacy_jid, status="failed"))
+                legacy_detail = client.get(f"/api/jobs/{legacy_jid}", headers=self.admin_headers).json()
+                self.assertFalse(legacy_detail["can_resume"])
+                mock_backup_worker.assert_called()
+
 
 if __name__ == "__main__":
     unittest.main()

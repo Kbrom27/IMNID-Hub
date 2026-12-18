@@ -22,6 +22,7 @@ const Login = lazy(() => import('./pages/Login'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Settings = lazy(() => import('./pages/Settings'));
 const JobHistory = lazy(() => import('./pages/JobHistory'));
+const UserGuidePage = lazy(() => import('./pages/UserGuidePage'));
 const SmartcarePage = lazy(() => import('./pages/SmartcarePage'));
 const DataManagementPage = lazy(() => import('./pages/DataManagementPage'));
 const InteropPage = lazy(() => import('./pages/InteropPage'));
@@ -145,6 +146,9 @@ function App() {
                   <Route path="server-management/:feature" element={<ModuleGuard moduleKey="server_management"><ServerManagementPage /></ModuleGuard>} />
 
                   <Route path="jobs" element={<ModuleGuard moduleKey="jobs"><JobHistory /></ModuleGuard>} />
+                  <Route path="guide" element={<UserGuidePage />} />
+                  <Route path="guide/:moduleId" element={<UserGuidePage />} />
+                  <Route path="guide/:moduleId/:pageId" element={<UserGuidePage />} />
                   <Route path="settings" element={<ModuleGuard moduleKey="settings"><Settings /></ModuleGuard>} />
                 </Route>
                 <Route path="*" element={<Navigate to="/" replace />} />

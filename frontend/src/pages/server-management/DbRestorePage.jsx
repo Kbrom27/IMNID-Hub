@@ -110,6 +110,8 @@ const DbRestorePage = () => {
   const [useCustomDbCreds, setUseCustomDbCreds] = useState(false);
 
   const uploadInputRef = useRef(null);
+  const liveJobRef = useRef(null);
+  const checkedActiveJobRef = useRef(false);
   const userEditedDirRef = useRef(false);
   const authHeaderRef = useRef(authHeader);
   authHeaderRef.current = authHeader;
@@ -188,6 +190,40 @@ const DbRestorePage = () => {
   useEffect(() => {
     fetchWorkspace();
   }, [fetchWorkspace]);
+
+  useEffect(() => {
+    if (checkedActiveJobRef.current || activeJobId) return;
+    checkedActiveJobRef.current = true;
+    let cancelled = false;
+    const attachActiveRestore = async () => {
+      try {
+        const hdrs = authHeaderRef.current ? authHeaderRef.current() : {};
+        const res = await fetch('/api/jobs?limit=5&module=server_management', { headers: hdrs });
+        if (!res?.ok || typeof res.json !== 'function') return;
+        const data = await res.json().catch(() => ({}));
+        const running = (data?.jobs || []).find(
+          (j) =>
+            (j.action === 'openmrs3_db_restore' || j.action === 'bahmni_db_restore') &&
+            (j.status === 'running' || j.status === 'pending')
+        );
+        if (!cancelled && running?.id) {
+          subscribeToJob(running.id);
+        }
+      } catch {
+        // Ignore background auto-attach errors
+      }
+    };
+    attachActiveRestore();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeJobId, subscribeToJob]);
+
+  useEffect(() => {
+    if (activeJobId && liveJobRef.current && typeof liveJobRef.current.scrollIntoView === 'function') {
+      liveJobRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [activeJobId]);
 
   useEffect(() => {
     if (jobState?.status === 'completed' || jobState?.status === 'failed' || jobState?.status === 'canceled') {
@@ -332,7 +368,9 @@ const DbRestorePage = () => {
       setConfirmText('');
       showToast(`Started database restore from ${data.source_file}`, 'success');
       subscribeToJob(data.job_id);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (liveJobRef.current && typeof liveJobRef.current.scrollIntoView === 'function') {
+        liveJobRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     } catch (err) {
       showToast(err.message || 'Failed to start database restore', 'error');
     } finally {
@@ -430,7 +468,7 @@ const DbRestorePage = () => {
 
       {/* Live Restore Job Stream */}
       {activeJobId && (
-        <div className="space-y-3">
+        <div ref={liveJobRef} className="space-y-3 scroll-mt-4">
           <JobPanel
             jobId={activeJobId}
             jobState={jobState}
@@ -441,6 +479,7 @@ const DbRestorePage = () => {
             title={`${emrLabel} Database Restore`}
             showDownloadButtons={false}
             autoSaveOnComplete={false}
+            allowResume={false}
           />
           {jobState?.status === 'completed' && lastRestoreResult?.source_file && (
             <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-200 space-y-1">

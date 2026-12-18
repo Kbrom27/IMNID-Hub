@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Server,
   Settings,
+  BookOpen,
   History,
   ChevronRight,
   ChevronDown,
@@ -35,6 +36,8 @@ const NAV_LABEL_KEYS = {
   'Database Restore': 'nav.dbRestore',
   'Dashboard': 'nav.dashboard',
   'Job Monitor': 'nav.jobMonitor',
+  'User Guide': 'nav.userGuide',
+  'Settings & Connections': 'nav.settings',
   'SmartCare to OpenMRS 3': 'nav.smartcare',
   'EMR-DHIS2 Pipelines': 'nav.emrDhis2Pipelines',
   'OpenMRS 3 Pipeline': 'nav.o3Pipeline',
@@ -654,9 +657,48 @@ export const Sidebar = ({
         <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-2 bg-gradient-to-t from-white dark:from-[#0a101d] to-transparent z-10" />
       </div>
 
-      {/* Pinned Administration Block: Always reachable above footer */}
-      {showSettingsLink && (
-      <div className="p-2.5 px-3 border-t border-slate-200/75 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/35 flex-shrink-0">
+      {/* Pinned Help & Administration Block: User Guide (all users) + Settings (when permitted) */}
+      <div className="p-2.5 px-3 border-t border-slate-200/75 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/35 space-y-1 flex-shrink-0">
+        {(() => {
+          const guideLink = (
+            <NavLink
+              to="/guide"
+              onClick={(e) => handleLinkClick(e, '/guide')}
+              className={({ isActive }) => `group relative flex items-center gap-3 px-3 h-9 min-h-[36px] rounded-xl text-[13.5px] font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+                isActive
+                  ? 'bg-teal-50/90 text-teal-800 border border-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/25 font-semibold shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 border border-transparent hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800/60'
+              } ${isCollapsed && isDesktop ? 'justify-center px-0' : ''}`}
+            >
+              {({ isActive }) => (
+                <>
+                  {isActive && (
+                    <span className="absolute left-0 top-2 bottom-2 w-[3px] bg-teal-500 dark:bg-teal-400 rounded-r-full" />
+                  )}
+                  <BookOpen
+                    className={`w-[18px] h-[18px] flex-shrink-0 transition-colors ${
+                      isActive ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-200'
+                    }`}
+                  />
+                  {(!isCollapsed || !isDesktop) && (
+                    <span className="flex-1 min-w-0 truncate text-left leading-tight">
+                      {t('nav.userGuide', 'User Guide')}
+                    </span>
+                  )}
+                </>
+              )}
+            </NavLink>
+          );
+          return isCollapsed && isDesktop ? (
+            <Tooltip content={t('nav.userGuide', 'User Guide')} position="right" className="w-full">
+              {guideLink}
+            </Tooltip>
+          ) : (
+            guideLink
+          );
+        })()}
+
+        {showSettingsLink && (
         <NavLink
           to="/settings"
           onClick={(e) => handleLinkClick(e, '/settings')}
@@ -684,8 +726,8 @@ export const Sidebar = ({
             </>
           )}
         </NavLink>
+        )}
       </div>
-      )}
 
       {/* Pinned Footer: Version ONLY */}
       <div className="py-2 px-3.5 border-t border-slate-200/75 dark:border-slate-800/80 bg-white dark:bg-[#0a101d] text-xs text-slate-400 flex flex-col items-center flex-shrink-0">
@@ -751,7 +793,7 @@ export const Sidebar = ({
   return (
     <>
       {/* Desktop static resizable sidebar */}
-      <div className="hidden lg:flex flex-shrink-0 h-full">{renderSidebarAside(true)}</div>
+      <div className="hidden lg:flex flex-shrink-0 h-full print:hidden">{renderSidebarAside(true)}</div>
 
       {/* Mobile Drawer */}
       {isMobileOpen && (

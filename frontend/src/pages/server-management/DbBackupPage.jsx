@@ -126,6 +126,8 @@ const DbBackupPage = () => {
   const [pendingDeleteFile, setPendingDeleteFile] = useState(null);
 
   const refreshRef = useRef(null);
+  const liveJobRef = useRef(null);
+  const checkedActiveJobRef = useRef(false);
   const userEditedDirRef = useRef(false);
   const authHeaderRef = useRef(authHeader);
   authHeaderRef.current = authHeader;
@@ -210,6 +212,40 @@ const DbBackupPage = () => {
     }, 15000);
     return () => clearInterval(timer);
   }, [fetchAllData]);
+
+  useEffect(() => {
+    if (checkedActiveJobRef.current || activeJobId) return;
+    checkedActiveJobRef.current = true;
+    let cancelled = false;
+    const attachActiveBackup = async () => {
+      try {
+        const hdrs = authHeaderRef.current ? authHeaderRef.current() : {};
+        const res = await fetch('/api/jobs?limit=5&module=server_management', { headers: hdrs });
+        if (!res?.ok || typeof res.json !== 'function') return;
+        const data = await res.json().catch(() => ({}));
+        const running = (data?.jobs || []).find(
+          (j) =>
+            (j.action === 'openmrs3_db_backup' || j.action === 'bahmni_db_backup') &&
+            (j.status === 'running' || j.status === 'pending')
+        );
+        if (!cancelled && running?.id) {
+          subscribeToJob(running.id);
+        }
+      } catch {
+        // Ignore background auto-attach errors
+      }
+    };
+    attachActiveBackup();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeJobId, subscribeToJob]);
+
+  useEffect(() => {
+    if (activeJobId && liveJobRef.current && typeof liveJobRef.current.scrollIntoView === 'function') {
+      liveJobRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [activeJobId]);
 
   useEffect(() => {
     if (jobState?.status === 'completed' || jobState?.status === 'failed' || jobState?.status === 'canceled') {
@@ -660,7 +696,7 @@ const DbBackupPage = () => {
 
       {/* Live Job Stream Panel */}
       {activeJobId && (
-        <div className="space-y-3">
+        <div ref={liveJobRef} className="space-y-3 scroll-mt-4">
           <JobPanel
             jobId={activeJobId}
             jobState={jobState}
@@ -671,6 +707,7 @@ const DbBackupPage = () => {
             title={`${emrLabel} Database Backup`}
             showDownloadButtons={false}
             autoSaveOnComplete={false}
+            allowResume={false}
           />
           {jobState?.status === 'completed' && lastBackupResult?.filename && (
             <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-3">

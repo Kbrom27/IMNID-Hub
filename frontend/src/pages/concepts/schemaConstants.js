@@ -112,6 +112,22 @@ export const TOOLS_3X = [
     icon: Table2,
     endpoint: '/api/concepts/openmrs3-tabular-import',
   },
+  {
+    id: 'cm19_o3_careforms',
+    code: 'CM-19',
+    name: 'OpenMRS 3 Careforms Bundle Importer',
+    desc: 'Non-destructive CM-13-style importer for concepts + Form Builder schemas using a CM-07 snapshot, with conflict-free renaming, UUID/expression rewriting, and a selective Publish Checklist.',
+    icon: Layers,
+    endpoint: '/api/concepts/careforms-import',
+  },
+  {
+    id: 'cm20_o3_form_update',
+    code: 'CM-20',
+    name: 'Update Existing O3 Form Schema (Rules Only)',
+    desc: 'Safely patch auto-calculation (e.g. LNMP to GA/EDD), validators, and skip logic on existing OpenMRS 3 forms with automatic schema backups and zero concept changes.',
+    icon: Wrench,
+    endpoint: '/api/concepts/form-update',
+  },
 ];
 
 export const TOOLS_21 = [

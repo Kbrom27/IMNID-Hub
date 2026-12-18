@@ -302,27 +302,70 @@ class JobEngine:
             logger.warning(f"Could not perform startup cleanup of stale jobs: {e}")
 
 
+    _NON_RESUMABLE_MODULES = frozenset({"server_management"})
+    _NON_RESUMABLE_ACTIONS = frozenset(
+        {
+            "openmrs3_db_backup",
+            "bahmni_db_backup",
+            "openmrs3_db_restore",
+            "bahmni_db_restore",
+        }
+    )
+
+    @classmethod
+    def _is_non_resumable_job(
+        cls,
+        module: Optional[str] = None,
+        action: Optional[str] = None,
+    ) -> bool:
+        mod = str(module or "").strip().lower()
+        act = str(action or "").strip().lower()
+        return mod in cls._NON_RESUMABLE_MODULES or act in cls._NON_RESUMABLE_ACTIONS
+
     def submit_job(self, *args, **kwargs):
         job_type = kwargs.pop("job_type", None) or kwargs.pop("action", None) or (args[0] if len(args) > 0 else "general")
         description = kwargs.pop("description", None) or kwargs.pop("title", None) or (args[1] if len(args) > 1 else job_type)
         worker_fn = kwargs.pop("worker_fn", None) or kwargs.pop("worker_func", None) or (args[2] if len(args) > 2 else None)
         module = kwargs.pop("module", "data_management")
         worker_args = kwargs.pop("worker_args", None)
+        explicit_resumable = kwargs.pop("resumable", None)
         _ = kwargs.pop("user_id", None)
 
         call_kwargs = worker_args if isinstance(worker_args, dict) else kwargs
+        is_resumable = (
+            bool(explicit_resumable)
+            if explicit_resumable is not None
+            else (not self._is_non_resumable_job(module, job_type))
+        )
+        engine_ref = self
 
         class _JobRef(str):
             @property
-            def job_id(self):
+            def job_id(self) -> str:
                 return str(self)
 
+            @property
+            def id(self) -> str:
+                return str(self)
+
+            @property
+            def status(self) -> str:
+                jid_str = str(self)
+                with engine_ref._lock:
+                    ctx_obj = engine_ref.jobs.get(jid_str)
+                    if ctx_obj is not None:
+                        return str(ctx_obj.status)
+                info = engine_ref.get_job(jid_str)
+                return str((info or {}).get("status") or "pending")
+
         def target(ctx: JobContext):
+            if not is_resumable:
+                ctx.meta["_resumable"] = False
             if worker_fn:
                 return worker_fn(ctx, **call_kwargs)
 
         worker_spec = None
-        if worker_fn and getattr(worker_fn, "__module__", "").startswith("backend.modules."):
+        if is_resumable and worker_fn and getattr(worker_fn, "__module__", "").startswith("backend.modules."):
             worker_spec = {
                 "module_path": worker_fn.__module__,
                 "func_name": worker_fn.__name__,
@@ -335,6 +378,12 @@ class JobEngine:
             target=target,
             worker_spec=worker_spec,
         )
+        if not is_resumable:
+            with self._lock:
+                ctx_obj = self.jobs.get(jid)
+                if ctx_obj is not None:
+                    ctx_obj.meta["_resumable"] = False
+                self._replay_registry.pop(jid, None)
         return _JobRef(jid)
 
     def start_job(
@@ -432,21 +481,22 @@ class JobEngine:
                     else:
                         ctx.add_error(f"Unhandled exception: {str(ex)}")
                         ctx.log(f"Execution aborted: {ex}", level="ERROR")
-                    try:
-                        cur_st = ctx.checkpoint.get_state()
-                        ctx.checkpoint.save_state(
-                            stage=cur_st.get("stage") or "interrupted",
-                            items_done=max(
-                                int(cur_st.get("items_done") or 0),
-                                int(ctx.success_count or 0),
-                            ),
-                            total=max(
-                                int(cur_st.get("total") or 0),
-                                int(ctx.total or 0),
-                            ),
-                        )
-                    except Exception:
-                        pass
+                    if ctx.meta.get("_resumable", True):
+                        try:
+                            cur_st = ctx.checkpoint.get_state()
+                            ctx.checkpoint.save_state(
+                                stage=cur_st.get("stage") or "interrupted",
+                                items_done=max(
+                                    int(cur_st.get("items_done") or 0),
+                                    int(ctx.success_count or 0),
+                                ),
+                                total=max(
+                                    int(cur_st.get("total") or 0),
+                                    int(ctx.total or 0),
+                                ),
+                            )
+                        except Exception:
+                            pass
                     with ctx._lock:
                         ctx.status = "canceled" if canceled else "failed"
                         ctx.message = "Job canceled by operator" if canceled else f"Execution error: {str(ex)}"
@@ -455,7 +505,7 @@ class JobEngine:
                         if not ctx.completed_at:
                             ctx.completed_at = datetime.now(timezone.utc).isoformat()
                         final_status = ctx.status
-                    if final_status in ("failed", "canceled"):
+                    if final_status in ("failed", "canceled") and ctx.meta.get("_resumable", True):
                         try:
                             cur_st = ctx.checkpoint.get_state()
                             ctx.checkpoint.save_state(
@@ -482,12 +532,31 @@ class JobEngine:
         job_id: str,
         status: Optional[str] = None,
         checkpoint_id: Optional[str] = None,
+        module: Optional[str] = None,
+        action: Optional[str] = None,
     ) -> bool:
         if status and status not in ("failed", "canceled"):
             return False
+        if self._is_non_resumable_job(module, action):
+            return False
         with self._lock:
+            live_ctx = self.jobs.get(job_id)
+            if live_ctx is not None:
+                if live_ctx.meta.get("_resumable") is False or self._is_non_resumable_job(
+                    live_ctx.module, live_ctx.action
+                ):
+                    return False
             if job_id in self._replay_registry:
                 return True
+        if module is None and action is None:
+            try:
+                conn = get_db_connection()
+                row = conn.execute("SELECT module, action FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                conn.close()
+                if row and self._is_non_resumable_job(row["module"], row["action"]):
+                    return False
+            except Exception:
+                pass
         resolved_ckpt = (checkpoint_id or "").strip() or job_id
         return has_persisted_worker_spec(resolved_ckpt) or (
             resolved_ckpt != job_id and has_persisted_worker_spec(job_id)
@@ -616,7 +685,13 @@ class JobEngine:
                 resumed_from = live_ctx.resumed_from_job_id if live_ctx else db_resumed
             d["checkpoint_id"] = ckpt_id
             d["resumed_from_job_id"] = resumed_from
-            d["can_resume"] = self.can_resume_job(jid, status=d.get("status"), checkpoint_id=ckpt_id)
+            d["can_resume"] = self.can_resume_job(
+                jid,
+                status=d.get("status"),
+                checkpoint_id=ckpt_id,
+                module=d.get("module"),
+                action=d.get("action"),
+            )
             d["checkpoint_summary"] = load_job_checkpoint_summary(ckpt_id) if d["can_resume"] else None
             result.append(d)
         return result
