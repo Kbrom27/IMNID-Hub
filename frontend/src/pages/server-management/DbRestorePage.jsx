@@ -466,40 +466,6 @@ const DbRestorePage = () => {
         />
       </div>
 
-      {/* Live Restore Job Stream */}
-      {activeJobId && (
-        <div ref={liveJobRef} className="space-y-3 scroll-mt-4">
-          <JobPanel
-            jobId={activeJobId}
-            jobState={jobState}
-            liveLogs={liveLogs}
-            isStreaming={isStreaming}
-            onCancel={cancelActiveJob}
-            onReset={resetJob}
-            title={`${emrLabel} Database Restore`}
-            showDownloadButtons={false}
-            autoSaveOnComplete={false}
-            allowResume={false}
-          />
-          {jobState?.status === 'completed' && lastRestoreResult?.source_file && (
-            <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
-              <p>
-                <span className="font-bold">Restore completed:</span> Database{' '}
-                <span className="font-mono">{lastRestoreResult.db_name}</span> restored from{' '}
-                <span className="font-mono">{lastRestoreResult.source_file}</span> ({lastRestoreResult.tables_verified}{' '}
-                tables verified in {lastRestoreResult.duration_seconds}s).
-              </p>
-              {lastRestoreResult.safety_backup_file && (
-                <p>
-                  Pre-restore safety snapshot preserved at{' '}
-                  <span className="font-mono">{lastRestoreResult.safety_backup_path}</span>.
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       <form onSubmit={handleExecuteRestore} autoComplete="off" className="space-y-6">
         {/* Step 1: Target EMR Database */}
         <Card>
@@ -984,6 +950,40 @@ const DbRestorePage = () => {
           </CardContent>
         </Card>
       </form>
+
+      {/* Live Restore Job Stream */}
+      {activeJobId && (
+        <div ref={liveJobRef} className="space-y-3 scroll-mt-4">
+          <JobPanel
+            jobId={activeJobId}
+            jobState={jobState}
+            liveLogs={liveLogs}
+            isStreaming={isStreaming}
+            onCancel={cancelActiveJob}
+            onReset={resetJob}
+            title={`${emrLabel} Database Restore`}
+            showDownloadButtons={false}
+            autoSaveOnComplete={false}
+            allowResume={false}
+          />
+          {jobState?.status === 'completed' && lastRestoreResult?.source_file && (
+            <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+              <p>
+                <span className="font-bold">Restore completed:</span> Database{' '}
+                <span className="font-mono">{lastRestoreResult.db_name}</span> restored from{' '}
+                <span className="font-mono">{lastRestoreResult.source_file}</span> ({lastRestoreResult.tables_verified}{' '}
+                tables verified in {lastRestoreResult.duration_seconds}s).
+              </p>
+              {lastRestoreResult.safety_backup_file && (
+                <p>
+                  Pre-restore safety snapshot preserved at{' '}
+                  <span className="font-mono">{lastRestoreResult.safety_backup_path}</span>.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

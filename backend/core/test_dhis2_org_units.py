@@ -169,6 +169,58 @@ class Dhis2UserScopedOrgUnitsTests(unittest.TestCase):
             self.assertTrue(ncf_body["ok"])
             self.assertEqual([o["id"] for o in ncf_body["org_units"]], ["ou_boru"])
 
+    def test_unreachable_dhis2_returns_clean_unreachable_flag_without_raw_pool_error(self):
+        import requests
+        from fastapi.testclient import TestClient
+
+        from backend.app import app
+        from backend.core.database import init_db
+        from backend.core.security import create_access_token
+
+        init_db()
+        token = create_access_token({"sub": "admin", "role": "admin"})
+        hdr = {"Authorization": f"Bearer {token}"}
+        client = TestClient(app)
+        offline_creds = {
+            "base_url": "http://localhost:8080",
+            "username": "admin",
+            "password": "secret",
+        }
+        raw_err = requests.exceptions.ConnectionError(
+            "HTTPConnectionPool(host='localhost', port=8080): Max retries exceeded with url: /api/me.json "
+            "(Caused by NewConnectionError('Failed to establish a new connection: [Errno 111] Connection refused'))"
+        )
+
+        with (
+            patch("backend.modules.data_management.router.get_dhis2_credentials", return_value=offline_creds),
+            patch("backend.modules.data_management.router.requests.get", side_effect=raw_err),
+            patch("backend.modules.data_management.mother_neonate_linker.requests.Session.get", side_effect=raw_err),
+        ):
+            r_ncf = client.post("/api/data-management/ncf-nid/connect", json={"system": "dhis2_offline"}, headers=hdr)
+            self.assertEqual(r_ncf.status_code, 200)
+            b_ncf = r_ncf.json()
+            self.assertFalse(b_ncf["ok"])
+            self.assertTrue(b_ncf["unreachable"])
+            self.assertNotIn("HTTPConnectionPool", b_ncf["error"])
+            self.assertEqual(b_ncf["org_units"], [])
+
+            r_lnk = client.post("/api/data-management/mother-neonate-linker/meta", json={"system": "dhis2_offline"}, headers=hdr)
+            self.assertEqual(r_lnk.status_code, 200)
+            b_lnk = r_lnk.json()
+            self.assertFalse(b_lnk["ok"])
+            self.assertTrue(b_lnk["unreachable"])
+            self.assertNotIn("HTTPConnectionPool", b_lnk["error"])
+            self.assertEqual(b_lnk["org_units"], [])
+            self.assertEqual(b_lnk["relationship_types"], [])
+
+            r_ous = client.get("/api/data-management/dhis2/org-units?system=dhis2_offline", headers=hdr)
+            self.assertEqual(r_ous.status_code, 200)
+            self.assertTrue(r_ous.json()["unreachable"])
+
+            r_progs = client.get("/api/data-management/dhis2/programs?system=dhis2_offline", headers=hdr)
+            self.assertEqual(r_progs.status_code, 200)
+            self.assertTrue(r_progs.json()["unreachable"])
+
 
 if __name__ == "__main__":
     unittest.main()

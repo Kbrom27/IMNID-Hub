@@ -68,6 +68,28 @@ async def upload_file(
 
 logger = logging.getLogger("imnid.data_management.router")
 
+
+def _is_dhis2_unreachable_error(exc: Exception) -> bool:
+    if isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+        return True
+    msg = str(exc or "").lower()
+    return any(
+        tok in msg
+        for tok in (
+            "connection refused",
+            "failed to establish a new connection",
+            "max retries exceeded",
+            "newconnectionerror",
+            "name or service not known",
+            "temporary failure in name resolution",
+            "timed out",
+        )
+    )
+
+
+def _dhis2_system_label(system_key: str) -> str:
+    return "Offline DHIS2" if (system_key or "").lower() == "dhis2_offline" else "Online DHIS2"
+
 # ==============================================================================
 # DHIS2 Metadata Discovery Endpoints (Programs & Org Units)
 # ==============================================================================
@@ -108,6 +130,14 @@ async def get_dhis2_programs(
         else:
             return {"ok": False, "error": f"DHIS2 HTTP {res.status_code}", "programs": []}
     except Exception as e:
+        if _is_dhis2_unreachable_error(e):
+            logger.info(f"DHIS2 unreachable when fetching programs from {base_url}: {e}")
+            return {
+                "ok": False,
+                "unreachable": True,
+                "error": f"{_dhis2_system_label(system or 'dhis2_offline')} is not reachable.",
+                "programs": [],
+            }
         logger.warning(f"Failed to fetch DHIS2 programs from {base_url}: {e}")
         return {"ok": False, "error": str(e), "programs": []}
 
@@ -170,6 +200,14 @@ async def get_dhis2_org_units(
         ]
         return {"ok": True, "org_units": ous}
     except Exception as e:
+        if _is_dhis2_unreachable_error(e):
+            logger.info(f"DHIS2 unreachable when fetching org units from {base_url}: {e}")
+            return {
+                "ok": False,
+                "unreachable": True,
+                "error": f"{_dhis2_system_label(system or 'dhis2_offline')} is not reachable.",
+                "org_units": [],
+            }
         logger.warning(f"Failed to fetch DHIS2 org units from {base_url}: {e}")
         return {"ok": False, "error": str(e), "org_units": []}
 
@@ -928,6 +966,14 @@ async def ncf_nid_connect(
             "org_units": org_units,
         }
     except Exception as e:
+        if _is_dhis2_unreachable_error(e):
+            logger.info(f"DHIS2 unreachable for NCF-NID sync ({system_key}, {base_url}): {e}")
+            return {
+                "ok": False,
+                "unreachable": True,
+                "error": f"{_dhis2_system_label(system_key)} is not reachable.",
+                "org_units": [],
+            }
         logger.error(f"Error connecting to DHIS2 for NCF-NID sync: {e}")
         return {
             "ok": False,
@@ -1073,6 +1119,16 @@ async def mother_neonate_meta(
             "relationship_types": rel_types,
         }
     except Exception as e:
+        if _is_dhis2_unreachable_error(e):
+            logger.info(f"DHIS2 unreachable loading mother-neonate metadata ({system_key}, {url}): {e}")
+            return {
+                "status": "unreachable",
+                "ok": False,
+                "unreachable": True,
+                "error": f"{_dhis2_system_label(system_key)} is not reachable.",
+                "org_units": [],
+                "relationship_types": [],
+            }
         logger.error(f"Error loading mother-neonate metadata from {system_key}: {e}")
         return {
             "status": "error",

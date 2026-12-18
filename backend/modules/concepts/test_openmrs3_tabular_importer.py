@@ -677,6 +677,241 @@ console.log(JSON.stringify({
         self.assertEqual(len(created_payloads), 1)
         self.assertEqual(created_payloads[0]["name"], "Delivery Encounter")
 
+    def test_worker_e2e_nested_oxytocin_bundle_zip_preserves_forms_uuids_and_lcg_js(self):
+        """CM-18 must recursively unpack nested Oxytocin.zip, import both bundled forms & live schemas,
+        assign Delivery Encounter, remap reused concept UUIDs, and preserve existing LCG JS entry."""
+        import threading
+        import urllib.parse
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from backend.core.jobs.engine import JobContext
+        from backend.modules.concepts.service import run_openmrs3_tabular_import_worker
+
+        oxt_zip = Path("/home/kbrom/Documents/WHO_LCG_OpenMRS3/Oxytocin.zip")
+        if not oxt_zip.is_file():
+            self.skipTest("Oxytocin.zip not present")
+
+        # Seed a pre-existing concept with a DIFFERENT UUID to prove UUID remapping in forms & live JS
+        reused_srv_uid = "99999999-aaaa-4bbb-8ccc-000000000099"
+        state = {
+            "concepts": {
+                reused_srv_uid: {
+                    "uuid": reused_srv_uid,
+                    "names": [{"name": "OXT Induction start time", "conceptNameType": "FULLY_SPECIFIED"}],
+                    "datatype": "8d4a5af4-c2cc-11de-8d13-0010c6dffd0f",
+                    "answers": [],
+                    "setMembers": [],
+                    "retired": False,
+                }
+            },
+            "by_name": {"oxt induction start time": reused_srv_uid},
+            "forms": {},
+            "form_resources": {},
+            "clobs": {},
+        }
+        seq = {"n": 0}
+
+        class MockO3Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send_json(self, code, payload):
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                if path.endswith("/ws/rest/v1/session"):
+                    return self._send_json(200, {"authenticated": True})
+                if path.endswith("/ws/rest/v1/encountertype"):
+                    return self._send_json(200, {"results": [
+                        {"uuid": "et-consult-1", "display": "Consultation"},
+                        {"uuid": "et-delivery-1", "display": "Delivery Encounter"},
+                    ]})
+                if path.endswith("/ws/rest/v1/conceptclass"):
+                    return self._send_json(200, {"results": [{"uuid": "cc-1", "name": "Misc"}, {"uuid": "cc-2", "name": "ConvSet"}]})
+                if path.endswith("/ws/rest/v1/conceptdatatype"):
+                    return self._send_json(200, {"results": [
+                        {"uuid": "8d4a4488-c2cc-11de-8d13-0010c6dffd0f", "display": "Numeric", "name": "Numeric"},
+                        {"uuid": "8d4a48b6-c2cc-11de-8d13-0010c6dffd0f", "display": "Coded", "name": "Coded"},
+                        {"uuid": "8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f", "display": "Text", "name": "Text"},
+                        {"uuid": "8d4a4c94-c2cc-11de-8d13-0010c6dffd0f", "display": "N/A", "name": "N/A"},
+                        {"uuid": "8d4a505e-c2cc-11de-8d13-0010c6dffd0f", "display": "Date", "name": "Date"},
+                        {"uuid": "8d4a5af4-c2cc-11de-8d13-0010c6dffd0f", "display": "Datetime", "name": "Datetime"},
+                    ]})
+                if "/ws/rest/v1/concept/" in path:
+                    uid = path.rsplit("/ws/rest/v1/concept/", 1)[1].strip("/")
+                    c = state["concepts"].get(uid)
+                    return self._send_json(200, c) if c else self._send_json(404, {"error": {"message": "Not found"}})
+                if path.endswith("/ws/rest/v1/concept"):
+                    q = (qs.get("q") or [""])[0].strip().lower()
+                    uid = state["by_name"].get(q)
+                    res = [state["concepts"][uid]] if uid and uid in state["concepts"] else []
+                    return self._send_json(200, {"results": res})
+                if "/ws/rest/v1/form/" in path and path.endswith("/resource"):
+                    fuid = path.split("/ws/rest/v1/form/", 1)[1].rsplit("/resource", 1)[0].strip("/")
+                    return self._send_json(200, {"results": list(state["form_resources"].get(fuid, []))})
+                if "/ws/rest/v1/form/" in path:
+                    fuid = path.rsplit("/ws/rest/v1/form/", 1)[1].strip("/")
+                    f = state["forms"].get(fuid)
+                    return self._send_json(200, f) if f else self._send_json(404, {"error": {"message": "Not found"}})
+                if path.endswith("/ws/rest/v1/form"):
+                    q = (qs.get("q") or [""])[0].strip().lower()
+                    res = [f for f in state["forms"].values() if q in f.get("name", "").lower()]
+                    return self._send_json(200, {"results": res})
+                return self._send_json(404, {"error": {"message": f"Unhandled GET {path}"}})
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                length = int(self.headers.get("Content-Length") or 0)
+                body_bytes = self.rfile.read(length)
+                if path.endswith("/ws/rest/v1/clobdata"):
+                    seq["n"] += 1
+                    cid = f"00000000-0000-4000-8000-{seq['n']:012d}"
+                    state["clobs"][cid] = body_bytes.decode("utf-8", errors="replace")
+                    return self._send_json(201, {"uuid": cid})
+                data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+                if path.endswith("/ws/rest/v1/concept"):
+                    seq["n"] += 1
+                    uid = data.get("uuid") or f"11111111-1111-4111-8111-{seq['n']:012d}"
+                    rec = {
+                        "uuid": uid,
+                        "names": data.get("names") or [],
+                        "datatype": data.get("datatype"),
+                        "answers": [],
+                        "setMembers": [],
+                        "retired": False,
+                    }
+                    state["concepts"][uid] = rec
+                    for n in rec["names"]:
+                        if n.get("conceptNameType") == "FULLY_SPECIFIED":
+                            state["by_name"][n["name"].strip().lower()] = uid
+                    return self._send_json(201, rec)
+                if "/ws/rest/v1/concept/" in path:
+                    uid = path.rsplit("/ws/rest/v1/concept/", 1)[1].strip("/")
+                    rec = state["concepts"].get(uid)
+                    if not rec:
+                        return self._send_json(404, {})
+                    if "answers" in data:
+                        rec["answers"] = [{"uuid": a} for a in data["answers"]]
+                    if "setMembers" in data:
+                        rec["set"] = True
+                        rec["setMembers"] = [{"uuid": m} for m in data["setMembers"]]
+                    return self._send_json(200, rec)
+                if "/ws/rest/v1/form/" in path and path.endswith("/resource"):
+                    fuid = path.split("/ws/rest/v1/form/", 1)[1].rsplit("/resource", 1)[0].strip("/")
+                    seq["n"] += 1
+                    ruid = f"22222222-2222-4222-8222-{seq['n']:012d}"
+                    item = dict(data, uuid=ruid)
+                    state["form_resources"].setdefault(fuid, []).append(item)
+                    return self._send_json(201, item)
+                if "/ws/rest/v1/form/" in path:
+                    fuid = path.rsplit("/ws/rest/v1/form/", 1)[1].strip("/")
+                    f = state["forms"].setdefault(fuid, {"uuid": fuid})
+                    f.update(data)
+                    return self._send_json(200, f)
+                if path.endswith("/ws/rest/v1/form"):
+                    seq["n"] += 1
+                    fuid = data.get("uuid") or f"33333333-3333-4333-8333-{seq['n']:012d}"
+                    rec = dict(data, uuid=fuid, retired=False)
+                    state["forms"][fuid] = rec
+                    return self._send_json(201, rec)
+                return self._send_json(404, {})
+
+        # Pre-existing live SPA script containing a custom server LCG entry that MUST NOT be clobbered
+        existing_lcg_cmap = O3B.resolve_o3_lcg_concept_map()
+        existing_lcg_cmap["parity"]["uuid"] = "custom-server-lcg-parity-uuid"
+        existing_js, _ = O3B.merge_o3_live_table_js(None, lcg_concept_map=existing_lcg_cmap)
+
+        srv = HTTPServer(("127.0.0.1", 0), MockO3Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                out_dir = Path(td) / "oxt_out"
+                ctx = JobContext(job_id=f"o3oxt_{port}", module="concepts", action="openmrs3_tabular_import")
+                with patch.object(
+                    O3I,
+                    "is_local_docker_target",
+                    return_value=True,
+                ), patch.object(
+                    O3I,
+                    "fetch_o3_spa_files_via_ssh",
+                    return_value={
+                        "spa_dir": "/usr/share/nginx/html",
+                        "docker_container": "openmrs-production-frontend-1",
+                        "live_table_js": existing_js,
+                    },
+                ), patch.object(
+                    O3I,
+                    "deploy_o3_spa_live_table_via_ssh",
+                    return_value={
+                        "host": "localhost",
+                        "spa_dir": "/usr/share/nginx/html",
+                        "docker_container": "openmrs-production-frontend-1",
+                        "deployed_files": ["imnid-tabular-o3.js", "index.html"],
+                        "backup_path": "/usr/share/nginx/html/index.html.bak",
+                    },
+                ):
+                    run_openmrs3_tabular_import_worker(
+                        ctx=ctx,
+                        folder=str(oxt_zip),
+                        apply=True,
+                        config_only=False,
+                        publish_form=True,
+                        auto_allow_decimal=True,
+                        base_url=f"http://127.0.0.1:{port}/openmrs",
+                        username="admin",
+                        password="secret",
+                        output_dir=str(out_dir),
+                        deploy_spa_ssh=True,
+                    )
+
+                self.assertEqual(ctx.status, "completed", msg=f"Oxytocin import failed: {ctx.message} | {ctx.errors}")
+                self.assertEqual(len(state["concepts"]), 30)  # 25 unique concepts (1 reused) + 5 ConvSets!
+                form_names = sorted(f["name"] for f in state["forms"].values())
+                self.assertEqual(
+                    form_names,
+                    [
+                        "Oxytocin Induction Chart - Multipara",
+                        "Oxytocin Induction Chart - Primipara",
+                    ],
+                )
+                for f_obj in state["forms"].values():
+                    self.assertEqual(f_obj["encounterType"], "et-delivery-1")
+                    self.assertTrue(f_obj["published"])
+
+                # Verify reused concept UUID was remapped inside uploaded Multipara schema
+                mp_path = out_dir / "forms" / "Oxytocin_Induction_Chart_Multipara.form.json"
+                self.assertTrue(mp_path.is_file())
+                mp_json = json.loads(mp_path.read_text(encoding="utf-8"))
+                start_q = mp_json["pages"][0]["sections"][0]["questions"][0]
+                self.assertEqual(start_q["questionOptions"]["concept"], reused_srv_uid)
+
+                # Verify generated imnid-tabular-o3.js passes node --check AND preserves server LCG entry + both Oxytocin entries
+                js_path = out_dir / "o3_live_table" / "imnid-tabular-o3.js"
+                self.assertTrue(js_path.is_file())
+                chk = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(chk.returncode, 0, msg=chk.stderr)
+                parsed_schemas = O3B._extract_existing_o3_schemas(js_path.read_text(encoding="utf-8"))
+                self.assertIn("lcg:who labour care guide", parsed_schemas)
+                self.assertEqual(
+                    parsed_schemas["lcg:who labour care guide"]["conceptMap"]["parity"]["uuid"],
+                    "custom-server-lcg-parity-uuid",
+                )
+                self.assertIn("oxytocin_multip:oxytocin induction chart - multipara", parsed_schemas)
+                self.assertIn("oxytocin_primi:oxytocin induction chart - primipara", parsed_schemas)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

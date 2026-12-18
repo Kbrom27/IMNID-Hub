@@ -34,6 +34,17 @@ import { useAuth } from '../../context/AuthContext';
 import { useDataManagementJob } from './useDataManagementJob';
 import { extractErrorMessage } from '../../utils/errors';
 
+const isUnreachableMessage = (msg) => {
+  const low = String(msg || '').toLowerCase();
+  return (
+    low.includes('not reachable') ||
+    low.includes('connection refused') ||
+    low.includes('max retries exceeded') ||
+    low.includes('failed to establish a new connection') ||
+    low.includes('newconnectionerror')
+  );
+};
+
 /**
  * Standard relationship type UID for "Mother - Neonate"
  */
@@ -79,6 +90,7 @@ const MotherNeonateLinkerPage = () => {
   const [connecting, setConnecting] = useState(false);
   const [connState, setConnState] = useState({
     connected: false,
+    unreachable: false,
     user: '',
     server: '',
     error: '',
@@ -112,23 +124,52 @@ const MotherNeonateLinkerPage = () => {
   const handleLoadMetadata = useCallback(
     async (targetInstance = dhis2Instance) => {
       setConnecting(true);
-      setConnState({ connected: false, user: '', server: '', error: '' });
+      setConnState({ connected: false, unreachable: false, user: '', server: '', error: '' });
 
       try {
         const payload = { system: targetInstance };
-        if (showOverrides && customUrl) payload.server = customUrl;
+        if (showOverrides && customUrl) payload.dhis2_url = customUrl;
         if (showOverrides && customUser) payload.username = customUser;
         if (showOverrides && customPass) payload.password = customPass;
 
-        const res = await fetch('/api/data-management/mother-neonate/metadata', {
+        const res = await fetch('/api/data-management/mother-neonate-linker/meta', {
           method: 'POST',
           headers: { ...authHeader(), 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
 
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (data.unreachable) {
+          setOrgUnits([]);
+          setSelectedOu('');
+          setSearchQuery('');
+          setRelationshipTypes([]);
+          setConnState({
+            connected: false,
+            unreachable: true,
+            user: '',
+            server: '',
+            error: '',
+          });
+          return;
+        }
         if (!res.ok || !data.ok) {
-          throw new Error(data.error || 'Failed to fetch DHIS2 metadata');
+          const msg = data.error || data.detail || 'Failed to fetch DHIS2 metadata';
+          if (isUnreachableMessage(msg)) {
+            setOrgUnits([]);
+            setSelectedOu('');
+            setSearchQuery('');
+            setRelationshipTypes([]);
+            setConnState({
+              connected: false,
+              unreachable: true,
+              user: '',
+              server: '',
+              error: '',
+            });
+            return;
+          }
+          throw new Error(msg);
         }
 
         const list = data.org_units || [];
@@ -137,6 +178,7 @@ const MotherNeonateLinkerPage = () => {
         setRelationshipTypes(rTypes);
         setConnState({
           connected: true,
+          unreachable: false,
           user: data.user,
           server: data.server,
           error: '',
@@ -154,15 +196,29 @@ const MotherNeonateLinkerPage = () => {
           }
         }
       } catch (err) {
+        const msg = err?.message || 'Failed to fetch DHIS2 metadata';
+        setOrgUnits([]);
+        setSelectedOu('');
+        setSearchQuery('');
+        setRelationshipTypes([]);
+        if (isUnreachableMessage(msg)) {
+          setConnState({
+            connected: false,
+            unreachable: true,
+            user: '',
+            server: '',
+            error: '',
+          });
+          return;
+        }
         setConnState({
           connected: false,
+          unreachable: false,
           user: '',
           server: '',
-          error: err.message,
+          error: msg,
         });
-        setOrgUnits([]);
-        setRelationshipTypes([]);
-        notify(err.message, 'error');
+        notify(msg, 'error');
       } finally {
         setConnecting(false);
       }
@@ -176,7 +232,7 @@ const MotherNeonateLinkerPage = () => {
     } else {
       setOrgUnits([]);
       setRelationshipTypes([]);
-      setConnState({ connected: false, user: '', server: '', error: '' });
+      setConnState({ connected: false, unreachable: false, user: '', server: '', error: '' });
     }
   }, [dhis2Instance, handleLoadMetadata]);
 
@@ -246,7 +302,8 @@ const MotherNeonateLinkerPage = () => {
       const payload = {
         system: dhis2Instance,
         org_unit_id: selectedOu,
-        relationship_type_id: selectedRelType || RELATIONSHIP_TYPE_MOTHER_NEONATE,
+        org_unit_name: selectedOuObj?.name || selectedOu,
+        rel_type_id: selectedRelType || RELATIONSHIP_TYPE_MOTHER_NEONATE,
         start_date: startDate || '',
         end_date: endDate || '',
         threshold: parseFloat(threshold) || DEFAULT_FUZZY_THRESHOLD,

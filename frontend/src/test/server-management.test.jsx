@@ -705,12 +705,17 @@ describe('Server Management Separate Backup & Restore Menus + Schedule Delete Fi
         expect(restoreCall.filename).toBe('upload-abc12345-bahmni.sql.gz');
       });
 
-      // Live Output Stream JobPanel mounts immediately and subscribes via SSE
+      // Live Output Stream JobPanel mounts below the restore form/button and subscribes via SSE
       await waitFor(() => {
         expect(screen.getByRole('heading', { name: 'Bahmni Database Restore' })).toBeInTheDocument();
         expect(screen.getByText('#restore_job_1')).toBeInTheDocument();
         expect(screen.getByText(/Live Output Stream/i)).toBeInTheDocument();
       });
+      const restoreBtn = screen.getByRole('button', { name: /Restore Database Now/i });
+      const liveHeading = screen.getByRole('heading', { name: 'Bahmni Database Restore' });
+      expect(
+        restoreBtn.compareDocumentPosition(liveHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
 
       // Emit a log & terminal failed status over SSE -> must show failure WITHOUT Resume from Checkpoint
       if (listeners.log) {

@@ -39,6 +39,17 @@ import { useAuth } from '../../context/AuthContext';
 import { useDataManagementJob } from './useDataManagementJob';
 import { extractErrorMessage } from '../../utils/errors';
 
+const isUnreachableMessage = (msg) => {
+  const low = String(msg || '').toLowerCase();
+  return (
+    low.includes('not reachable') ||
+    low.includes('connection refused') ||
+    low.includes('max retries exceeded') ||
+    low.includes('failed to establish a new connection') ||
+    low.includes('newconnectionerror')
+  );
+};
+
 /**
  * Program Identifiers
  */
@@ -88,6 +99,7 @@ const NcfNidSyncPage = () => {
   const [connecting, setConnecting] = useState(false);
   const [connState, setConnState] = useState({
     connected: false,
+    unreachable: false,
     user: '',
     server: '',
     error: '',
@@ -117,7 +129,7 @@ const NcfNidSyncPage = () => {
   // Connect & Load Org Units for the chosen instance
   const handleLoadOrgUnits = useCallback(async (targetInstance = dhis2Instance) => {
     setConnecting(true);
-    setConnState({ connected: false, user: '', server: '', error: '' });
+    setConnState({ connected: false, unreachable: false, user: '', server: '', error: '' });
 
     try {
       const payload = { system: targetInstance };
@@ -131,15 +143,43 @@ const NcfNidSyncPage = () => {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (data.unreachable) {
+        setOrgUnits([]);
+        setSelectedOu('');
+        setSearchQuery('');
+        setConnState({
+          connected: false,
+          unreachable: true,
+          user: '',
+          server: '',
+          error: '',
+        });
+        return;
+      }
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Connection failed');
+        const msg = data.error || data.detail || 'Connection failed';
+        if (isUnreachableMessage(msg)) {
+          setOrgUnits([]);
+          setSelectedOu('');
+          setSearchQuery('');
+          setConnState({
+            connected: false,
+            unreachable: true,
+            user: '',
+            server: '',
+            error: '',
+          });
+          return;
+        }
+        throw new Error(msg);
       }
 
       const list = data.org_units || [];
       setOrgUnits(list);
       setConnState({
         connected: true,
+        unreachable: false,
         user: data.user,
         server: data.server,
         error: '',
@@ -149,14 +189,28 @@ const NcfNidSyncPage = () => {
         setSelectedOu((prev) => (prev && list.some((ou) => ou.id === prev) ? prev : ''));
       }
     } catch (err) {
+      const msg = err?.message || 'Connection failed';
+      setOrgUnits([]);
+      setSelectedOu('');
+      setSearchQuery('');
+      if (isUnreachableMessage(msg)) {
+        setConnState({
+          connected: false,
+          unreachable: true,
+          user: '',
+          server: '',
+          error: '',
+        });
+        return;
+      }
       setConnState({
         connected: false,
+        unreachable: false,
         user: '',
         server: '',
-        error: err.message,
+        error: msg,
       });
-      setOrgUnits([]);
-      showToast(err.message, 'error');
+      showToast(msg, 'error');
     } finally {
       setConnecting(false);
     }
@@ -168,7 +222,7 @@ const NcfNidSyncPage = () => {
       handleLoadOrgUnits(dhis2Instance);
     } else {
       setOrgUnits([]);
-      setConnState({ connected: false, user: '', server: '', error: '' });
+      setConnState({ connected: false, unreachable: false, user: '', server: '', error: '' });
     }
   }, [dhis2Instance, handleLoadOrgUnits]);
 
@@ -440,7 +494,7 @@ const NcfNidSyncPage = () => {
                   }
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  disabled={connecting}
+                  disabled={connecting || orgUnits.length === 0}
                 />
               )}
 
@@ -449,6 +503,7 @@ const NcfNidSyncPage = () => {
                   label={`Target Facility (${filteredOrgUnits.length} available)`}
                   value={selectedOu}
                   onChange={(e) => setSelectedOu(e.target.value)}
+                  disabled={connecting || orgUnits.length === 0}
                   options={
                     filteredOrgUnits.length > 0
                       ? [
@@ -461,7 +516,7 @@ const NcfNidSyncPage = () => {
                       : [
                           {
                             value: '',
-                            label: connecting ? 'Loading facilities...' : 'No matching facilities found',
+                            label: connecting ? 'Loading facilities...' : 'No facilities loaded',
                           },
                         ]
                   }

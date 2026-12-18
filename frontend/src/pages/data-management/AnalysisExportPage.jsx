@@ -426,6 +426,7 @@ const AnalysisExportPage = () => {
         onCancel={cancelActiveJob}
         onReset={resetJob}
         title="Analytical Export Progress"
+        autoSaveOnComplete={String(outputDir || '').trim().toLowerCase().startsWith('[local')}
       />
     </div>
   );

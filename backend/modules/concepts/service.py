@@ -3287,6 +3287,54 @@ def run_legacy21_tabular_import_worker(
 # ==============================================================================
 # CM-18: OpenMRS 3 (O3) Tabular Form & Live In-Form Table Importer
 # ==============================================================================
+def _extract_zip_recursively(zip_path: Path, dest_dir: Path, max_depth: int = 3) -> List[str]:
+    """Safely extract a ZIP archive and any nested `.zip` archives inside it (e.g. Oxytocin.zip bundles)."""
+    nested_extracted: List[str] = []
+
+    def _safe_extract(archive: Path, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=True)
+        base = target.resolve()
+        with zipfile.ZipFile(archive, "r") as zf:
+            for member in zf.infolist():
+                norm_name = member.filename.replace("\\", "/")
+                if not norm_name or norm_name.startswith("__MACOSX/") or "/__MACOSX/" in norm_name:
+                    continue
+                out_path = (base / norm_name).resolve()
+                if out_path != base and base not in out_path.parents:
+                    continue
+                if member.is_dir():
+                    out_path.mkdir(parents=True, exist_ok=True)
+                    continue
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_f, open(out_path, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+
+    def _unpack(archive: Path, target: Path, depth: int) -> None:
+        _safe_extract(archive, target)
+        if depth >= max_depth:
+            return
+        for child_zip in sorted(target.rglob("*.zip")):
+            if not child_zip.is_file() or "__MACOSX" in child_zip.parts:
+                continue
+            nested_extracted.append(child_zip.name)
+            sub_dir = child_zip.parent / f"__nested_{child_zip.stem}"
+            counter = 2
+            while sub_dir.exists():
+                sub_dir = child_zip.parent / f"__nested_{child_zip.stem}_{counter}"
+                counter += 1
+            try:
+                _unpack(child_zip, sub_dir, depth + 1)
+            except zipfile.BadZipFile:
+                continue
+            try:
+                child_zip.unlink()
+            except OSError:
+                pass
+
+    _unpack(zip_path, dest_dir, 0)
+    return nested_extracted
+
+
 def run_openmrs3_tabular_import_worker(
     ctx: JobContext,
     folder: str,
@@ -3377,10 +3425,13 @@ def run_openmrs3_tabular_import_worker(
         if src_path.is_file() and src_path.suffix.lower() == ".zip":
             unpacked = job_dest_dir / "unpacked_package"
             unpacked.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(src_path, "r") as zf:
-                zf.extractall(unpacked)
+            nested_names = _extract_zip_recursively(src_path, unpacked, max_depth=3)
             folder_candidate = unpacked
             ctx.log(f"Extracted OpenMRS 3 tabular package ZIP: {src_path.name}")
+            if nested_names:
+                ctx.log(
+                    f"  Extracted {len(nested_names)} nested package ZIP(s): {', '.join(nested_names)}"
+                )
         elif src_path.is_dir():
             folder_candidate = src_path
         else:

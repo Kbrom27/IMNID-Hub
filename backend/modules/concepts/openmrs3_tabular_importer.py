@@ -983,6 +983,41 @@ def deploy_o3_spa_live_table_via_ssh(
     }
 
 
+def _is_delivery_encounter_package(pkg: O3PackageData) -> bool:
+    """Return True when a tabular package is a maternal labour/delivery/oxytocin chart."""
+    if pkg.is_lcg:
+        return True
+    hints = ("oxytocin", "labour", "labor", "delivery", "induction", "partograph")
+    for bf in pkg.bundled_forms:
+        nm = str(bf.get("name") or "").lower()
+        if any(h in nm for h in hints):
+            return True
+    return False
+
+
+_UUID_TOKEN_RE = re.compile(
+    r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
+)
+
+
+def _rewrite_uuids_in_obj(obj: Any, uuid_map: Dict[str, str]) -> Any:
+    """Recursively remap package concept UUIDs to live server UUIDs across dicts, lists, and strings."""
+    if not uuid_map:
+        return obj
+    if isinstance(obj, dict):
+        return {k: _rewrite_uuids_in_obj(v, uuid_map) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_rewrite_uuids_in_obj(item, uuid_map) for item in obj]
+    if isinstance(obj, str):
+        low = obj.lower()
+        if low in uuid_map:
+            return uuid_map[low]
+        if "-" in obj and len(obj) > 36:
+            return _UUID_TOKEN_RE.sub(lambda m: uuid_map.get(m.group(1).lower(), m.group(1)), obj)
+        return obj
+    return obj
+
+
 # ---------------------------------------------------------------------------
 # End-to-End CM-18 Orchestrator
 # ---------------------------------------------------------------------------
@@ -1043,13 +1078,14 @@ def run_o3_tabular_import(
             _log(f"ERROR: {res.stop_msg}")
             return res
 
-    # 1. Resolve encounterType on OpenMRS 3 (WHO LCG defaults to "Delivery Encounter")
+    # 1. Resolve encounterType on OpenMRS 3 (WHO LCG & delivery/oxytocin charts prefer "Delivery Encounter")
+    is_delivery_pkg = _is_delivery_encounter_package(pkg)
     if client is not None:
         et_uid, et_nm = resolve_o3_encounter_type(
             client,
             preferred=encounter_type,
-            is_lcg=pkg.is_lcg,
-            auto_create=bool(apply),
+            is_lcg=is_delivery_pkg,
+            auto_create=bool(apply and pkg.is_lcg),
         )
         res.encounter_type_uuid = et_uid
         res.encounter_type_name = et_nm
@@ -1106,6 +1142,17 @@ def run_o3_tabular_import(
     forms_to_import: List[Dict[str, Any]] = []
     lcg_cmap: Optional[Dict[str, Dict[str, str]]] = None
     generic_schemas: List[Dict[str, Any]] = []
+    extra_schema_entries: Dict[str, Dict[str, Any]] = {}
+
+    # Build package-UUID -> live-server-UUID map for rewriting bundled forms & live-table schemas
+    live_by_norm = {_norm(k): v for k, v in live_uuid_map.items() if k and v}
+    pkg_to_live_uuids: Dict[str, str] = {}
+    for item in list(pkg.concepts) + list(pkg.concept_sets):
+        nm = str(item.get("fully_specified_name") or item.get("name") or "").strip()
+        pkg_uid = str(item.get("uuid") or "").strip()
+        live_uid = live_by_norm.get(_norm(nm), "")
+        if pkg_uid and live_uid and pkg_uid.lower() != live_uid.lower():
+            pkg_to_live_uuids[pkg_uid.lower()] = live_uid
 
     if pkg.is_lcg:
         lcg_cmap = resolve_o3_lcg_concept_map(pkg=pkg, live_uuid_map=live_uuid_map)
@@ -1119,6 +1166,28 @@ def run_o3_tabular_import(
         res.forms_generated.append(fpath)
         forms_to_import.append(lcg_form)
         _log("Generated OpenMRS 3 WHO Labour Care Guide form schema (forms/WHO_Labour_Care_Guide.form.json).")
+    elif pkg.bundled_forms:
+        bundled_form_names_norm: set[str] = set()
+        for idx, bf in enumerate(pkg.bundled_forms):
+            bf_copy = _rewrite_uuids_in_obj(copy.deepcopy(bf), pkg_to_live_uuids)
+            if res.encounter_type_uuid and (encounter_type or not bf_copy.get("encounterType")):
+                bf_copy["encounterType"] = res.encounter_type_uuid
+            bf_copy["published"] = bool(publish_form)
+            nm = str(bf_copy.get("name") or f"Form_{idx + 1}").strip()
+            bundled_form_names_norm.add(_norm(nm))
+            safe = re.sub(r"[^A-Za-z0-9]+", "_", nm).strip("_") or f"Form_{idx + 1}"
+            fpath = os.path.join(forms_dir, f"{safe}.form.json")
+            _atomic_write_text(fpath, json.dumps(bf_copy, indent=2, ensure_ascii=False) + "\n")
+            res.forms_generated.append(fpath)
+            forms_to_import.append(bf_copy)
+            _log(f"Loaded bundled OpenMRS 3 form schema (forms/{safe}.form.json).")
+
+        # Preserve matching bundled live-table entries (e.g. oxytocin_multip / oxytocin_primi)
+        # without clobbering unrelated already-deployed server forms (e.g. LCG).
+        for ek, entry in (pkg.bundled_live_table_schemas or {}).items():
+            fn = _norm(entry.get("formName") or entry.get("title"))
+            if fn and fn in bundled_form_names_norm:
+                extra_schema_entries[ek] = _rewrite_uuids_in_obj(copy.deepcopy(entry), pkg_to_live_uuids)
     else:
         pairs = build_o3_generic_tabular_forms_and_schemas(
             pkg,
@@ -1135,22 +1204,12 @@ def run_o3_tabular_import(
             generic_schemas.append(live_sc)
             _log(f"Generated OpenMRS 3 tabular form schema (forms/{safe}.form.json).")
 
-        if not forms_to_import and pkg.bundled_forms:
-            for idx, bf in enumerate(pkg.bundled_forms):
-                bf_copy = copy.deepcopy(bf)
-                if res.encounter_type_uuid and not bf_copy.get("encounterType"):
-                    bf_copy["encounterType"] = res.encounter_type_uuid
-                safe = re.sub(r"[^A-Za-z0-9]+", "_", str(bf_copy.get("name") or f"Form_{idx + 1}")).strip("_")
-                fpath = os.path.join(forms_dir, f"{safe}.form.json")
-                _atomic_write_text(fpath, json.dumps(bf_copy, indent=2, ensure_ascii=False) + "\n")
-                res.forms_generated.append(fpath)
-                forms_to_import.append(bf_copy)
-
     # 4. Generate & validate `imnid-tabular-o3.js`
     merged_js, js_action = merge_o3_live_table_js(
         existing_live_table_js,
         lcg_concept_map=lcg_cmap,
         generic_schemas=generic_schemas,
+        extra_schema_entries=extra_schema_entries or None,
     )
     js_path = os.path.join(live_dir, "imnid-tabular-o3.js")
     _atomic_write_text(js_path, merged_js)

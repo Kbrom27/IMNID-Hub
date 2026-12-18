@@ -255,6 +255,7 @@ class O3PackageData:
     concepts: List[Dict[str, Any]] = field(default_factory=list)
     concept_sets: List[Dict[str, Any]] = field(default_factory=list)
     bundled_forms: List[Dict[str, Any]] = field(default_factory=list)
+    bundled_live_table_schemas: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     source_format: str = "json"  # 'json' | 'csv' | 'form_only'
     is_lcg: bool = False
     decimal_inferred: List[str] = field(default_factory=list)
@@ -407,8 +408,9 @@ def load_o3_tabular_package(folder: Path, auto_allow_decimal: bool = True) -> O3
     csv_concepts = sorted(folder.rglob("concepts.csv"))
     csv_sets = sorted(folder.rglob("concept_sets.csv"))
 
-    # Discover any bundled O3 Form JSON schemas
+    # Discover any bundled O3 Form JSON schemas (deduplicated by UUID or normalized name)
     bundled_forms: List[Dict[str, Any]] = []
+    seen_form_keys: Set[str] = set()
     for jf in sorted(folder.rglob("*.json")):
         low = jf.name.lower()
         if low in ("concepts_import.json", "concept_sets_import.json"):
@@ -418,10 +420,31 @@ def load_o3_tabular_package(folder: Path, auto_allow_decimal: bool = True) -> O3
         except Exception:
             continue
         if isinstance(data, dict) and ("pages" in data or data.get("processor") == "EncounterFormProcessor"):
+            fk = str(data.get("uuid") or "").strip().lower() or _norm(data.get("name"))
+            if fk and fk in seen_form_keys:
+                continue
+            if fk:
+                seen_form_keys.add(fk)
             bundled_forms.append(data)
 
+    # Discover any pre-built live-table o3Schemas bundled in imnid-tabular-o3.js
+    bundled_live_table_schemas: Dict[str, Dict[str, Any]] = {}
+    for js_file in sorted(folder.rglob("imnid-tabular-o3.js")):
+        try:
+            js_txt = js_file.read_text(encoding="utf-8-sig")
+        except Exception:
+            continue
+        extracted = _extract_existing_o3_schemas(js_txt)
+        for ek, ev in extracted.items():
+            if isinstance(ev, dict) and ek not in bundled_live_table_schemas:
+                bundled_live_table_schemas[ek] = copy.deepcopy(ev)
+
     if json_concepts or json_sets:
-        pkg = O3PackageData(source_format="json", bundled_forms=bundled_forms)
+        pkg = O3PackageData(
+            source_format="json",
+            bundled_forms=bundled_forms,
+            bundled_live_table_schemas=bundled_live_table_schemas,
+        )
         seen_c: Dict[str, Dict[str, Any]] = {}
         seen_s: Dict[str, Dict[str, Any]] = {}
         for fp in json_concepts:
@@ -464,6 +487,7 @@ def load_o3_tabular_package(folder: Path, auto_allow_decimal: bool = True) -> O3
     if csv_concepts or csv_sets:
         pkg = _load_bahmni_csv_as_o3_package(folder, auto_allow_decimal=auto_allow_decimal)
         pkg.bundled_forms = bundled_forms
+        pkg.bundled_live_table_schemas = bundled_live_table_schemas
         return pkg
 
     if bundled_forms:
@@ -471,6 +495,7 @@ def load_o3_tabular_package(folder: Path, auto_allow_decimal: bool = True) -> O3
         return O3PackageData(
             source_format="form_only",
             bundled_forms=bundled_forms,
+            bundled_live_table_schemas=bundled_live_table_schemas,
             is_lcg=is_lcg_package(concept_names=all_names),
         )
 
@@ -2000,6 +2025,7 @@ def merge_o3_live_table_js(
     *,
     lcg_concept_map: Optional[Dict[str, Dict[str, str]]] = None,
     generic_schemas: Optional[Sequence[Dict[str, Any]]] = None,
+    extra_schema_entries: Optional[Dict[str, Dict[str, Any]]] = None,
     template_version: Optional[str] = None,
 ) -> Tuple[str, str]:
     """Idempotently create or update `imnid-tabular-o3.js`, preserving all previously registered O3 forms."""
@@ -2023,6 +2049,9 @@ def merge_o3_live_table_js(
                 "formName": sc.get("formName") or sc.get("title"),
                 "tableSchema": copy.deepcopy(sc),
             }
+    for ek, entry in (extra_schema_entries or {}).items():
+        if ek and isinstance(entry, dict) and entry.get("kind"):
+            schemas_map[ek] = copy.deepcopy(entry)
     schemas_block = render_o3_schemas_registry_block(schemas_map) if schemas_map else ""
 
     if not cleaned.strip():
