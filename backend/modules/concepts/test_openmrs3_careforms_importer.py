@@ -1189,6 +1189,99 @@ class TestOpenmrs3CareformsImporter(unittest.TestCase):
                 self.assertEqual(mock_tc2.call_count, 1)
                 self.assertIsInstance(mock_cm20.call_args.kwargs["client"], OpenMRSClient)
 
+    def test_multilingual_snapshot_indexes_english_fsn_and_synonyms_without_duplicate_errors(self):
+        """ServerSnapshot must reuse matching en FULLY_SPECIFIED names even when another locale is primary,
+        and rename when an en synonym or differing-datatype en FSN occupies the target name."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            bundle_dir = tpath / "bundle"
+            concepts = [
+                {
+                    "uuid": "bbbbbbbb-6666-4666-8666-000000000001",
+                    "fully_specified_name": "Fetal heart rate",
+                    "datatype": "Numeric",
+                    "conceptClass": "Misc",
+                },
+                {
+                    "uuid": "bbbbbbbb-6666-4666-8666-000000000002",
+                    "fully_specified_name": "Alive",
+                    "datatype": "N/A",
+                    "conceptClass": "Misc",
+                },
+                {
+                    "uuid": "bbbbbbbb-6666-4666-8666-000000000003",
+                    "fully_specified_name": "Nose",
+                    "datatype": "Text",
+                    "conceptClass": "Misc",
+                },
+            ]
+            snapshot = [
+                {
+                    "uuid": "1440AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "fullySpecifiedName": "mapigo ya moyo ya motto aliyeko tumboni",
+                    "datatype": "Numeric",
+                    "conceptClass": "Finding",
+                    "set": False,
+                    "names": [
+                        {"name": "mapigo ya moyo ya motto aliyeko tumboni", "type": "FULLY_SPECIFIED", "locale": "sw"},
+                        {"name": "Fetal heart rate", "type": "FULLY_SPECIFIED", "locale": "en"},
+                    ],
+                    "answers": [],
+                },
+                {
+                    "uuid": "160429AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "fullySpecifiedName": "Vivan",
+                    "datatype": "Boolean",
+                    "conceptClass": "Misc",
+                    "set": False,
+                    "names": [
+                        {"name": "Vivan", "type": "FULLY_SPECIFIED", "locale": "ht"},
+                        {"name": "Alive", "type": "FULLY_SPECIFIED", "locale": "en"},
+                    ],
+                    "answers": [],
+                },
+                {
+                    "uuid": "160494AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "fullySpecifiedName": "Nasal cavity",
+                    "datatype": "N/A",
+                    "conceptClass": "Anatomy",
+                    "set": False,
+                    "names": [
+                        {"name": "Nasal cavity", "type": "FULLY_SPECIFIED", "locale": "en"},
+                        {"name": "Nose", "type": "", "locale": "en"},
+                    ],
+                    "answers": [],
+                },
+            ]
+            _write_json(bundle_dir / "03 concepts" / "M" / "concepts_import.json", concepts)
+            _write_json(
+                bundle_dir / "IMNID Schemas" / "M.json",
+                {
+                    "name": "M Form",
+                    "uuid": "ffffffff-6666-4666-8666-000000000001",
+                    "pages": [{"label": "P", "sections": [{"label": "S", "questions": [
+                        {"id": "q1", "label": "FHR", "type": "obs", "questionOptions": {"concept": "bbbbbbbb-6666-4666-8666-000000000001"}},
+                        {"id": "q2", "label": "Alive", "type": "obs", "questionOptions": {"concept": "bbbbbbbb-6666-4666-8666-000000000002"}},
+                        {"id": "q3", "label": "Nose", "type": "obs", "questionOptions": {"concept": "bbbbbbbb-6666-4666-8666-000000000003"}},
+                    ]}]}],
+                },
+            )
+            snap_file = tpath / "snap.json"
+            _write_json(snap_file, snapshot)
+
+            plan = plan_careforms_import(scan_careforms_bundle(bundle_dir), ServerSnapshot.from_file(snap_file))
+            by_orig = {pi.original_name: pi for pi in plan.items}
+            # Matching en FSN + same datatype -> REUSE existing CIEL UUID
+            self.assertEqual(by_orig["Fetal heart rate"].action, "REUSE")
+            self.assertEqual(by_orig["Fetal heart rate"].final_uuid, "1440AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+            self.assertEqual(by_orig["Fetal heart rate"].final_name, "Fetal heart rate")
+            # Matching en FSN + differing datatype -> CREATE_RENAMED (no duplicate name in locale 'en')
+            self.assertEqual(by_orig["Alive"].action, "CREATE_RENAMED")
+            self.assertNotEqual(by_orig["Alive"].final_name.lower(), "alive")
+            # Matching en synonym -> CREATE_RENAMED (no duplicate name in locale 'en')
+            self.assertEqual(by_orig["Nose"].action, "CREATE_RENAMED")
+            self.assertNotEqual(by_orig["Nose"].final_name.lower(), "nose")
+
 
 if __name__ == "__main__":
     unittest.main()

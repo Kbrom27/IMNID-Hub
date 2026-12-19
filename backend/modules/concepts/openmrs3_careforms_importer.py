@@ -262,6 +262,8 @@ class SnapshotConcept:
     is_set: Optional[bool] = None
     members: Set[str] = field(default_factory=set)
     all_names: Set[str] = field(default_factory=set)
+    en_fsn_names: Set[str] = field(default_factory=set)
+    en_taken_names: Set[str] = field(default_factory=set)
 
 
 class ServerSnapshot:
@@ -269,12 +271,21 @@ class ServerSnapshot:
         self.concepts: List[SnapshotConcept] = list(concepts)
         self.by_uuid: Dict[str, SnapshotConcept] = {}
         self.by_name: Dict[str, List[SnapshotConcept]] = {}
+        self.en_taken_names: Set[str] = set()
         for c in self.concepts:
             if c.uuid:
                 self.by_uuid[c.uuid.lower()] = c
+            idx_names = set(c.en_fsn_names)
             nkey = _norm(c.name)
             if nkey:
-                self.by_name.setdefault(nkey, []).append(c)
+                idx_names.add(nkey)
+            for k in idx_names:
+                bucket = self.by_name.setdefault(k, [])
+                if all(existing.uuid != c.uuid for existing in bucket):
+                    bucket.append(c)
+            self.en_taken_names.update(c.en_taken_names)
+            if nkey:
+                self.en_taken_names.add(nkey)
 
     @property
     def count(self) -> int:
@@ -311,7 +322,33 @@ class ServerSnapshot:
             uid = str(obj.get("uuid") or "").strip()
             if not uid:
                 continue
+            en_fsn_display = ""
+            en_fsn_names: Set[str] = set()
+            en_taken_names: Set[str] = set()
+            raw_names = obj.get("names")
+            if isinstance(raw_names, list):
+                for n in raw_names:
+                    if not isinstance(n, dict):
+                        continue
+                    loc = str(n.get("locale") or "").strip().lower()
+                    ntype = str(n.get("conceptNameType") or n.get("type") or "").strip().upper()
+                    nval = str(n.get("name") or n.get("display") or "").strip()
+                    if not nval:
+                        continue
+                    is_en = loc == "en" or loc.startswith("en_") or loc.startswith("en-")
+                    if is_en and ntype == "FULLY_SPECIFIED":
+                        if not en_fsn_display:
+                            en_fsn_display = nval
+                        en_fsn_names.add(_norm(nval))
+                        en_taken_names.add(_norm(nval))
+                    elif is_en and ntype in ("", "SYNONYM"):
+                        en_taken_names.add(_norm(nval))
+                    elif not loc and ntype == "FULLY_SPECIFIED":
+                        en_fsn_names.add(_norm(nval))
+                        en_taken_names.add(_norm(nval))
             fsn, _, syns = _extract_entry_names(obj)
+            if en_fsn_display:
+                fsn = en_fsn_display
             if not fsn:
                 fsn = str(obj.get("display") or "").strip()
             dt_raw = obj.get("datatype")
@@ -352,6 +389,8 @@ class ServerSnapshot:
             else:
                 is_set = False
             all_n = {_norm(fsn)} if fsn else set()
+            all_n.update(en_fsn_names)
+            all_n.update(en_taken_names)
             all_n.update(_norm(s) for s in syns if s)
             parsed.append(
                 SnapshotConcept(
@@ -364,6 +403,8 @@ class ServerSnapshot:
                     is_set=is_set,
                     members=mem_names,
                     all_names=all_n,
+                    en_fsn_names=en_fsn_names,
+                    en_taken_names=en_taken_names,
                 )
             )
         return cls(parsed)
@@ -884,7 +925,7 @@ def plan_careforms_import(
 ) -> CareformsPlan:
     """Create a fully deterministic, read-only import & UUID remap plan."""
     used_uuids: Set[str] = set(snapshot.by_uuid.keys())
-    taken_names: Set[str] = set(snapshot.by_name.keys())
+    taken_names: Set[str] = set(snapshot.by_name.keys()) | set(snapshot.en_taken_names)
     obsgroup_defs = _collect_obsgroup_defs(bundle)
 
     # Track concepts/sets already planned within this bundle to preserve intra-bundle consistency
