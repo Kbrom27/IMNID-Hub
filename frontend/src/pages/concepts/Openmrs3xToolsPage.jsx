@@ -83,6 +83,7 @@ const Openmrs3xToolsPage = () => {
   const [uploadingField, setUploadingField] = useState(null);
 
   const eventSourceRef = useRef(null);
+  const cm19FolderInputRef = useRef(null);
 
   // Input states covering all CM-01 to CM-11 original script parameters
   const [inputs, setInputs] = useState({
@@ -295,6 +296,97 @@ const Openmrs3xToolsPage = () => {
     window.addEventListener('imnid:job-resumed', onJobResumed);
     return () => window.removeEventListener('imnid:job-resumed', onJobResumed);
   }, [activeJobId]);
+
+  const collectFolderEntries = async (dirHandle, prefix = '') => {
+    const collected = [];
+    for await (const entry of dirHandle.values()) {
+      const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.kind === 'file') {
+        try {
+          const f = await entry.getFile();
+          collected.push({ file: f, relPath });
+        } catch (err) {
+          console.warn('Skipping unreadable file:', relPath, err);
+        }
+      } else if (entry.kind === 'directory') {
+        try {
+          const sub = await collectFolderEntries(entry, relPath);
+          collected.push(...sub);
+        } catch (err) {
+          console.warn('Skipping unreadable directory:', relPath, err);
+        }
+      }
+    }
+    return collected;
+  };
+
+  const handleFolderUpload = async (folderName, fileList, targetField) => {
+    if (!fileList || fileList.length === 0) {
+      showToast(`No files were found in folder "${folderName || 'selected folder'}".`, 'warning');
+      return;
+    }
+    setUploadingField(targetField);
+    const formData = new FormData();
+    formData.append('folder_name', folderName || 'uploaded_folder');
+    for (const item of fileList) {
+      const fileObj = item.file || item;
+      const rel = item.relPath || fileObj.webkitRelativePath || fileObj.name;
+      formData.append('files', fileObj, rel);
+      formData.append('rel_paths', rel);
+    }
+
+    try {
+      const res = await fetch('/api/concepts/upload-folder', {
+        method: 'POST',
+        headers: authHeader(),
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.folder_path) {
+        handleInputChange(targetField, data.folder_path);
+        showToast(
+          `Uploaded folder "${data.folder_name || folderName}" (${data.total_files ?? fileList.length} file(s))`,
+          'success'
+        );
+        if (targetField === 'cm19_bundle_path') {
+          await handleScanCm19Bundle(data.folder_path);
+        }
+      } else {
+        showToast(data.detail || 'Folder upload failed', 'error');
+      }
+    } catch (err) {
+      showToast('Folder upload error: ' + err.message, 'error');
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
+  const handleBrowseCm19Folder = async () => {
+    if (typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
+      try {
+        const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+        if (dirHandle && dirHandle.name) {
+          const files = await collectFolderEntries(dirHandle);
+          await handleFolderUpload(dirHandle.name, files, 'cm19_bundle_path');
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        // Fallback to hidden webkitdirectory input when File System Access API is blocked/unavailable
+      }
+    }
+    cm19FolderInputRef.current?.click();
+  };
+
+  const handleCm19FolderInputChange = async (e) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    if (fileList.length > 0) {
+      const firstRel = fileList[0].webkitRelativePath || '';
+      const folderName = firstRel.split('/')[0] || 'careforms_bundle';
+      await handleFolderUpload(folderName, fileList, 'cm19_bundle_path');
+    }
+    e.target.value = '';
+  };
 
   const handleFileUpload = async (file, targetField) => {
     if (!file) return;
@@ -2812,15 +2904,29 @@ const Openmrs3xToolsPage = () => {
                   </div>
 
                   <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2.5">
+                    <input
+                      ref={cm19FolderInputRef}
+                      id="cm19_bundle_folder_input"
+                      data-testid="cm19-bundle-folder-input"
+                      type="file"
+                      webkitdirectory="true"
+                      directory="true"
+                      multiple
+                      onChange={handleCm19FolderInputChange}
+                      className="hidden"
+                    />
                     <FileDropzone
                       id="cm19_bundle_upload"
                       label="Careforms Bundle (ZIP or Folder)"
                       required
-                      tooltip="ZIP archive or server folder containing both concept folders (concepts_import.json / concept_sets_import.json) and O3 Form Builder schema JSONs."
+                      tooltip="Upload a .zip archive, drag & drop a bundle folder, click Upload Folder..., or enter a server folder path containing both concept folders (concepts_import.json / concept_sets_import.json) and O3 Form Builder schema JSONs."
                       accept=".zip"
                       filePath={inputs.cm19_bundle_path}
                       uploading={uploadingField === 'cm19_bundle_path'}
                       onFileSelect={(file) => handleFileUpload(file, 'cm19_bundle_path')}
+                      onFolderSelect={(folderName, files) =>
+                        handleFolderUpload(folderName, files, 'cm19_bundle_path')
+                      }
                       onRemove={() => {
                         handleInputChange('cm19_bundle_path', '');
                         setCm19ScanResult(null);
@@ -2831,12 +2937,23 @@ const Openmrs3xToolsPage = () => {
                       <div className="flex-1">
                         <TextInput
                           label="Bundle Folder / ZIP Path"
-                          tooltip="Local server folder path (e.g. /home/kbrom/Work/IMNID/Openmrs 03/IMNID Careforms) or uploaded ZIP path."
+                          tooltip="Local server folder path (e.g. /home/kbrom/Work/IMNID/Openmrs 03/IMNID Careforms) or uploaded folder / ZIP path."
                           value={inputs.cm19_bundle_path}
                           onChange={(e) => handleInputChange('cm19_bundle_path', e.target.value)}
                           placeholder="/home/kbrom/Work/IMNID/Openmrs 03/IMNID Careforms"
                         />
                       </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={uploadingField === 'cm19_bundle_path'}
+                        loading={uploadingField === 'cm19_bundle_path'}
+                        onClick={handleBrowseCm19Folder}
+                        icon={<FolderOpen className="w-3.5 h-3.5" />}
+                      >
+                        Upload Folder...
+                      </Button>
                       <Button
                         type="button"
                         variant="secondary"

@@ -41,6 +41,24 @@ describe('CM-19 OpenMRS 3 Careforms Bundle Importer UI', () => {
     STABLE_SHOW_TOAST.mockReset();
     globalThis.fetch = vi.fn(async (url, opts = {}) => {
       const u = String(url);
+      if (u.includes('/api/concepts/upload-folder') && opts.method === 'POST') {
+        const fd = opts.body;
+        submittedRequests.push({
+          _endpoint: 'upload_folder',
+          folder_name: fd.get('folder_name'),
+          rel_paths: fd.getAll('rel_paths'),
+          files_count: fd.getAll('files').length,
+        });
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            folder_name: 'Updated_Concepts_and_Schemas',
+            folder_path: '/data/uploads/abcd1234_Updated_Concepts_and_Schemas',
+            total_files: fd.getAll('files').length,
+          }),
+        };
+      }
       if (u.includes('/api/concepts/careforms-scan') && opts.method === 'POST') {
         return {
           ok: true,
@@ -168,6 +186,46 @@ describe('CM-19 OpenMRS 3 Careforms Bundle Importer UI', () => {
     expect(submittedRequests[0].publish_forms).toEqual([
       'Form Schemas/Maternal Inpatient Data/APH CHART.json',
     ]);
+  });
+
+  it('supports uploading a nested Careforms folder with relative paths and auto-scans it in CM-19', async () => {
+    render(
+      <MemoryRouter initialEntries={['/concepts/3x']}>
+        <Openmrs3xToolsPage />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /CM-19/i }));
+    expect(screen.getByRole('button', { name: /Upload Folder\.\.\./i })).toBeInTheDocument();
+    expect(screen.getByText(/Drop ZIP or folder here/i)).toBeInTheDocument();
+
+    const folderInput = screen.getByTestId('cm19-bundle-folder-input');
+    const f1 = new File(['[]'], 'concepts_import.json', { type: 'application/json' });
+    Object.defineProperty(f1, 'webkitRelativePath', {
+      value: 'Updated_Concepts_and_Schemas/03 concepts/APH CHART/concepts_import.json',
+    });
+    const f2 = new File(['{}'], 'APH CHART.json', { type: 'application/json' });
+    Object.defineProperty(f2, 'webkitRelativePath', {
+      value: 'Updated_Concepts_and_Schemas/IMNID Schemas/APH CHART.json',
+    });
+
+    fireEvent.change(folderInput, { target: { files: [f1, f2] } });
+
+    await waitFor(() => {
+      expect(submittedRequests.some((r) => r._endpoint === 'upload_folder')).toBe(true);
+      expect(screen.getByText('APH CHART')).toBeInTheDocument();
+    });
+
+    const uploadReq = submittedRequests.find((r) => r._endpoint === 'upload_folder');
+    expect(uploadReq.folder_name).toBe('Updated_Concepts_and_Schemas');
+    expect(uploadReq.files_count).toBe(2);
+    expect(uploadReq.rel_paths).toEqual([
+      'Updated_Concepts_and_Schemas/03 concepts/APH CHART/concepts_import.json',
+      'Updated_Concepts_and_Schemas/IMNID Schemas/APH CHART.json',
+    ]);
+    expect(
+      screen.getByDisplayValue('/data/uploads/abcd1234_Updated_Concepts_and_Schemas')
+    ).toBeInTheDocument();
   });
 
   it('registers CM-20 for rules-only form schema updates with zero concept writes and preserves publish state', async () => {

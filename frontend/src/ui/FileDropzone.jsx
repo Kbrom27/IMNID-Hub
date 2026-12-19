@@ -17,6 +17,7 @@ const FileDropzone = ({
   selectedPath = '',
   onFileSelect,
   onFileSelected,
+  onFolderSelect,
   onPathSelected,
   onChange,
   onRemove,
@@ -63,10 +64,47 @@ const FileDropzone = ({
     setIsDragOver(false);
   };
 
-  const handleDrop = (e) => {
+  const readDroppedEntry = async (entry, prefix = '') => {
+    if (!entry) return [];
+    if (entry.isFile) {
+      return new Promise((resolve) => {
+        entry.file(
+          (f) => resolve([{ file: f, relPath: prefix ? `${prefix}/${f.name}` : f.name }]),
+          () => resolve([])
+        );
+      });
+    }
+    if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const children = [];
+      while (true) {
+        const batch = await new Promise((resolve) => {
+          reader.readEntries(resolve, () => resolve([]));
+        });
+        if (!batch || batch.length === 0) break;
+        children.push(...batch);
+      }
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const nested = await Promise.all(children.map((child) => readDroppedEntry(child, nextPrefix)));
+      return nested.flat();
+    }
+    return [];
+  };
+
+  const handleDrop = async (e) => {
     e.preventDefault();
     setIsDragOver(false);
     if (disabled || uploading) return;
+    if (onFolderSelect && e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      const firstEntry = e.dataTransfer.items[0].webkitGetAsEntry?.();
+      if (firstEntry && firstEntry.isDirectory) {
+        const files = await readDroppedEntry(firstEntry);
+        if (files.length > 0) {
+          onFolderSelect(firstEntry.name, files);
+        }
+        return;
+      }
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const droppedFile = e.dataTransfer.files[0];
       notifyFileSelected(droppedFile);
@@ -260,7 +298,11 @@ const FileDropzone = ({
               <UploadCloud className="w-5 h-5" />
             </div>
             <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              Drop file here, or <span className="text-teal-600 dark:text-teal-400 underline decoration-1 underline-offset-2">browse files</span>
+              {onFolderSelect ? (
+                <>Drop ZIP or folder here, or <span className="text-teal-600 dark:text-teal-400 underline decoration-1 underline-offset-2">browse ZIP</span></>
+              ) : (
+                <>Drop file here, or <span className="text-teal-600 dark:text-teal-400 underline decoration-1 underline-offset-2">browse files</span></>
+              )}
             </div>
           </div>
         )}

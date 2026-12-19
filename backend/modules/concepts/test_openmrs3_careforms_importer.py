@@ -724,6 +724,395 @@ class TestOpenmrs3CareformsImporter(unittest.TestCase):
                 self.assertEqual(dry.forms_published, 0)
                 self.assertEqual(dry.forms_draft, 30)
 
+    def test_auto_synthesizes_placeholder_and_missing_obsgroup_convsets_and_keeps_same_label_distinct(self):
+        """Repeating obsGroup placeholder or missing ConvSet UUIDs must auto-create real ConvSets
+        with resolved child members instead of being skipped, and same-label groups with different
+        members must remain separate."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            root = tpath / "bundle"
+            concepts = [
+                {
+                    "uuid": "aaaaaaaa-0000-4000-8000-000000000001",
+                    "fully_specified_name": "Metric Alpha",
+                    "short_name": "",
+                    "description": "",
+                    "concept_class": "Finding",
+                    "datatype": "Numeric",
+                    "synonyms": [],
+                    "answers": [],
+                },
+                {
+                    "uuid": "aaaaaaaa-0000-4000-8000-000000000002",
+                    "fully_specified_name": "Metric Beta",
+                    "short_name": "",
+                    "description": "",
+                    "concept_class": "Finding",
+                    "datatype": "Text",
+                    "synonyms": [],
+                    "answers": [],
+                },
+            ]
+            # Form 1 references a placeholder ConvSet; Form 2 references a missing obsGroup UUID with the SAME label!
+            sets = [
+                {
+                    "uuid": "bbbbbbbb-0000-4000-8000-000000000001",
+                    "fully_specified_name": "Concept bbbbbbbb-0000-4000-8000-000000000001",
+                    "short_name": "",
+                    "description": "Placeholder — concept could not be fetched from source server",
+                    "concept_class": "ConvSet",
+                    "members": [],
+                }
+            ]
+            form1 = {
+                "name": "Form One",
+                "uuid": "ffffffff-0000-4000-8000-000000000001",
+                "pages": [
+                    {
+                        "label": "P1",
+                        "sections": [
+                            {
+                                "label": "S1",
+                                "questions": [
+                                    {
+                                        "id": "grp1",
+                                        "label": "Shared Entry",
+                                        "type": "obsGroup",
+                                        "questionOptions": {
+                                            "concept": "bbbbbbbb-0000-4000-8000-000000000001",
+                                            "rendering": "repeating",
+                                        },
+                                        "questions": [
+                                            {
+                                                "id": "q1",
+                                                "label": "Alpha",
+                                                "type": "obs",
+                                                "questionOptions": {"concept": "aaaaaaaa-0000-4000-8000-000000000001"},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+            form2 = {
+                "name": "Form Two",
+                "uuid": "ffffffff-0000-4000-8000-000000000002",
+                "pages": [
+                    {
+                        "label": "P1",
+                        "sections": [
+                            {
+                                "label": "S1",
+                                "questions": [
+                                    {
+                                        "id": "grp2",
+                                        "label": "Shared Entry",
+                                        "type": "obsGroup",
+                                        "questionOptions": {
+                                            "concept": "bbbbbbbb-0000-4000-8000-000000000002",
+                                            "rendering": "repeating",
+                                        },
+                                        "questions": [
+                                            {
+                                                "id": "q2",
+                                                "label": "Beta",
+                                                "type": "obs",
+                                                "questionOptions": {"concept": "aaaaaaaa-0000-4000-8000-000000000002"},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+            _write_json(root / "03 concepts" / "Form One" / "concepts_import.json", concepts)
+            _write_json(root / "03 concepts" / "Form One" / "concept_sets_import.json", sets)
+            _write_json(root / "IMNID Schemas" / "Form One.json", form1)
+            _write_json(root / "IMNID Schemas" / "Form Two.json", form2)
+
+            snap_file = tpath / "snap.json"
+            _write_json(snap_file, [])
+            fake_client = _FakeO3Client()
+            res = run_o3_careforms_import(
+                bundle_dir=root,
+                snapshot_path=snap_file,
+                out_dir=tpath / "out",
+                client=fake_client,
+                apply=True,
+                publish_forms=[],
+            )
+            self.assertEqual(res.failed, 0)
+            self.assertEqual(res.counts["skip_placeholder"], 0)
+            self.assertEqual(len(fake_client.updated_members), 2)
+            # Each distinct obsGroup got its own ConvSet and its own child member concept!
+            self.assertEqual(
+                fake_client.updated_members["bbbbbbbb-0000-4000-8000-000000000001"],
+                ["aaaaaaaa-0000-4000-8000-000000000001"],
+            )
+            second_uid = next(u for u in fake_client.updated_members if u != "bbbbbbbb-0000-4000-8000-000000000001")
+            self.assertEqual(
+                fake_client.updated_members[second_uid],
+                ["aaaaaaaa-0000-4000-8000-000000000002"],
+            )
+            # No missing placeholder_ref entries remain!
+            missing_csv = (tpath / "out" / "missing_external_concepts.csv").read_text(encoding="utf-8")
+            self.assertNotIn("placeholder_ref", missing_csv)
+
+    def test_export_form_concepts_fetches_obsgroup_convsets_ciel_and_expression_uuids(self):
+        """export_form_concepts must fetch obsGroup ConvSets, CIEL IDs, and expression-embedded UUIDs."""
+        from backend.modules.concepts.export_form_concepts import export_form_concepts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            forms_dir = tpath / "forms"
+            out_dir = tpath / "out"
+            form_schema = {
+                "name": "Sample Form",
+                "uuid": "ffffffff-1111-4111-8111-000000000001",
+                "pages": [
+                    {
+                        "label": "Main",
+                        "sections": [
+                            {
+                                "label": "S1",
+                                "questions": [
+                                    {
+                                        "id": "grp",
+                                        "label": "Sample Entry",
+                                        "type": "obsGroup",
+                                        "questionOptions": {
+                                            "concept": "cccccccc-1111-4111-8111-000000000001",
+                                            "rendering": "repeating",
+                                        },
+                                        "questions": [
+                                            {
+                                                "id": "ind",
+                                                "label": "Indication",
+                                                "type": "obs",
+                                                "hide": {
+                                                    "hideWhenExpression": "ind !== 'dddddddd-1111-4111-8111-000000000001'"
+                                                },
+                                                "questionOptions": {
+                                                    "concept": "118256AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+            _write_json(forms_dir / "Sample Form.json", form_schema)
+
+            fetched_ids = []
+            catalog = {
+                "cccccccc-1111-4111-8111-000000000001": {
+                    "uuid": "cccccccc-1111-4111-8111-000000000001",
+                    "names": [{"conceptNameType": "FULLY_SPECIFIED", "display": "Sample Entry"}],
+                    "conceptClass": {"display": "ConvSet"},
+                    "datatype": {"display": "N/A"},
+                    "descriptions": [],
+                    "setMembers": [{"display": "Fetal Distress"}],
+                },
+                "118256AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": {
+                    "uuid": "118256AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "names": [{"conceptNameType": "FULLY_SPECIFIED", "display": "Fetal Distress"}],
+                    "conceptClass": {"display": "Diagnosis"},
+                    "datatype": {"display": "N/A"},
+                    "descriptions": [],
+                    "answers": [],
+                },
+                "dddddddd-1111-4111-8111-000000000001": {
+                    "uuid": "dddddddd-1111-4111-8111-000000000001",
+                    "names": [{"conceptNameType": "FULLY_SPECIFIED", "display": "Other Inv"}],
+                    "conceptClass": {"display": "Misc"},
+                    "datatype": {"display": "Text"},
+                    "descriptions": [],
+                    "answers": [],
+                },
+            }
+
+            class _FakeClient:
+                def get_concept(self, uid):
+                    fetched_ids.append(uid)
+                    return catalog[uid]
+
+            res = export_form_concepts(client=_FakeClient(), forms_dir=forms_dir, out_dir=out_dir)
+            self.assertEqual(res["status"], "completed")
+            self.assertEqual(set(fetched_ids), set(catalog.keys()))
+            saved_sets = json.loads((out_dir / "Sample Form" / "concept_sets_import.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(saved_sets), 1)
+            self.assertEqual(saved_sets[0]["fully_specified_name"], "Sample Entry")
+            self.assertEqual(saved_sets[0]["members"], ["Fetal Distress"])
+            saved_concepts = json.loads((out_dir / "Sample Form" / "concepts_import.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                {c["uuid"] for c in saved_concepts},
+                {"118256AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "dddddddd-1111-4111-8111-000000000001"},
+            )
+
+    def test_upload_folder_preserves_nested_paths_isolates_reuploads_and_blocks_traversal(self):
+        """POST /api/concepts/upload-folder must keep nested subdirs via rel_paths and block '..'."""
+        init_db()
+        headers = {"Authorization": f"Bearer {create_access_token({'sub': 'admin', 'role': 'admin'})}"}
+        c1 = json.dumps([
+            {
+                "uuid": "aaaaaaaa-3333-4333-8333-000000000001",
+                "fully_specified_name": "Alpha Field",
+                "datatype": "Text",
+                "conceptClass": "Misc",
+            }
+        ]).encode("utf-8")
+        c2 = json.dumps([
+            {
+                "uuid": "aaaaaaaa-3333-4333-8333-000000000002",
+                "fully_specified_name": "Beta Field",
+                "datatype": "Numeric",
+                "conceptClass": "Misc",
+            }
+        ]).encode("utf-8")
+        form_bytes = json.dumps({
+            "name": "Nested Form",
+            "uuid": "ffffffff-3333-4333-8333-000000000001",
+            "pages": [{"label": "P1", "sections": [{"label": "S1", "questions": []}]}],
+        }).encode("utf-8")
+
+        with TestClient(app) as client:
+            # Simulate browsers/proxies stripping directories from filename while rel_paths keeps them intact.
+            r1 = client.post(
+                "/api/concepts/upload-folder",
+                headers=headers,
+                data={
+                    "folder_name": "Updated_Concepts_and_Schemas",
+                    "rel_paths": [
+                        "Updated_Concepts_and_Schemas/03 concepts/Form A/concepts_import.json",
+                        "Updated_Concepts_and_Schemas/03 concepts/Form B/concepts_import.json",
+                        "Updated_Concepts_and_Schemas/IMNID Schemas/Nested Form.json",
+                    ],
+                },
+                files=[
+                    ("files", ("concepts_import.json", c1, "application/json")),
+                    ("files", ("concepts_import.json", c2, "application/json")),
+                    ("files", ("Nested Form.json", form_bytes, "application/json")),
+                ],
+            )
+            self.assertEqual(r1.status_code, 200, r1.text)
+            d1 = r1.json()
+            self.assertEqual(d1["total_files"], 3)
+            p1 = Path(d1["folder_path"])
+            self.assertTrue((p1 / "03 concepts" / "Form A" / "concepts_import.json").is_file())
+            self.assertTrue((p1 / "03 concepts" / "Form B" / "concepts_import.json").is_file())
+            self.assertTrue((p1 / "IMNID Schemas" / "Nested Form.json").is_file())
+
+            # Feeding the uploaded folder directly into /careforms-scan sees BOTH concepts and the form.
+            r_scan = client.post(
+                "/api/concepts/careforms-scan",
+                headers=headers,
+                json={"bundle_path": d1["folder_path"]},
+            )
+            self.assertEqual(r_scan.status_code, 200, r_scan.text)
+            self.assertEqual(r_scan.json()["concepts_count"], 2)
+            self.assertEqual(r_scan.json()["forms_count"], 1)
+
+            # Re-uploading creates a fresh isolated directory so stale files cannot bleed across uploads.
+            r2 = client.post(
+                "/api/concepts/upload-folder",
+                headers=headers,
+                data={
+                    "folder_name": "Updated_Concepts_and_Schemas",
+                    "rel_paths": ["Updated_Concepts_and_Schemas/IMNID Schemas/Nested Form.json"],
+                },
+                files=[("files", ("Nested Form.json", form_bytes, "application/json"))],
+            )
+            self.assertEqual(r2.status_code, 200, r2.text)
+            self.assertNotEqual(r2.json()["folder_path"], d1["folder_path"])
+
+            # Traversal attempts are rejected with HTTP 400.
+            r_bad = client.post(
+                "/api/concepts/upload-folder",
+                headers=headers,
+                data={
+                    "folder_name": "Updated_Concepts_and_Schemas",
+                    "rel_paths": ["../escape.json"],
+                },
+                files=[("files", ("escape.json", b"{}", "application/json"))],
+            )
+            self.assertEqual(r_bad.status_code, 400, r_bad.text)
+
+    def test_export_form_concepts_backfills_empty_obsgroup_members_from_schema(self):
+        """When a fetched ConvSet has setMembers=[] on the source server, backfill members from obsGroup."""
+        from backend.modules.concepts.export_form_concepts import export_form_concepts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            forms_dir = tpath / "forms"
+            out_dir = tpath / "out"
+            _write_json(
+                forms_dir / "Chart.json",
+                {
+                    "name": "Chart",
+                    "uuid": "ffffffff-4444-4444-8444-000000000001",
+                    "pages": [
+                        {
+                            "label": "P",
+                            "sections": [
+                                {
+                                    "label": "S",
+                                    "questions": [
+                                        {
+                                            "id": "g",
+                                            "label": "Chart Entry",
+                                            "type": "obsGroup",
+                                            "questionOptions": {"concept": "cccccccc-4444-4444-8444-000000000001"},
+                                            "questions": [
+                                                {
+                                                    "id": "q1",
+                                                    "label": "Temp",
+                                                    "type": "obs",
+                                                    "questionOptions": {"concept": "aaaaaaaa-4444-4444-8444-000000000001"},
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            catalog = {
+                "cccccccc-4444-4444-8444-000000000001": {
+                    "uuid": "cccccccc-4444-4444-8444-000000000001",
+                    "names": [{"conceptNameType": "FULLY_SPECIFIED", "display": "Chart Entry"}],
+                    "conceptClass": {"display": "ConvSet"},
+                    "datatype": {"display": "N/A"},
+                    "descriptions": [],
+                    "setMembers": [],
+                },
+                "aaaaaaaa-4444-4444-8444-000000000001": {
+                    "uuid": "aaaaaaaa-4444-4444-8444-000000000001",
+                    "names": [{"conceptNameType": "FULLY_SPECIFIED", "display": "Temperature"}],
+                    "conceptClass": {"display": "Misc"},
+                    "datatype": {"display": "Numeric"},
+                    "descriptions": [],
+                    "answers": [],
+                },
+            }
+
+            class _FakeClient:
+                def get_concept(self, uid):
+                    return catalog[uid]
+
+            export_form_concepts(client=_FakeClient(), forms_dir=forms_dir, out_dir=out_dir)
+            saved_sets = json.loads((out_dir / "Chart" / "concept_sets_import.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_sets[0]["members"], ["Temperature"])
+
 
 if __name__ == "__main__":
     unittest.main()

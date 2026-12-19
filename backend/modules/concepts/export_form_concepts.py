@@ -22,7 +22,10 @@ from backend.modules.concepts.openmrs_importer import OpenMRSClient, error_detai
 
 REQUEST_TIMEOUT = 30
 UUID_RE = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9]{1,8}A{20,35})$"
+)
+_EMBEDDED_UUID_RE = re.compile(
+    r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9]{1,8}A{20,35})\b"
 )
 
 
@@ -93,8 +96,12 @@ def deep_collect_uuids(obj: object, path: str = "") -> dict[str, list[str]]:
         elif isinstance(val, list):
             for i, v in enumerate(val):
                 _recurse(v, f"{cur_path}[{i}]")
-        elif isinstance(val, str) and UUID_RE.match(val):
-            found.setdefault(val, []).append(cur_path)
+        elif isinstance(val, str):
+            if UUID_RE.match(val):
+                found.setdefault(val, []).append(cur_path)
+            elif len(val) >= 36:
+                for tok in _EMBEDDED_UUID_RE.findall(val):
+                    found.setdefault(tok, []).append(cur_path)
 
     _recurse(obj, path)
     # Exclude the form schema's own UUID (top-level .uuid — not a concept)
@@ -147,16 +154,52 @@ def classify_uuids(schema: dict, all_uuids: set[str]):
     return answer_uuids, question_uuids, convset_uuids
 
 
+def _collect_obsgroup_meta(schema: dict) -> dict[str, dict]:
+    """Return {uuid: {'label': str, 'child_uuids': list[str]}} for every obsGroup in a form schema."""
+    meta: dict[str, dict] = {}
+
+    def _walk(questions_list: list):
+        for q in questions_list or []:
+            if not isinstance(q, dict):
+                continue
+            qopts = q.get("questionOptions") or {}
+            if q.get("type") == "obsGroup":
+                uid = str(qopts.get("concept") or "").strip()
+                if uid and UUID_RE.match(uid):
+                    child_uids = []
+                    for cq in q.get("questions") or []:
+                        if isinstance(cq, dict):
+                            cu = str((cq.get("questionOptions") or {}).get("concept") or "").strip()
+                            if cu and UUID_RE.match(cu) and cu not in child_uids:
+                                child_uids.append(cu)
+                    existing = meta.setdefault(uid, {"label": str(q.get("label") or "").strip(), "child_uuids": []})
+                    if not existing["label"] and q.get("label"):
+                        existing["label"] = str(q.get("label")).strip()
+                    for cu in child_uids:
+                        if cu not in existing["child_uuids"]:
+                            existing["child_uuids"].append(cu)
+                _walk(q.get("questions", []))
+
+    for page in schema.get("pages", []) or []:
+        if not isinstance(page, dict):
+            continue
+        for section in page.get("sections", []) or []:
+            if isinstance(section, dict):
+                _walk(section.get("questions", []))
+    return meta
+
+
 def order_uuids(
     answer_uuids: set[str],
     question_uuids: set[str],
     convset_uuids: set[str],
     all_uuids: set[str],
 ) -> list[str]:
-    """Order UUIDs so answers come first, then questions, then the rest.
+    """Order UUIDs so answers come first, then questions, then remaining concepts, then ConvSets.
 
     A concept that is BOTH answer and question appears once, in the answer
-    group (earlier position).
+    group (earlier position). ConvSets / obsGroup containers are fetched last so
+    their real metadata and setMembers are always exported instead of placeholders.
     """
     ordered = []
     seen = set()
@@ -169,6 +212,12 @@ def order_uuids(
 
     remaining = sorted(all_uuids - seen - convset_uuids)
     ordered.extend(remaining)
+    seen.update(remaining)
+
+    for uuid in sorted(convset_uuids):
+        if uuid not in seen and uuid in all_uuids:
+            ordered.append(uuid)
+            seen.add(uuid)
 
     return ordered
 
@@ -349,6 +398,12 @@ def export_form_concepts(
 
         concepts_list = []
         convsets_list = []
+        obsgroup_meta = _collect_obsgroup_meta(schema)
+        uuid_to_name: dict[str, str] = {}
+        for u_key, api_c in all_api_concepts.items():
+            fn = extract_name(api_c.get("names", []), "FULLY_SPECIFIED") or str(api_c.get("display") or "")
+            if fn:
+                uuid_to_name[u_key] = fn
 
         for uuid in ordered_uuids:
             api_concept = all_api_concepts.get(uuid)
@@ -358,21 +413,31 @@ def export_form_concepts(
             cc_display = cc.get("display") if isinstance(cc, dict) else str(cc)
             if uuid in convset_uuids or cc_display == "ConvSet":
                 if uuid not in {c["uuid"] for c in convsets_list}:
-                    convsets_list.append(api_concept_to_convset_format(api_concept))
+                    cset_obj = api_concept_to_convset_format(api_concept)
+                    if not cset_obj.get("members") and uuid in obsgroup_meta:
+                        cset_obj["members"] = [
+                            uuid_to_name[cu]
+                            for cu in (obsgroup_meta[uuid].get("child_uuids") or [])
+                            if cu in uuid_to_name
+                        ]
+                    convsets_list.append(cset_obj)
             else:
                 if uuid not in {c["uuid"] for c in concepts_list}:
                     concepts_list.append(api_concept_to_import_format(api_concept))
 
         for uuid in sorted(convset_uuids):
             if uuid not in {c["uuid"] for c in convsets_list}:
+                og = obsgroup_meta.get(uuid) or {}
+                label = og.get("label") or f"{rel_stem} Entry"
+                members = [uuid_to_name[cu] for cu in (og.get("child_uuids") or []) if cu in uuid_to_name]
                 convsets_list.append(
                     {
                         "uuid": uuid,
-                        "fully_specified_name": f"Concept {uuid}",
+                        "fully_specified_name": label,
                         "short_name": "",
-                        "description": "Placeholder — concept could not be fetched from source server",
+                        "description": f"Auto-synthesized obsGroup ConvSet for '{rel_stem}' (could not be fetched from source server)",
                         "concept_class": "ConvSet",
-                        "members": [],
+                        "members": members,
                     }
                 )
 

@@ -825,6 +825,59 @@ def _collect_form_concept_refs(schema: Dict[str, Any]) -> Set[str]:
     return refs
 
 
+def _collect_obsgroup_defs(bundle: CareformsBundle) -> Dict[str, Dict[str, Any]]:
+    """Collect metadata for every `type == 'obsGroup'` node across all form schemas.
+
+    Returns `{uuid_lower: {'source_uuid', 'label', 'form_name', 'child_uuids'}}` so CM-19 can
+    automatically synthesize missing or placeholder repeating obsGroup ConvSets with zero manual work.
+    """
+    defs: Dict[str, Dict[str, Any]] = {}
+
+    def _walk(nodes: Any, form_name: str) -> None:
+        if not isinstance(nodes, list):
+            return
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            qopts = node.get("questionOptions") or {}
+            if node.get("type") == "obsGroup":
+                uid = str(qopts.get("concept") or "").strip()
+                if _is_uuid_like(uid):
+                    low = uid.lower()
+                    lbl = str(node.get("label") or "").strip() or f"{form_name} Entry"
+                    child_uids: List[str] = []
+                    for cq in node.get("questions") or []:
+                        if isinstance(cq, dict):
+                            cu = str((cq.get("questionOptions") or {}).get("concept") or "").strip()
+                            if _is_uuid_like(cu) and cu.lower() not in {x.lower() for x in child_uids}:
+                                child_uids.append(cu)
+                    rec = defs.get(low)
+                    if rec is None:
+                        defs[low] = {
+                            "source_uuid": uid,
+                            "label": lbl,
+                            "form_name": form_name,
+                            "child_uuids": child_uids,
+                        }
+                    else:
+                        if not rec["label"] and lbl:
+                            rec["label"] = lbl
+                        seen_c = {x.lower() for x in rec["child_uuids"]}
+                        for cu in child_uids:
+                            if cu.lower() not in seen_c:
+                                rec["child_uuids"].append(cu)
+                                seen_c.add(cu.lower())
+                _walk(node.get("questions"), form_name)
+
+    for bf in bundle.forms:
+        for page in (bf.schema.get("pages") or []):
+            if isinstance(page, dict):
+                for section in (page.get("sections") or []):
+                    if isinstance(section, dict):
+                        _walk(section.get("questions"), bf.name)
+    return defs
+
+
 def plan_careforms_import(
     bundle: CareformsBundle,
     snapshot: ServerSnapshot,
@@ -832,6 +885,7 @@ def plan_careforms_import(
     """Create a fully deterministic, read-only import & UUID remap plan."""
     used_uuids: Set[str] = set(snapshot.by_uuid.keys())
     taken_names: Set[str] = set(snapshot.by_name.keys())
+    obsgroup_defs = _collect_obsgroup_defs(bundle)
 
     # Track concepts/sets already planned within this bundle to preserve intra-bundle consistency
     planned_by_name_kind: Dict[Tuple[str, bool, str], PlannedItem] = {}
@@ -856,6 +910,36 @@ def plan_careforms_import(
     coded = [c for c in bundle.concepts if _canon_dt(c.datatype).lower() == "coded"]
     ordered_all: List[BundleConcept] = list(non_coded) + list(coded) + list(bundle.concept_sets)
 
+    # Also auto-discover any obsGroup UUID referenced in a form schema that is absent from both
+    # the bundle and the target server snapshot (zero manual work!).
+    known_bundle_uuids = {
+        c.source_uuid.strip().lower()
+        for c in ordered_all
+        if c.source_uuid.strip()
+    }
+    for low_uid, og in sorted(obsgroup_defs.items()):
+        if low_uid in known_bundle_uuids:
+            continue
+        if snapshot.lookup_uuid(og["source_uuid"]) is not None:
+            continue
+        ordered_all.append(
+            BundleConcept(
+                source_uuid=og["source_uuid"],
+                name=og["label"],
+                short_name="",
+                description=f"Auto-synthesized obsGroup ConvSet for '{og['form_name']}'",
+                datatype="N/A",
+                concept_class="ConvSet",
+                synonyms=[],
+                answers=[],
+                members=[],
+                is_set=True,
+                is_placeholder=True,
+                raw_entry={"_auto_member_uuids": list(og["child_uuids"])},
+            )
+        )
+        known_bundle_uuids.add(low_uid)
+
     for bc in ordered_all:
         itype = "set" if bc.is_set else "concept"
         src_uid = bc.source_uuid.strip()
@@ -876,6 +960,34 @@ def plan_careforms_import(
                 )
                 items.append(pi)
                 counts["reuse"] += 1
+                continue
+
+            # If this placeholder is actually used as an `obsGroup` container in any form schema,
+            # auto-synthesize a real ConvSet (reusing a matching ConvSet by name on the server if
+            # available, or creating a conflict-free ConvSet with its resolved child members)
+            # instead of skipping it and leaving the repeating form broken!
+            og = obsgroup_defs.get(src_uid.lower()) if src_uid else None
+            if og is not None:
+                og_label = og["label"] or f"{og['form_name']} Entry"
+                bc = BundleConcept(
+                    source_uuid=bc.source_uuid,
+                    name=og_label,
+                    short_name=bc.short_name,
+                    description=f"Auto-synthesized obsGroup ConvSet for '{og['form_name']}'",
+                    datatype="N/A",
+                    concept_class="ConvSet",
+                    synonyms=[],
+                    answers=[],
+                    members=[],
+                    is_set=True,
+                    is_placeholder=False,
+                    raw_entry={
+                        "_auto_obsgroup": True,
+                        "_auto_member_uuids": list(og["child_uuids"]),
+                    },
+                )
+                itype = "set"
+                # Fall through to normal REUSE / CREATE / CREATE_RENAMED ConvSet planning below!
             else:
                 pi = PlannedItem(
                     item_type=itype,
@@ -890,7 +1002,7 @@ def plan_careforms_import(
                 items.append(pi)
                 skipped_placeholders.append(pi)
                 counts["skip_placeholder"] += 1
-            continue
+                continue
 
         # Check server snapshot matches by exact normalized name
         srv_matches = snapshot.lookup_name(bc.name)
@@ -941,6 +1053,14 @@ def plan_careforms_import(
             eq_prev = (
                 prev.bundle_item.is_set == bc.is_set
                 and {_norm(a) for a in prev.bundle_item.answers} == {_norm(a) for a in bc.answers}
+                and {
+                    str(u).lower()
+                    for u in ((prev.bundle_item.raw_entry or {}).get("_auto_member_uuids") or [])
+                }
+                == {
+                    str(u).lower()
+                    for u in ((bc.raw_entry or {}).get("_auto_member_uuids") or [])
+                }
             )
             if eq_prev:
                 if src_uid:
@@ -1704,6 +1824,14 @@ def run_o3_careforms_import(
                 pi.final_uuid = actual_uid
                 plan.set_name_to_final_uuid[_norm(bc.name)] = actual_uid
                 mem_uuids: List[str] = []
+                # Auto-synthesized obsGroup ConvSets link direct child question concepts by resolved UUID.
+                for raw_mu in (bc.raw_entry or {}).get("_auto_member_uuids") or []:
+                    mu = (
+                        plan.uuid_map.get(str(raw_mu).lower())
+                        or (snapshot.lookup_uuid(str(raw_mu)).uuid if snapshot.lookup_uuid(str(raw_mu)) else None)
+                    )
+                    if mu and mu not in mem_uuids:
+                        mem_uuids.append(mu)
                 for m_name in bc.members:
                     mn = _norm(m_name)
                     mu = (

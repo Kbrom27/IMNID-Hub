@@ -102,22 +102,38 @@ async def upload_concept_file(
 async def upload_concept_folder(
     folder_name: str = Form("uploaded_folder"),
     files: list[UploadFile] = File(...),
+    rel_paths: Optional[list[str]] = Form(None),
     current_user: dict = Depends(get_current_user),
 ):
-    safe_folder = Path(folder_name).name or "uploaded_folder"
-    target_dir = settings.uploads_dir / safe_folder
+    from pathlib import PurePosixPath
+
+    raw_folder = Path(str(folder_name or "").replace("\\", "/")).name
+    safe_folder = raw_folder if raw_folder not in ("", ".", "..") else "uploaded_folder"
+    # Always prefix with a short unique token so re-uploading a modified folder never
+    # mixes stale/deleted files from an earlier upload (matching /upload behavior).
+    target_dir = settings.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_folder}"
     target_dir.mkdir(parents=True, exist_ok=True)
+    target_root = target_dir.resolve()
 
     saved_files = []
-    for f in files:
-        raw_name = f.filename or "file"
-        parts = [p for p in Path(raw_name).parts if p not in ("..", "/", "\\")]
+    for idx, f in enumerate(files):
+        raw_name = (
+            rel_paths[idx]
+            if rel_paths is not None and idx < len(rel_paths) and rel_paths[idx]
+            else (f.filename or "file")
+        )
+        posix = PurePosixPath(str(raw_name).replace("\\", "/"))
+        if ".." in posix.parts:
+            raise HTTPException(status_code=400, detail=f"Invalid relative path in folder upload: {raw_name}")
+        parts = [p for p in posix.parts if p not in ("", ".", "/")]
         if parts:
             if parts[0].lower() == safe_folder.lower() and len(parts) > 1:
                 parts = parts[1:]
             dest = target_dir.joinpath(*parts)
         else:
-            dest = target_dir / Path(raw_name).name
+            dest = target_dir / (Path(str(raw_name).replace("\\", "/")).name or f"file_{idx}")
+        if not dest.resolve().is_relative_to(target_root):
+            raise HTTPException(status_code=400, detail=f"Path escapes upload folder: {raw_name}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         with open(dest, "wb") as buffer:
             shutil.copyfileobj(f.file, buffer)

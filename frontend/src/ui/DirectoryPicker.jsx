@@ -67,6 +67,7 @@ const DirectoryPicker = ({
         const fileObj = item.file || item;
         const rel = item.relPath || fileObj.webkitRelativePath || fileObj.name;
         formData.append('files', fileObj, rel);
+        formData.append('rel_paths', rel);
         count++;
       }
       const token = getAuthToken();
