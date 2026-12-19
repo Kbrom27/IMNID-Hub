@@ -334,8 +334,8 @@ class _FakeO3Client:
     def _url(self, p):
         return f"http://fake.o3{p}"
 
-    def authenticate(self):
-        return True
+    def test_connection(self):
+        return {"authenticated": True}
 
     def get_concept_classes(self):
         return {"finding": {"name": "Finding"}, "question": {"name": "Question"}, "misc": {"name": "Misc"}, "convset": {"name": "ConvSet"}}
@@ -1112,6 +1112,82 @@ class TestOpenmrs3CareformsImporter(unittest.TestCase):
             export_form_concepts(client=_FakeClient(), forms_dir=forms_dir, out_dir=out_dir)
             saved_sets = json.loads((out_dir / "Chart" / "concept_sets_import.json").read_text(encoding="utf-8"))
             self.assertEqual(saved_sets[0]["members"], ["Temperature"])
+
+    def test_cm19_and_cm20_workers_use_openmrs_client_test_connection(self):
+        """Regression: CM-19 and CM-20 workers must authenticate via OpenMRSClient.test_connection()."""
+        from unittest.mock import MagicMock, patch
+        from backend.modules.concepts.openmrs_importer import OpenMRSClient
+        from backend.modules.concepts.service import (
+            run_openmrs3_careforms_import_worker,
+            run_openmrs3_form_update_worker,
+        )
+
+        self.assertFalse(hasattr(OpenMRSClient, "authenticate"))
+        self.assertTrue(callable(getattr(OpenMRSClient, "test_connection", None)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            bundle_dir = tpath / "bundle"
+            _make_synthetic_bundle(bundle_dir)
+            snap_file = tpath / "snap.json"
+            _write_json(snap_file, _make_snapshot_json())
+            form_file = tpath / "sample.json"
+            _write_json(
+                form_file,
+                {
+                    "name": "Sample Form",
+                    "uuid": "ffffffff-5555-4555-8555-000000000001",
+                    "pages": [{"label": "P", "sections": [{"label": "S", "questions": []}]}],
+                },
+            )
+
+            ctx = MagicMock()
+            ctx.job_id = "authreg1"
+            ctx.is_canceled.return_value = False
+            ctx.artifacts = {}
+            logs = []
+            ctx.log.side_effect = logs.append
+
+            with patch.object(OpenMRSClient, "test_connection", return_value={"authenticated": True}) as mock_tc, \
+                 patch("backend.modules.concepts.openmrs3_careforms_importer.run_o3_careforms_import") as mock_cm19:
+                fake_res = MagicMock(
+                    exit_code=0, created=0, reused=0, renamed=0, failed=0,
+                    forms_created=0, forms_updated=0, forms_skipped=0,
+                    forms_published=0, forms_draft=0, missing_external=[],
+                    skipped_placeholders=0, stop_msg="", summary_text="ok",
+                )
+                mock_cm19.return_value = fake_res
+                run_openmrs3_careforms_import_worker(
+                    ctx,
+                    bundle_path=str(bundle_dir),
+                    snapshot_path=str(snap_file),
+                    apply=True,
+                    base_url="https://example.org/openmrs",
+                    username="admin",
+                    password="secret",
+                    output_dir=str(tpath / "out19"),
+                )
+                self.assertEqual(mock_tc.call_count, 1)
+                self.assertIsInstance(mock_cm19.call_args.kwargs["client"], OpenMRSClient)
+
+            with patch.object(OpenMRSClient, "test_connection", return_value={"authenticated": True}) as mock_tc2, \
+                 patch("backend.modules.concepts.openmrs3_form_updater.run_o3_form_update") as mock_cm20:
+                fake_res2 = MagicMock(
+                    exit_code=0, updated=0, unchanged=0, not_found=0, failed=0,
+                    rules_changed=0, stop_msg="", summary_text="ok",
+                )
+                mock_cm20.return_value = fake_res2
+                run_openmrs3_form_update_worker(
+                    ctx,
+                    forms_path=str(form_file),
+                    apply=True,
+                    base_url="http://localhost/openmrs",
+                    username="admin",
+                    password="secret",
+                    output_dir=str(tpath / "out20"),
+                )
+                self.assertEqual(mock_tc2.call_count, 1)
+                self.assertIsInstance(mock_cm20.call_args.kwargs["client"], OpenMRSClient)
 
 
 if __name__ == "__main__":

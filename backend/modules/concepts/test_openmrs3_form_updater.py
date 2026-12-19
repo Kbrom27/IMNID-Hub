@@ -160,8 +160,8 @@ class _FakeUpdateClient:
     def _url(self, path):
         return f"http://fake.o3{path}"
 
-    def authenticate(self):
-        return True
+    def test_connection(self):
+        return {"authenticated": True}
 
     def get(self, url, params=None, timeout=30):
         resp = MagicMock()

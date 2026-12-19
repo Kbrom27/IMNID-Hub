@@ -3744,7 +3744,7 @@ def run_openmrs3_careforms_import_worker(
         if base_url and username and password:
             try:
                 cand_client = OpenMRSClient(base_url, username, password)
-                cand_client.authenticate()
+                cand_client.test_connection()
                 client = cand_client
                 ctx.log(f"Authenticated to OpenMRS 3 REST API ({base_url}).")
             except Exception as auth_exc:
@@ -3912,7 +3912,7 @@ def run_openmrs3_form_update_worker(
             )
 
         client = OpenMRSClient(base_url, username, password)
-        client.authenticate()
+        client.test_connection()
         ctx.log(f"Authenticated to OpenMRS 3 REST API ({base_url}).")
 
         res = run_o3_form_update(
