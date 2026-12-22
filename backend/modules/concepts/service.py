@@ -1392,6 +1392,7 @@ def run_legacy21_bulk_import_worker(
     batch_size: int = 100,
     max_latency_ms: Optional[int] = None,
     add_to_obs_templates: bool = True,
+    existing_form_policy: str = "keep",
     deploy_configs_ssh: bool = True,
     ssh_host: Optional[str] = None,
     ssh_port: Optional[int] = None,
@@ -1539,6 +1540,13 @@ def run_legacy21_bulk_import_worker(
         argv.append("--check-only")
     if not add_to_obs_templates:
         argv.append("--no-obs-templates")
+    from backend.modules.concepts.bahmni_existing_forms import (
+        merge_readonly_forms_into_fc,
+        normalize_existing_form_policy,
+    )
+    eff_existing_form_policy = normalize_existing_form_policy(existing_form_policy)
+    if eff_existing_form_policy != "keep":
+        argv.extend(["--existing-form-policy", eff_existing_form_policy])
 
     if base_url:
         argv.extend(["--url", base_url])
@@ -1606,16 +1614,55 @@ def run_legacy21_bulk_import_worker(
         exit_code = bci.main(argv)
 
         config_dir = job_dest_dir / "config"
+        gen_ro_json = config_dir / "existing_forms_readonly.json"
+        gen_dash_json = config_dir / "existing_forms_dashboard_sections.json"
+
+        # If Option A ('readonly_ui') produced locked form entries, always merge the idempotent
+        # read-only UI guard into config/merged/formConditions.js (even when SSH deploy is off)
+        # so the output ZIP always contains the ready-to-deploy file.
+        def _apply_readonly_guard_to_fc(target_fc_path: Path) -> Optional[str]:
+            if not gen_ro_json.is_file():
+                return None
+            try:
+                ro_entries = json.loads(gen_ro_json.read_text(encoding="utf-8-sig"))
+                if not isinstance(ro_entries, list) or not ro_entries:
+                    return None
+                base_txt = (
+                    target_fc_path.read_text(encoding="utf-8-sig")
+                    if target_fc_path.is_file()
+                    else "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+                )
+                updated_fc, merged_list = merge_readonly_forms_into_fc(base_txt, ro_entries)
+                target_fc_path.parent.mkdir(parents=True, exist_ok=True)
+                target_fc_path.write_text(updated_fc, encoding="utf-8")
+                ctx.log(
+                    f"Injected read-only UI guard for {len(merged_list)} replaced form(s) into {target_fc_path.name} "
+                    "(Option A — forms stay published & viewable in Patient Chart)."
+                )
+                return str(target_fc_path)
+            except Exception as ro_exc:  # noqa: BLE001
+                ctx.log(f"WARNING: Could not inject read-only UI guard into formConditions.js: {ro_exc}")
+                return None
+
+        if eff_existing_form_policy == "readonly_ui" and gen_ro_json.is_file() and not (apply and mode == "api" and deploy_configs_ssh):
+            cand_local_fc = config_dir / "merged" / "formConditions.js"
+            if not cand_local_fc.is_file() and (config_dir / "formConditions.js").is_file():
+                cand_local_fc.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(config_dir / "formConditions.js", cand_local_fc)
+            _apply_readonly_guard_to_fc(cand_local_fc)
+
         # Optional live SSH clinical config merge & deploy (runs on Live Apply + API mode when enabled)
         if apply and mode == "api" and deploy_configs_ssh and exit_code != 2 and not ctx.is_canceled():
             gen_ui = config_dir / "conceptSetUI.json"
             gen_fc = config_dir / "formConditions.js"
-            if gen_ui.is_file() or gen_fc.is_file():
+            if gen_ui.is_file() or gen_fc.is_file() or gen_ro_json.is_file() or gen_dash_json.is_file():
                 from backend.modules.concepts.bahmni_config_merger import write_merged_configs
                 from backend.modules.concepts.bahmni_ssh_deployer import (
                     DEFAULT_CLINICAL_DIR,
                     DEFAULT_DOCKER_DIR,
+                    deploy_clinical_files_via_ssh,
                     deploy_configs_via_ssh,
+                    fetch_clinical_files_via_ssh,
                     fetch_configs_via_ssh,
                     is_local_windows_docker,
                     parse_ssh_host,
@@ -1718,7 +1765,7 @@ def run_legacy21_bulk_import_worker(
                             # Works across ALL platforms (CentOS, Ubuntu Docker, Windows Docker):
                             # if SSH confirmed the clinical dir has app.json but no formConditions.js yet,
                             # initialize a clean empty rules stub so skip patterns are deployed safely.
-                            if ex_app_text is not None and eff_existing_fc is None and new_fc_text:
+                            if ex_app_text is not None and eff_existing_fc is None and (new_fc_text or gen_ro_json.is_file()):
                                 eff_existing_fc = "Bahmni.ConceptSet.FormConditions.rules = {};\n"
                                 ctx.log(
                                     f"No existing formConditions.js on {platform_label} server — "
@@ -1757,11 +1804,77 @@ def run_legacy21_bulk_import_worker(
                             merged_app_p = str(cand_app) if cand_app.is_file() else None
                             merged_fc_p = str(cand_fc) if cand_fc.is_file() else None
                             merged_skip_p = str(cand_skip) if cand_skip.is_file() else None
-                            if not merged_app_p and not merged_fc_p and not merged_skip_p:
+                            if not merged_app_p and not merged_fc_p and not merged_skip_p and not gen_dash_json.is_file():
                                 ctx.log(
                                     "WARNING: Skipping SSH deploy because existing hospital configs could not be "
                                     "read (refusing to overwrite live server with unmerged files)."
                                 )
+
+                        # Option A ('readonly_ui'): append/update idempotent read-only UI guard in merged formConditions.js
+                        if eff_existing_form_policy == "readonly_ui" and gen_ro_json.is_file():
+                            ro_target_fc = (
+                                Path(merged_fc_p)
+                                if merged_fc_p
+                                else (config_dir / "merged" / "formConditions.js")
+                            )
+                            if not ro_target_fc.is_file() and ex_fc_text is not None:
+                                ro_target_fc.parent.mkdir(parents=True, exist_ok=True)
+                                ro_target_fc.write_text(ex_fc_text, encoding="utf-8")
+                            if ro_target_fc.is_file() or ex_app_text is not None:
+                                updated_ro_fc = _apply_readonly_guard_to_fc(ro_target_fc)
+                                if updated_ro_fc:
+                                    merged_fc_p = updated_ro_fc
+                            else:
+                                ctx.log(
+                                    "WARNING: Skipping read-only UI guard deploy because existing formConditions.js "
+                                    "could not be fetched from the server (saved locally in config/existing_forms_readonly.json)."
+                                )
+
+                        # Option B ('archive_dashboard'): fetch & merge read-only archived sections into dashboard.json
+                        merged_dash_p: Optional[str] = None
+                        if eff_existing_form_policy == "archive_dashboard" and gen_dash_json.is_file():
+                            try:
+                                from backend.modules.concepts.bahmni_tabular_importer import merge_dashboard_json
+
+                                dash_sections = json.loads(gen_dash_json.read_text(encoding="utf-8-sig"))
+                                if isinstance(dash_sections, dict) and dash_sections:
+                                    fetched_dash, dash_warns = fetch_clinical_files_via_ssh(
+                                        host=eff_ssh_host,
+                                        username=eff_ssh_user,
+                                        password=eff_ssh_password,
+                                        filenames=("dashboard.json",),
+                                        port=eff_ssh_port,
+                                        remote_clinical_dir=eff_ssh_remote_dir,
+                                        deployment_type=deploy_mode,
+                                        docker_container=docker_container,
+                                    )
+                                    for dw in dash_warns:
+                                        ctx.log(f"WARNING (dashboard fetch): {dw}")
+                                    ex_dash_text = fetched_dash.get("dashboard.json")
+                                    if ex_dash_text is not None:
+                                        bak_dash = config_dir / "backup" / "dashboard.json"
+                                        bak_dash.parent.mkdir(parents=True, exist_ok=True)
+                                        bak_dash.write_text(ex_dash_text, encoding="utf-8")
+                                        m_dash_txt, _, d_stats = merge_dashboard_json(
+                                            ex_dash_text,
+                                            dash_sections,
+                                            tab_placement="general",
+                                        )
+                                        m_dash_file = config_dir / "merged" / "dashboard.json"
+                                        m_dash_file.parent.mkdir(parents=True, exist_ok=True)
+                                        m_dash_file.write_text(m_dash_txt, encoding="utf-8")
+                                        merged_dash_p = str(m_dash_file)
+                                        ctx.log(
+                                            f"Merged {len(dash_sections)} archived read-only history section(s) into dashboard.json "
+                                            f"(added={d_stats.get('added', 0)}, updated={d_stats.get('updated', 0)}, unchanged={d_stats.get('unchanged', 0)})."
+                                        )
+                                    else:
+                                        ctx.log(
+                                            "WARNING: Could not read existing dashboard.json from server; "
+                                            "archived section definitions were saved in config/existing_forms_dashboard_sections.json."
+                                        )
+                            except Exception as dash_exc:  # noqa: BLE001
+                                ctx.log(f"WARNING: Could not merge archived forms into dashboard.json: {dash_exc}")
 
                         if merged_app_p or merged_fc_p or merged_skip_p:
                             # On Ethiopia MoH servers using skipLogics.json, idempotently align cross-section
@@ -1864,10 +1977,35 @@ def run_legacy21_bulk_import_worker(
                             if dep.get("fc_verification_warning"):
                                 ctx.log(f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
                                 _append_summary_line(job_dest_dir / "summary.txt", f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
-                        else:
+                        elif not merged_dash_p:
                             warn_msg = "WARNING: No merged app.json or formConditions.js available to deploy via SSH."
                             ctx.log(warn_msg)
                             _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+
+                        if merged_dash_p:
+                            try:
+                                d_dep = deploy_clinical_files_via_ssh(
+                                    host=eff_ssh_host,
+                                    username=eff_ssh_user,
+                                    password=eff_ssh_password,
+                                    files={"dashboard.json": merged_dash_p},
+                                    port=eff_ssh_port,
+                                    remote_clinical_dir=eff_ssh_remote_dir,
+                                    deployment_type=deploy_mode,
+                                    docker_container=docker_container,
+                                    verify_base_url=base_url,
+                                )
+                                ctx.artifacts["dashboard_ssh_deployment"] = d_dep
+                                d_line = (
+                                    f"SSH dashboard.json deploy [{platform_label}] succeeded on {d_dep['host']}:{d_dep['remote_clinical_dir']} "
+                                    f"| remote backup: {d_dep['remote_backup_dir']}"
+                                )
+                                ctx.log(d_line)
+                                _append_summary_line(job_dest_dir / "summary.txt", d_line)
+                            except Exception as d_exc:  # noqa: BLE001
+                                d_warn = f"WARNING: Failed deploying archived history dashboard.json via SSH: {d_exc}"
+                                ctx.log(d_warn)
+                                _append_summary_line(job_dest_dir / "summary.txt", d_warn)
                     except Exception as ssh_exc:
                         warn_msg = (
                             f"WARNING: Concepts were imported, but SSH clinical config deploy failed: {ssh_exc}. "
@@ -1878,7 +2016,9 @@ def run_legacy21_bulk_import_worker(
 
         # Artifacts discovery (reports + adapted & merged Bahmni clinical config files)
         produced_files = sorted(
-            list(job_dest_dir.glob("*.csv")) + list(job_dest_dir.glob("*.txt")),
+            list(job_dest_dir.glob("*.csv"))
+            + list(job_dest_dir.glob("*.txt"))
+            + ([job_dest_dir / "existing_forms_backup.json"] if (job_dest_dir / "existing_forms_backup.json").is_file() else []),
             key=lambda p: p.name,
         )
         config_files = (

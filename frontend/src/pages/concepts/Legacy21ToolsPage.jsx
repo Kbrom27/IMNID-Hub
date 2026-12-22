@@ -121,6 +121,7 @@ const Legacy21ToolsPage = () => {
     cm13_output_dir: '/data/exports/legacy-import',
     cm13_strict_set_check: false,
     cm13_add_to_obs_templates: true,
+    cm13_existing_form_policy: 'keep',
     cm13_deploy_configs_ssh: true,
     cm13_check_only: false,
     cm13_delay_ms: 200,
@@ -685,6 +686,7 @@ const Legacy21ToolsPage = () => {
         output_dir: inputs.cm13_output_dir || null,
         strict_set_check: Boolean(inputs.cm13_strict_set_check),
         add_to_obs_templates: Boolean(inputs.cm13_add_to_obs_templates),
+        existing_form_policy: inputs.cm13_existing_form_policy || 'keep',
         deploy_configs_ssh: Boolean(inputs.cm13_deploy_configs_ssh),
         docker_container:
           isDockerMode(inputs.cm13_deployment_type)
@@ -1517,6 +1519,41 @@ const Legacy21ToolsPage = () => {
                       )
                     }
                   />
+                </div>
+
+                {/* When a pre-existing form shares the same name */}
+                <div className="space-y-2">
+                  <FieldLabel
+                    label="When an existing form with the same name is found"
+                    tooltip="Controls what CM-13 does to pre-existing Forms 1.0 (All Observation Templates) or Form Builder (Forms 2.0) forms replaced by a differing incoming form. Identical reused forms are never locked or archived."
+                  />
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+                    <OptionCard
+                      id="cm13-existing-form-keep"
+                      title="Do nothing to existing forms"
+                      description="Default: adds the new form with the 'form' suffix and leaves existing forms untouched."
+                      checked={(inputs.cm13_existing_form_policy || 'keep') === 'keep'}
+                      onChange={() => handleInputChange('cm13_existing_form_policy', 'keep')}
+                    />
+                    <OptionCard
+                      id="cm13-existing-form-readonly-ui"
+                      title="Keep published & lock read-only (UI guard)"
+                      description="Option A: keeps old forms in All Observation Templates / Form Builder so history stays in Patient Chart, and deploys a UI guard in formConditions.js blocking new entry and edit."
+                      badge="History stays in place"
+                      badgeVariant="primary"
+                      checked={inputs.cm13_existing_form_policy === 'readonly_ui'}
+                      onChange={() => handleInputChange('cm13_existing_form_policy', 'readonly_ui')}
+                    />
+                    <OptionCard
+                      id="cm13-existing-form-archive-dashboard"
+                      title="Archive & keep history on dashboard"
+                      description="Option B: removes old Forms 1.0 from All Observation Templates (concepts stay active), retires old Forms 2.0, and adds read-only dashboard.json history widgets (with backup)."
+                      badge="No custom JS"
+                      badgeVariant="info"
+                      checked={inputs.cm13_existing_form_policy === 'archive_dashboard'}
+                      onChange={() => handleInputChange('cm13_existing_form_policy', 'archive_dashboard')}
+                    />
+                  </div>
                 </div>
 
                 <AdvancedOptionsPanel

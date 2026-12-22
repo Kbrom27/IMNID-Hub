@@ -946,6 +946,7 @@ class Legacy21BulkImportRequest(BaseModel):
     batch_size: int = 100
     max_latency_ms: Optional[int] = None
     add_to_obs_templates: bool = True
+    existing_form_policy: str = "keep"  # 'keep' | 'readonly_ui' | 'archive_dashboard'
     deploy_configs_ssh: bool = True
     ssh_host: Optional[str] = None
     ssh_port: Optional[int] = None
@@ -986,6 +987,7 @@ async def legacy21_bulk_import(
         batch_size=req.batch_size or 100,
         max_latency_ms=req.max_latency_ms,
         add_to_obs_templates=req.add_to_obs_templates,
+        existing_form_policy=req.existing_form_policy or "keep",
         deploy_configs_ssh=req.deploy_configs_ssh,
         ssh_host=req.ssh_host,
         ssh_port=req.ssh_port,

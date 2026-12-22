@@ -2806,6 +2806,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="optional local path to hospital's existing formConditions.js for merging")
     p.add_argument("--no-obs-templates", action="store_true",
                    help="skip adding imported top-level forms to 'All Observation Templates'")
+    p.add_argument("--existing-form-policy", default="keep",
+                   choices=["keep", "readonly_ui", "archive_dashboard"],
+                   help="how to handle pre-existing Forms 1.0 / Form Builder forms with matching names: "
+                        "keep (default, untouched), readonly_ui (keep published & lock UI read-only), "
+                        "or archive_dashboard (remove from templates / retire & keep history on dashboard)")
     return p
 
 
@@ -2948,6 +2953,113 @@ def main(argv: Optional[List[str]] = None) -> int:
             obs_tpl_summary = "WARNING: could not update 'All Observation Templates': %s" % obs_exc
             say(obs_tpl_summary)
 
+    # ---- handle pre-existing matching forms (Option A: readonly_ui | Option B: archive_dashboard)
+    existing_forms_summary: Optional[str] = None
+    ef_policy = getattr(args, "existing_form_policy", "keep") or "keep"
+    if ef_policy != "keep" and not stop_msg:
+        try:
+            try:
+                from backend.modules.concepts import bahmni_existing_forms as bef
+            except ImportError:
+                import bahmni_existing_forms as bef  # type: ignore[no-redef]
+            ef_policy = bef.normalize_existing_form_policy(ef_policy)
+            ef_targets = bef.collect_replaced_form_targets(
+                plan,
+                require_executed=bool(args.apply and args.mode == "api"),
+            )
+            if not ef_targets:
+                existing_forms_summary = (
+                    "Existing forms policy (%s): no differing top-level forms being replaced; nothing to lock/archive."
+                    % ef_policy
+                )
+                say(existing_forms_summary)
+            elif args.mode != "api" or api is None:
+                existing_forms_summary = (
+                    "Existing forms policy (%s): %d replaced form name(s) detected (offline/CSV mode; run in API mode to inspect live templates & Form Builder)."
+                    % (ef_policy, len(ef_targets))
+                )
+                say(existing_forms_summary)
+            else:
+                aot_obj, aot_err = find_obs_templates_concept(api, export, ALL_OBS_TEMPLATES_NAME)
+                if aot_err and aot_obj is None:
+                    say("  NOTE (existing forms): could not inspect '%s' (%s)" % (ALL_OBS_TEMPLATES_NAME, aot_err))
+                fb_forms, fb_err = bef.fetch_active_form_builder_forms(api)
+                if fb_err:
+                    say("  NOTE (existing forms): could not inspect Form Builder /form (%s)" % fb_err)
+                ef_matches = bef.find_existing_form_matches(ef_targets, aot_obj, fb_forms)
+                if not ef_matches:
+                    existing_forms_summary = (
+                        "Existing forms policy (%s): checked live 'All Observation Templates' and %d Form Builder form(s); 0 matching pre-existing forms found."
+                        % (ef_policy, len(fb_forms))
+                    )
+                    say(existing_forms_summary)
+                elif not args.apply:
+                    planned_action = "WOULD_LOCK_READONLY_UI" if ef_policy == "readonly_ui" else "WOULD_ARCHIVE_AND_DASHBOARD"
+                    ef_rows = [
+                        {
+                            "source": m.source,
+                            "existing_name": m.name,
+                            "existing_uuid": m.uuid,
+                            "replacement_name": m.replacement_name,
+                            "replacement_uuid": m.replacement_uuid,
+                            "action": planned_action,
+                            "detail": (
+                                "Keep published; lock entry/edit via formConditions.js UI guard"
+                                if ef_policy == "readonly_ui"
+                                else "Remove from All Observation Templates / retire Form Builder form & add read-only dashboard.json section"
+                            ),
+                        }
+                        for m in ef_matches
+                    ]
+                    bef.write_existing_forms_artifacts(args.out_dir, ef_policy, ef_matches, ef_rows, backup_payload=None)
+                    existing_forms_summary = (
+                        "Existing forms policy (%s, dry-run): would affect %d pre-existing form(s): %s"
+                        % (
+                            ef_policy,
+                            len(ef_matches),
+                            ", ".join("%s [%s]" % (m.name, m.source) for m in ef_matches[:10])
+                            + (" (+%d more)" % (len(ef_matches) - 10) if len(ef_matches) > 10 else ""),
+                        )
+                    )
+                    say(existing_forms_summary)
+                elif ef_policy == "readonly_ui":
+                    ef_rows = [
+                        {
+                            "source": m.source,
+                            "existing_name": m.name,
+                            "existing_uuid": m.uuid,
+                            "replacement_name": m.replacement_name,
+                            "replacement_uuid": m.replacement_uuid,
+                            "action": "LOCK_READONLY_UI",
+                            "detail": "Kept published in Patient Chart; queued for read-only UI guard in formConditions.js",
+                        }
+                        for m in ef_matches
+                    ]
+                    bef.write_existing_forms_artifacts(args.out_dir, ef_policy, ef_matches, ef_rows, backup_payload=None)
+                    existing_forms_summary = (
+                        "Existing forms policy (readonly_ui): queued %d existing form(s) for read-only UI lock "
+                        "(kept in All Observation Templates / Form Builder): %s"
+                        % (
+                            len(ef_matches),
+                            ", ".join("%s [%s]" % (m.name, m.source) for m in ef_matches[:10])
+                            + (" (+%d more)" % (len(ef_matches) - 10) if len(ef_matches) > 10 else ""),
+                        )
+                    )
+                    say(existing_forms_summary)
+                else:
+                    ef_rows, ef_backup = bef.apply_archive_existing_forms(api, aot_obj, ef_matches, say=say)
+                    bef.write_existing_forms_artifacts(args.out_dir, ef_policy, ef_matches, ef_rows, backup_payload=ef_backup)
+                    n_err = sum(1 for r in ef_rows if r.get("action") == "ERROR")
+                    n_ok = len(ef_rows) - n_err
+                    existing_forms_summary = (
+                        "Existing forms policy (archive_dashboard): archived %d form(s)%s; backup saved to existing_forms_backup.json"
+                        % (n_ok, (", %d error(s)" % n_err) if n_err else "")
+                    )
+                    say(existing_forms_summary)
+        except Exception as ef_exc:  # noqa: BLE001
+            existing_forms_summary = "WARNING: existing forms policy (%s) failed: %s" % (ef_policy, ef_exc)
+            say(existing_forms_summary)
+
     # ---- reports & adapted Bahmni clinical config files
     write_reports(plan, args.out_dir, exec_logs)
     cfg_summary: Optional[str] = None
@@ -3023,6 +3135,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     extra = list(extra_summary)
     if obs_tpl_summary:
         extra.append(obs_tpl_summary)
+    if existing_forms_summary:
+        extra.append(existing_forms_summary)
     if cfg_summary:
         extra.append(cfg_summary)
     if merge_summary:
