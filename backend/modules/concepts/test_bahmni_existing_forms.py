@@ -149,19 +149,454 @@ class TestBahmniExistingForms(unittest.TestCase):
         self.assertEqual(backup["obs_templates"]["previous_set_members"], ["keep-1", "old-mh-uuid", "new-mh-uuid"])
         self.assertEqual(backup["form_builder_forms"][0]["previous_published"], True)
 
-        # Dashboard merge produces hideEmptyDisplayControl read-only sections
-        sections = bef.build_archived_dashboard_sections(matches)
-        existing_dash = json.dumps({"general": {"sections": {"existing": {"type": "obs"}}}})
+        # Dashboard merge produces valid Bahmni 0.93 hideEmptyDisplayControl read-only sections
+        existing_dash = json.dumps({
+            "general": {
+                "sections": {
+                    "existing": {"type": "obs"},
+                    "Forms-2.0": {"type": "formsV2", "dashboardConfig": {"title": None, "maximumNoOfVisits": 1}, "formGroup": []},
+                }
+            }
+        })
+        sections = bef.build_archived_dashboard_sections(matches, existing_dashboard_text=existing_dash)
         merged_dash, _, stats = merge_dashboard_json(existing_dash, sections, tab_placement="general")
         parsed_dash = json.loads(merged_dash)
         self.assertEqual(stats["added"], 2)
         sec_vals = list(parsed_dash["general"]["sections"].values())
         obs_sec = next(s for s in sec_vals if s.get("type") == "observation")
-        fm_sec = next(s for s in sec_vals if s.get("type") == "forms")
-        self.assertEqual(obs_sec["config"]["conceptNames"], ["Maternal History"])
-        self.assertTrue(obs_sec["config"]["hideEmptyDisplayControl"])
+        fm_sec = next(s for s in sec_vals if s.get("type") == "formsV2" and s.get("formGroup"))
+        self.assertNotIn("config", obs_sec)
+        self.assertTrue(obs_sec["isObservation"])
+        self.assertTrue(obs_sec["hideEmptyDisplayControl"])
+        self.assertEqual(obs_sec["dashboardConfig"]["conceptNames"], ["Maternal History"])
+        self.assertTrue(obs_sec["dashboardConfig"]["showDetailsButton"])
+        self.assertEqual(obs_sec["dashboardConfig"]["numberOfVisits"], 10)
+        self.assertEqual(obs_sec["expandedViewConfig"]["conceptNames"], ["Maternal History"])
         self.assertEqual(fm_sec["formGroup"], ["Delivery Summary"])
         self.assertTrue(fm_sec["hideEmptyDisplayControl"])
+        self.assertIn("title", fm_sec["dashboardConfig"])
+        self.assertEqual(fm_sec["dashboardConfig"]["maximumNoOfVisits"], 10)
+
+    def test_option_b_normalize_upgrades_legacy_v285_config_schema_and_detects_form_type(self):
+        legacy_sections = {
+            "imnid_archived_obs_maternal_history_oldmh": {
+                "type": "observation",
+                "displayOrder": 900,
+                "title": "Maternal History (Archived History)",
+                "config": {
+                    "conceptNames": ["Maternal History"],
+                    "numberOfVisits": 10,
+                    "showDetailsButton": True,
+                    "hideEmptyDisplayControl": True,
+                },
+            },
+            "imnid_archived_form_delivery_summary_fbds": {
+                "type": "forms",
+                "displayOrder": 901,
+                "title": "Delivery Summary (Archived History)",
+                "formGroup": ["Delivery Summary"],
+                "dashboardConfig": {"maximumNoOfVisits": 10},
+                "hideEmptyDisplayControl": True,
+            },
+        }
+        dash_v2_react = json.dumps({"general": {"sections": {"f": {"type": "formsV2React"}}}})
+        upgraded = bef.normalize_archived_dashboard_sections(legacy_sections, existing_dashboard_text=dash_v2_react)
+        obs = upgraded["imnid_archived_obs_maternal_history_oldmh"]
+        fm = upgraded["imnid_archived_form_delivery_summary_fbds"]
+        self.assertNotIn("config", obs)
+        self.assertTrue(obs["isObservation"])
+        self.assertTrue(obs["hideEmptyDisplayControl"])
+        self.assertEqual(obs["dashboardConfig"]["conceptNames"], ["Maternal History"])
+        self.assertEqual(fm["type"], "formsV2React")
+        self.assertIsNone(fm["dashboardConfig"]["title"])
+
+    def test_extract_member_display_name_prefers_fully_specified_over_display(self):
+        member = {
+            "uuid": "m-1",
+            "display": "MH Short",
+            "names": [
+                {"name": "MH Short", "conceptNameType": "SHORT"},
+                {"name": "Maternal History", "conceptNameType": "FULLY_SPECIFIED"},
+            ],
+        }
+        self.assertEqual(bef._extract_member_display_name(member), "Maternal History")
+
+    def test_option_a_node_vm_blocks_new_entry_consultation_edit_and_dashboard_edit(self):
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        entries = [{
+            "name": "Maternal History",
+            "uuid": "old-mh-uuid",
+            "source": "obs_templates",
+            "replacement": "Maternal History form",
+        }]
+        fc_js, _ = bef.merge_readonly_forms_into_fc("", entries)
+        cc_js, cc_list = bef.merge_readonly_forms_into_custom_control_js("", entries)
+        self.assertEqual(len(cc_list), 1)
+        # Idempotency check for customControl.js
+        cc_js_2, cc_list_2 = bef.merge_readonly_forms_into_custom_control_js(cc_js, entries)
+        self.assertEqual(len(cc_list_2), 1)
+        self.assertEqual(cc_js_2.count(bef.IMNID_READONLY_START), 1)
+
+        with tempfile.TemporaryDirectory() as td:
+            fc_path = Path(td) / "fc.js"
+            cc_path = Path(td) / "cc.js"
+            harness_path = Path(td) / "harness.js"
+            fc_path.write_text(fc_js, encoding="utf-8")
+            cc_path.write_text(cc_js, encoding="utf-8")
+
+            # Syntax check both generated JS files
+            for p in (fc_path, cc_path):
+                chk = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True)
+                self.assertEqual(chk.returncode, 0, chk.stderr)
+
+            harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+// Minimal DOM implementation supporting matches, closest, querySelector, querySelectorAll, events
+function parseSimple(sel) {
+  sel = sel.trim();
+  const attrRe = /\[([^\]=~*^$|]+)(?:([*^$~|]?=)"?([^"\]]*?)"?(?:\s+i)?)?\]/g;
+  const attrs = [];
+  let stripped = sel.replace(attrRe, (_, k, op, v) => {
+    const ci = /\s+i\s*\]$/i.test(_);
+    attrs.push({ k: k.trim(), op: op || '', v: v === undefined ? null : v, ci });
+    return '';
+  });
+  const classes = [];
+  stripped = stripped.replace(/\.([a-zA-Z0-9_-]+)/g, (_, c) => { classes.push(c); return ''; });
+  let id = null;
+  stripped = stripped.replace(/#([a-zA-Z0-9_-]+)/g, (_, i) => { id = i; return ''; });
+  const tag = stripped.trim().toUpperCase() || null;
+  return { tag, id, classes, attrs };
+}
+function matchSimple(el, sel) {
+  if (!el || el.nodeType !== 1) return false;
+  const p = parseSimple(sel);
+  if (p.tag && el.tagName !== p.tag) return false;
+  if (p.id && el.id !== p.id) return false;
+  for (const c of p.classes) if (!el.classList.contains(c)) return false;
+  for (const a of p.attrs) {
+    if (!el.hasAttribute(a.k)) return false;
+    const got = String(el.getAttribute(a.k) || '');
+    if (a.op === '=') {
+      if (a.ci ? got.toLowerCase() !== a.v.toLowerCase() : got !== a.v) return false;
+    } else if (a.op === '*=') {
+      if (a.ci ? !got.toLowerCase().includes(a.v.toLowerCase()) : !got.includes(a.v)) return false;
+    }
+  }
+  return true;
+}
+function splitTopLevelCommas(raw) {
+  const parts = [];
+  let cur = '', inBracket = false, quote = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '[') { inBracket = true; cur += ch; continue; }
+    if (ch === ']') { inBracket = false; cur += ch; continue; }
+    if (ch === ',' && !inBracket) { parts.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+function splitDescendant(part) {
+  const segs = [];
+  let cur = '', inBracket = false, quote = '';
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i];
+    if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '[') { inBracket = true; cur += ch; continue; }
+    if (ch === ']') { inBracket = false; cur += ch; continue; }
+    if (/\s/.test(ch) && !inBracket) { if (cur.trim()) segs.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) segs.push(cur.trim());
+  return segs;
+}
+function matchOne(el, raw) {
+  if (!el || el.nodeType !== 1) return false;
+  return splitTopLevelCommas(raw).some(part => {
+    const segs = splitDescendant(part);
+    if (!segs.length || !matchSimple(el, segs[segs.length - 1])) return false;
+    let cur = el.parentElement;
+    for (let s = segs.length - 2; s >= 0; s--) {
+      while (cur && !matchSimple(cur, segs[s])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+}
+class El {
+  constructor(tag, attrs = {}, children = [], text = '') {
+    this.nodeType = 1;
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.children = [];
+    this.parentElement = null;
+    this.style = {};
+    this.value = attrs.value || '';
+    this.disabled = Boolean(attrs.disabled);
+    this.readOnly = Boolean(attrs.readOnly);
+    this._ownText = text;
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'disabled' || k === 'readOnly' || k === 'value') continue;
+      this.attrs[k] = String(v);
+    }
+    this.classList = {
+      contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
+    };
+    for (const ch of children) this.appendChild(ch);
+  }
+  get id() { return this.attrs.id || ''; }
+  get className() { return this.attrs.class || ''; }
+  set className(v) { this.attrs.class = String(v || ''); }
+  get textContent() {
+    if (this._ownText && this.children.length === 0) return this._ownText;
+    return this._ownText + this.children.map(c => c.textContent).join('');
+  }
+  set textContent(v) { this._ownText = String(v || ''); this.children = []; }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+  insertBefore(c, ref) {
+    c.parentElement = this;
+    const idx = this.children.indexOf(ref);
+    if (idx === -1) this.children.push(c); else this.children.splice(idx, 0, c);
+    return c;
+  }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  matches(sel) { return matchOne(this, sel); }
+  closest(sel) {
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (cur.matches(sel)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const ch of n.children) {
+        if (ch.nodeType === 1) {
+          if (matchOne(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const listeners = {};
+const winListeners = {};
+const pickerOld = new El('button', {}, [], 'Maternal History');
+const pickerNew = new El('button', {}, [], 'Maternal History form');
+const obsPicker = new El('div', { class: 'template-control' }, [pickerOld, pickerNew]);
+
+// Bahmni 0.93 sibling <form> layout for OLD locked form
+const oldExpandBtn = new El('button', { title: 'Expand All' }, [], 'Expand All');
+const oldRemoveBtn = new El('button', { title: 'Remove' }, [], '');
+const oldInput = new El('input', { value: 'Para 2' });
+const oldTextarea = new El('textarea', { value: 'Saved note' });
+const oldSelect = new El('select', {}, []);
+const oldCodedBtn = new El('button', {}, [], 'Yes');
+const oldAddMoreBtn = new El('button', {}, [], 'Add More');
+const oldEditableDiv = new El('div', { contenteditable: 'true' }, [], 'Editable');
+const oldForm = new El('form', {}, [oldInput, oldTextarea, oldSelect, oldCodedBtn, oldAddMoreBtn, oldEditableDiv]);
+const oldHeaderDiv = new El('div', { class: 'header' }, [new El('h2', {}, [], 'Maternal History'), oldExpandBtn, oldRemoveBtn]);
+const oldSection = new El('section', { class: 'obs-section' }, [oldHeaderDiv, oldForm]);
+
+// Sibling NEW replacement form must remain completely unlocked!
+const newInput = new El('input', { value: 'New entry' });
+const newCodedBtn = new El('button', {}, [], 'Yes');
+const newForm = new El('form', {}, [newInput, newCodedBtn]);
+const newHeaderDiv = new El('div', { class: 'header' }, [new El('h2', {}, [], 'Maternal History form')]);
+const newSection = new El('section', { class: 'obs-section' }, [newHeaderDiv, newForm]);
+
+// Patient Dashboard table rows with Edit + View buttons
+const dashOldEdit = new El('button', { title: 'Edit', 'ng-click': 'editForm(row)' }, [], 'Edit');
+const dashOldView = new El('button', { title: 'Details' }, [], 'View');
+const dashOldRow = new El('tr', {}, [
+  new El('td', {}, [], '12 Dec 2026'),
+  new El('td', {}, [], 'Maternal History'),
+  new El('td', {}, [dashOldEdit, dashOldView]),
+]);
+const dashNewEdit = new El('button', { title: 'Edit', 'ng-click': 'editForm(row)' }, [], 'Edit');
+const dashNewRow = new El('tr', {}, [
+  new El('td', {}, [], '22 Dec 2026'),
+  new El('td', {}, [], 'Maternal History form'),
+  new El('td', {}, [dashNewEdit]),
+]);
+const dashTable = new El('table', {}, [new El('tbody', {}, [dashOldRow, dashNewRow])]);
+const dashSection = new El('div', { class: 'dashboard-section' }, [dashTable]);
+
+const body = new El('body', {}, [obsPicker, oldSection, newSection, dashSection]);
+const docEl = new El('html', {}, [body]);
+
+const document = {
+  documentElement: docEl,
+  readyState: 'complete',
+  createElement: (tag) => new El(tag),
+  querySelectorAll: (sel) => docEl.querySelectorAll(sel),
+  querySelector: (sel) => docEl.querySelector(sel),
+  addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+};
+const window = {
+  location: {
+    pathname: '/bahmni/clinical/index.html',
+    hash: '#/default/patient/p1/dashboard/concept-set-group/observations',
+  },
+  addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+};
+
+const ctx = {
+  window,
+  document,
+  setTimeout: (fn) => { fn(); return 1; },
+  clearTimeout: () => {},
+  Date,
+  console,
+};
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
+
+// Picker assertions
+assert.strictEqual(pickerOld.getAttribute('data-imnid-locked'), 'true');
+assert.strictEqual(pickerOld.disabled, true);
+assert.strictEqual(pickerNew.getAttribute('data-imnid-locked'), null);
+assert.strictEqual(pickerNew.disabled, false);
+
+// Open saved OLD form (sibling <form>) assertions: ALL edit controls locked, values preserved, Expand usable
+assert.strictEqual(oldSection.getAttribute('data-imnid-locked-container'), 'true');
+assert.ok(oldSection.querySelector('.imnid-readonly-banner'));
+assert.strictEqual(oldInput.disabled, true);
+assert.strictEqual(oldInput.readOnly, true);
+assert.strictEqual(oldInput.value, 'Para 2');
+assert.strictEqual(oldTextarea.disabled, true);
+assert.strictEqual(oldTextarea.value, 'Saved note');
+assert.strictEqual(oldSelect.disabled, true);
+assert.strictEqual(oldCodedBtn.disabled, true);
+assert.strictEqual(oldAddMoreBtn.disabled, true);
+assert.strictEqual(oldRemoveBtn.disabled, true);
+assert.strictEqual(oldEditableDiv.getAttribute('contenteditable'), 'false');
+assert.strictEqual(oldExpandBtn.disabled, false);
+
+// Sibling NEW form ("Maternal History form") MUST stay completely unlocked
+assert.strictEqual(newSection.getAttribute('data-imnid-locked-container'), null);
+assert.strictEqual(newInput.disabled, false);
+assert.strictEqual(newCodedBtn.disabled, false);
+
+// Dashboard Edit button locked ONLY on OLD row; View stays unlocked; NEW row Edit stays unlocked
+assert.strictEqual(dashOldEdit.getAttribute('data-imnid-locked-edit'), 'true');
+assert.strictEqual(dashOldEdit.disabled, true);
+assert.strictEqual(dashOldView.disabled, false);
+assert.strictEqual(dashOldView.getAttribute('data-imnid-locked-edit'), null);
+assert.strictEqual(dashNewEdit.disabled, false);
+assert.strictEqual(dashNewEdit.getAttribute('data-imnid-locked-edit'), null);
+
+// Capture-phase click blocker stops clicks on locked Edit & locked field
+let prevented = 0, stopped = 0;
+const ev = {
+  type: 'click',
+  target: dashOldEdit,
+  preventDefault() { prevented++; },
+  stopImmediatePropagation() { stopped++; },
+};
+for (const fn of listeners.click) fn(ev);
+assert.ok(prevented >= 1 && stopped >= 1);
+
+// Also verify sibling <div> rows WITHOUT <tr>/<li> do NOT falsely lock the new form's Edit button!
+const divOldEdit = new El('button', { title: 'Edit' }, [], 'Edit');
+const divNewEdit = new El('button', { title: 'Edit' }, [], 'Edit');
+const divList = new El('div', { class: 'custom-forms-list' }, [
+  new El('div', { class: 'custom-row' }, [new El('span', { class: 'form-name' }, [], 'Maternal History'), divOldEdit]),
+  new El('div', { class: 'custom-row' }, [new El('span', { class: 'form-name' }, [], 'Maternal History form'), divNewEdit]),
+]);
+dashSection.appendChild(divList);
+
+// Also verify pure Patient Dashboard route (#/default/patient/p1/dashboard) locks Dashboard Edit
+const dashOnlyEdit = new El('button', { title: 'Edit' }, [], 'Edit');
+const dashOnlyRow = new El('tr', {}, [new El('td', {}, [], 'Maternal History'), new El('td', {}, [dashOnlyEdit])]);
+dashTable.children[0].appendChild(dashOnlyRow);
+window.location.hash = '#/default/patient/p1/dashboard';
+for (const fn of (winListeners.hashchange || [])) fn();
+assert.strictEqual(dashOnlyEdit.getAttribute('data-imnid-locked-edit'), 'true');
+assert.strictEqual(dashOnlyEdit.disabled, true);
+assert.strictEqual(divOldEdit.getAttribute('data-imnid-locked-edit'), 'true');
+assert.strictEqual(divNewEdit.getAttribute('data-imnid-locked-edit'), null);
+assert.strictEqual(divNewEdit.disabled, false);
+
+// Keyboard safety: Tab and Ctrl+C stay allowed; typing/Enter blocked on locked input
+let tabPrev = 0, copyPrev = 0, typePrev = 0;
+const tabEv = { type: 'keydown', key: 'Tab', target: oldInput, preventDefault() { tabPrev++; }, stopImmediatePropagation() {} };
+const copyEv = { type: 'keydown', key: 'c', ctrlKey: true, target: oldInput, preventDefault() { copyPrev++; }, stopImmediatePropagation() {} };
+const typeEv = { type: 'keydown', key: 'a', target: oldInput, preventDefault() { typePrev++; }, stopImmediatePropagation() {} };
+for (const fn of listeners.keydown) { fn(tabEv); fn(copyEv); fn(typeEv); }
+assert.strictEqual(tabPrev, 0);
+assert.strictEqual(copyPrev, 0);
+assert.ok(typePrev >= 1);
+
+// Now test customControl.js formsTableDirective wrapper (passes $scope/$element/$attrs; handles missing directive & string controller)
+let runFn = null;
+const invokedLocals = [];
+const directiveDef = {
+  controller: function ($scope, $element, $attrs) {
+    invokedLocals.push({ hasScope: Boolean($scope), hasElement: Boolean($element), hasAttrs: Boolean($attrs) });
+    $scope.doesUserHaveAccessToTheForm = (data, action) => !(data.blockedByHospital && action === 'edit');
+  },
+};
+const ccCtx = {
+  window: {
+    angular: {
+      module: () => ({
+        run: (arr) => { runFn = arr[arr.length - 1]; },
+      }),
+    },
+  },
+  console,
+};
+vm.runInNewContext(fs.readFileSync(process.argv[3], 'utf8'), ccCtx);
+const fakeInjector = {
+  has: (name) => name === 'formsTableDirective',
+  get: () => [directiveDef],
+  invoke: (fn, self, locals) => fn.call(self, locals.$scope, locals.$element, locals.$attrs),
+};
+runFn(fakeInjector);
+const scope = {};
+directiveDef.controller[3](scope, { el: true }, { attr: true });
+assert.deepStrictEqual(invokedLocals[0], { hasScope: true, hasElement: true, hasAttrs: true });
+assert.strictEqual(scope.doesUserHaveAccessToTheForm({ concept: { name: { name: 'Maternal History' } } }, 'edit'), false);
+assert.strictEqual(scope.doesUserHaveAccessToTheForm({ concept: { name: { name: 'Maternal History' } } }, 'view'), true);
+assert.strictEqual(scope.doesUserHaveAccessToTheForm({ concept: { name: { name: 'Maternal History form' } } }, 'edit'), true);
+assert.strictEqual(scope.doesUserHaveAccessToTheForm({ formName: 'Other', formUuid: 'old-mh-uuid' }, 'edit'), false);
+assert.strictEqual(scope.doesUserHaveAccessToTheForm({ concept: { name: { name: 'Other' } }, blockedByHospital: true }, 'edit'), false);
+
+// String-named controller must be left untouched (no crash)
+const strDirDef = { controller: 'LegacyNamedController' };
+runFn({ has: () => true, get: () => [strDirDef], invoke: () => { throw new Error('must not invoke'); } });
+assert.strictEqual(strDirDef.controller, 'LegacyNamedController');
+// Missing formsTableDirective must be a harmless no-op
+runFn({ has: () => false, get: () => { throw new Error('must not get'); } });
+console.log('NODE_VM_OK');
+"""
+            harness_path.write_text(harness, encoding="utf-8")
+            proc = subprocess.run(
+                ["node", str(harness_path), str(fc_path), str(cc_path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+            self.assertIn("NODE_VM_OK", proc.stdout)
 
     def test_bci_cli_parser_accepts_existing_form_policy_and_defaults_to_keep(self):
         parser = bci.build_parser()

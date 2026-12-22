@@ -1541,7 +1541,9 @@ def run_legacy21_bulk_import_worker(
     if not add_to_obs_templates:
         argv.append("--no-obs-templates")
     from backend.modules.concepts.bahmni_existing_forms import (
+        merge_readonly_forms_into_custom_control_js,
         merge_readonly_forms_into_fc,
+        normalize_archived_dashboard_sections,
         normalize_existing_form_policy,
     )
     eff_existing_form_policy = normalize_existing_form_policy(existing_form_policy)
@@ -1650,6 +1652,13 @@ def run_legacy21_bulk_import_worker(
                 cand_local_fc.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(config_dir / "formConditions.js", cand_local_fc)
             _apply_readonly_guard_to_fc(cand_local_fc)
+            try:
+                ro_entries_off = json.loads(gen_ro_json.read_text(encoding="utf-8-sig"))
+                if isinstance(ro_entries_off, list) and ro_entries_off:
+                    cc_snip, _ = merge_readonly_forms_into_custom_control_js("", ro_entries_off)
+                    (config_dir / "readonly_customControl_snippet.js").write_text(cc_snip, encoding="utf-8")
+            except Exception:
+                pass
 
         # Optional live SSH clinical config merge & deploy (runs on Live Apply + API mode when enabled)
         if apply and mode == "api" and deploy_configs_ssh and exit_code != 2 and not ctx.is_canceled():
@@ -1662,8 +1671,10 @@ def run_legacy21_bulk_import_worker(
                     DEFAULT_DOCKER_DIR,
                     deploy_clinical_files_via_ssh,
                     deploy_configs_via_ssh,
+                    deploy_custom_display_control_via_ssh,
                     fetch_clinical_files_via_ssh,
                     fetch_configs_via_ssh,
+                    fetch_custom_display_control_via_ssh,
                     is_local_windows_docker,
                     parse_ssh_host,
                     parse_ssh_target,
@@ -1811,6 +1822,8 @@ def run_legacy21_bulk_import_worker(
                                 )
 
                         # Option A ('readonly_ui'): append/update idempotent read-only UI guard in merged formConditions.js
+                        # and safe formsTableDirective edit guard in customDisplayControl/js/customControl.js.
+                        merged_cc_p: Optional[str] = None
                         if eff_existing_form_policy == "readonly_ui" and gen_ro_json.is_file():
                             ro_target_fc = (
                                 Path(merged_fc_p)
@@ -1829,6 +1842,91 @@ def run_legacy21_bulk_import_worker(
                                     "WARNING: Skipping read-only UI guard deploy because existing formConditions.js "
                                     "could not be fetched from the server (saved locally in config/existing_forms_readonly.json)."
                                 )
+                            try:
+                                ro_entries_cc = json.loads(gen_ro_json.read_text(encoding="utf-8-sig"))
+                                if isinstance(ro_entries_cc, list) and ro_entries_cc:
+                                    cdc_fetched, cdc_warns = fetch_custom_display_control_via_ssh(
+                                        host=eff_ssh_host,
+                                        username=eff_ssh_user,
+                                        password=eff_ssh_password,
+                                        relpaths=("js/customControl.js",),
+                                        port=eff_ssh_port,
+                                        remote_clinical_dir=eff_ssh_remote_dir,
+                                        deployment_type=deploy_mode,
+                                        docker_container=docker_container,
+                                    )
+                                    for cw in cdc_warns:
+                                        ctx.log(f"WARNING (customControl fetch): {cw}")
+                                    ex_cc_text = cdc_fetched.get("js/customControl.js")
+                                    safe_to_write_cc = ex_cc_text is not None
+                                    if not safe_to_write_cc and base_url:
+                                        # SAFETY: Never overwrite an existing hospital customControl.js if SSH fetch
+                                        # returned None due to permissions/sudo; only allow creating a new file when
+                                        # HTTP explicitly confirms 404 (absent).
+                                        try:
+                                            import ssl
+                                            import urllib.error
+                                            import urllib.parse
+                                            import urllib.request
+
+                                            p_u = urllib.parse.urlparse(base_url)
+                                            probe_url = (
+                                                f"{p_u.scheme or 'https'}://{p_u.netloc}/bahmni_config/"
+                                                "openmrs/apps/customDisplayControl/js/customControl.js"
+                                            )
+                                            req = urllib.request.Request(probe_url, method="GET")
+                                            ssl_ctx = ssl._create_unverified_context()
+                                            with urllib.request.urlopen(req, timeout=6, context=ssl_ctx) as resp:
+                                                body_txt = resp.read().decode("utf-8-sig", errors="replace")
+                                                if body_txt.strip():
+                                                    ctx.log(
+                                                        "WARNING: Skipping customControl.js deploy because an existing "
+                                                        "customControl.js is live on the server but could not be read over SSH "
+                                                        "(refusing to overwrite hospital custom display controls). "
+                                                        "formConditions.js read-only guard remains active; snippet saved locally."
+                                                    )
+                                                else:
+                                                    safe_to_write_cc = True
+                                        except urllib.error.HTTPError as he:
+                                            if he.code == 404:
+                                                safe_to_write_cc = True
+                                            else:
+                                                ctx.log(
+                                                    f"WARNING: Skipping customControl.js deploy (SSH read empty and HTTP probe returned {he.code}); "
+                                                    "snippet saved locally in config/readonly_customControl_snippet.js."
+                                                )
+                                        except Exception as pe:  # noqa: BLE001
+                                            ctx.log(
+                                                f"WARNING: Skipping customControl.js deploy (SSH read empty and HTTP probe failed: {pe}); "
+                                                "snippet saved locally in config/readonly_customControl_snippet.js."
+                                            )
+                                    elif not safe_to_write_cc:
+                                        ctx.log(
+                                            "WARNING: Skipping customControl.js deploy because existing file could not be "
+                                            "read over SSH and no server URL is available to verify absence; snippet saved locally."
+                                        )
+                                    if safe_to_write_cc:
+                                        if ex_cc_text is not None:
+                                            bak_cc = config_dir / "backup" / "customControl.js"
+                                            bak_cc.parent.mkdir(parents=True, exist_ok=True)
+                                            bak_cc.write_text(ex_cc_text, encoding="utf-8")
+                                        m_cc_txt, m_cc_list = merge_readonly_forms_into_custom_control_js(
+                                            ex_cc_text,
+                                            ro_entries_cc,
+                                        )
+                                        m_cc_file = config_dir / "merged" / "customControl.js"
+                                        m_cc_file.parent.mkdir(parents=True, exist_ok=True)
+                                        m_cc_file.write_text(m_cc_txt, encoding="utf-8")
+                                        merged_cc_p = str(m_cc_file)
+                                        ctx.log(
+                                            f"Prepared formsTableDirective edit-lock guard for {len(m_cc_list)} replaced form(s) "
+                                            f"in customControl.js ({'merged existing' if ex_cc_text is not None else 'new file'})."
+                                        )
+                                    else:
+                                        cc_snip, _ = merge_readonly_forms_into_custom_control_js("", ro_entries_cc)
+                                        (config_dir / "readonly_customControl_snippet.js").write_text(cc_snip, encoding="utf-8")
+                            except Exception as cc_exc:  # noqa: BLE001
+                                ctx.log(f"WARNING: Could not prepare customControl.js edit-lock guard: {cc_exc}")
 
                         # Option B ('archive_dashboard'): fetch & merge read-only archived sections into dashboard.json
                         merged_dash_p: Optional[str] = None
@@ -1852,6 +1950,10 @@ def run_legacy21_bulk_import_worker(
                                         ctx.log(f"WARNING (dashboard fetch): {dw}")
                                     ex_dash_text = fetched_dash.get("dashboard.json")
                                     if ex_dash_text is not None:
+                                        dash_sections = normalize_archived_dashboard_sections(
+                                            dash_sections,
+                                            existing_dashboard_text=ex_dash_text,
+                                        )
                                         bak_dash = config_dir / "backup" / "dashboard.json"
                                         bak_dash.parent.mkdir(parents=True, exist_ok=True)
                                         bak_dash.write_text(ex_dash_text, encoding="utf-8")
@@ -1977,10 +2079,35 @@ def run_legacy21_bulk_import_worker(
                             if dep.get("fc_verification_warning"):
                                 ctx.log(f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
                                 _append_summary_line(job_dest_dir / "summary.txt", f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
-                        elif not merged_dash_p:
+                        elif not merged_dash_p and not merged_cc_p:
                             warn_msg = "WARNING: No merged app.json or formConditions.js available to deploy via SSH."
                             ctx.log(warn_msg)
                             _append_summary_line(job_dest_dir / "summary.txt", warn_msg)
+
+                        if merged_cc_p:
+                            try:
+                                cc_dep = deploy_custom_display_control_via_ssh(
+                                    host=eff_ssh_host,
+                                    username=eff_ssh_user,
+                                    password=eff_ssh_password,
+                                    files={"js/customControl.js": merged_cc_p},
+                                    port=eff_ssh_port,
+                                    remote_clinical_dir=eff_ssh_remote_dir,
+                                    deployment_type=deploy_mode,
+                                    docker_container=docker_container,
+                                    verify_base_url=base_url,
+                                )
+                                ctx.artifacts["custom_control_ssh_deployment"] = cc_dep
+                                cc_line = (
+                                    f"SSH customControl.js edit-lock deploy [{platform_label}] succeeded on "
+                                    f"{cc_dep['host']}:{cc_dep['remote_custom_dir']} | remote backup: {cc_dep['remote_backup_dir']}"
+                                )
+                                ctx.log(cc_line)
+                                _append_summary_line(job_dest_dir / "summary.txt", cc_line)
+                            except Exception as cc_d_exc:  # noqa: BLE001
+                                cc_warn = f"WARNING: Failed deploying customControl.js edit-lock guard via SSH: {cc_d_exc}"
+                                ctx.log(cc_warn)
+                                _append_summary_line(job_dest_dir / "summary.txt", cc_warn)
 
                         if merged_dash_p:
                             try:
