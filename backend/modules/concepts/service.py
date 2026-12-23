@@ -3261,22 +3261,26 @@ def scan_similar_existing_forms_sync(
         )
 
     api = bci.ApiClient(eff_url, eff_user, eff_pass, insecure=True)
-    export = bci.ServerExport()
-    if export_file and str(export_file).strip():
-        ep = Path(export_file)
-        if not ep.is_file():
-            ep = _resolve_uploaded_file(export_file, "Server concept export CSV")
-        try:
-            export = bci.load_server_export(str(ep))
-        except Exception as exc:  # noqa: BLE001
-            warnings.append(f"Could not read export CSV for fast UUID lookup: {exc}")
+    try:
+        api.resolve_https_redirect()
+        export = bci.ServerExport()
+        if export_file and str(export_file).strip():
+            ep = Path(export_file)
+            if not ep.is_file():
+                ep = _resolve_uploaded_file(export_file, "Server concept export CSV")
+            try:
+                export = bci.ServerExport.load(str(ep))
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"Could not read export CSV for fast UUID lookup: {exc}")
 
-    aot_obj, aot_err = bci.find_obs_templates_concept(api, export, bci.ALL_OBS_TEMPLATES_NAME)
-    if aot_err and aot_obj is None:
-        warnings.append(f"Could not inspect '{bci.ALL_OBS_TEMPLATES_NAME}': {aot_err}")
-    fb_forms, fb_err = bef.fetch_active_form_builder_forms(api)
-    if fb_err:
-        warnings.append(f"Could not inspect Form Builder /form: {fb_err}")
+        aot_obj, aot_err = bci.find_obs_templates_concept(api, export, bci.ALL_OBS_TEMPLATES_NAME)
+        if aot_err and aot_obj is None:
+            warnings.append(f"Could not inspect '{bci.ALL_OBS_TEMPLATES_NAME}': {aot_err}")
+        fb_forms, fb_err = bef.fetch_active_form_builder_forms(api)
+        if fb_err:
+            warnings.append(f"Could not inspect Form Builder /form: {fb_err}")
+    finally:
+        api.close()
 
     classified = bef.find_similar_existing_forms(incoming_forms, aot_obj, fb_forms)
     obs_count = len((aot_obj or {}).get("setMembers") or []) if isinstance(aot_obj, dict) else 0
@@ -3373,11 +3377,15 @@ def run_legacy21_apply_existing_forms_worker(
         if not eff_url or not eff_user or not eff_pass:
             raise ValueError("Bahmni/OpenMRS server credentials are required for Archive & Dashboard mode.")
         api = bci.ApiClient(eff_url, eff_user, eff_pass, insecure=True)
-        aot_obj, aot_err = bci.find_obs_templates_concept(api, bci.ServerExport(), bci.ALL_OBS_TEMPLATES_NAME)
-        if aot_err and aot_obj is None:
-            ctx.log(f"WARNING: Could not inspect '{bci.ALL_OBS_TEMPLATES_NAME}': {aot_err}")
-        ctx.update_progress(progress=40, message="Archiving selected existing forms with backup...")
-        action_rows, backup_payload = bef.apply_archive_existing_forms(api, aot_obj, matches, say=ctx.log)
+        try:
+            api.resolve_https_redirect()
+            aot_obj, aot_err = bci.find_obs_templates_concept(api, bci.ServerExport(), bci.ALL_OBS_TEMPLATES_NAME)
+            if aot_err and aot_obj is None:
+                ctx.log(f"WARNING: Could not inspect '{bci.ALL_OBS_TEMPLATES_NAME}': {aot_err}")
+            ctx.update_progress(progress=40, message="Archiving selected existing forms with backup...")
+            action_rows, backup_payload = bef.apply_archive_existing_forms(api, aot_obj, matches, say=ctx.log)
+        finally:
+            api.close()
     else:
         for m in matches:
             action_rows.append({

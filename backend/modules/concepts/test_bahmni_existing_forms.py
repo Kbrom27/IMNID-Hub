@@ -781,6 +781,82 @@ console.log('NODE_VM_OK');
             self.assertEqual(_resolve_uploaded_path(f"[Local Folder] {d}", "Concept folder or archive"), d)
             self.assertEqual(_resolve_uploaded_path(str(z), "Concept folder or archive"), z)
 
+    def test_apiclient_insecure_passes_verify_false_and_scan_uses_server_export_load(self):
+        import os
+        from unittest.mock import patch
+        from backend.modules.concepts import service as svc
+
+        seen_calls = []
+
+        class _FakeSession:
+            def __init__(self):
+                self.auth = None
+                self.headers = {}
+                self.verify = True
+
+            def request(self, method, url, **kw):
+                seen_calls.append((method, url, kw.get("verify")))
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {"results": []}
+                resp.text = '{"results":[]}'
+                resp.headers = {}
+                resp.history = []
+                resp.url = url
+                return resp
+
+            def get(self, url, **kw):
+                seen_calls.append(("GET_PROBE", url, kw.get("verify")))
+                resp = MagicMock()
+                resp.status_code = 301
+                resp.headers = {"Location": url.replace("http://", "https://")}
+                return resp
+
+            def delete(self, url, **kw):
+                seen_calls.append(("DELETE", url, kw.get("verify")))
+
+            def close(self):
+                seen_calls.append(("CLOSE", "", None))
+
+        orig_ca = os.environ.get("REQUESTS_CA_BUNDLE")
+        os.environ["REQUESTS_CA_BUNDLE"] = "/nonexistent/ca.pem"
+        try:
+            api = bci.ApiClient("http://10.190.60.6/openmrs", "u", "p", delay_ms=0, insecure=True, session=_FakeSession())
+            api.resolve_https_redirect()
+            self.assertEqual(api.base, "https://10.190.60.6/openmrs/ws/rest/v1")
+            api.get("/form?limit=100")
+            api.close()
+        finally:
+            if orig_ca is None:
+                os.environ.pop("REQUESTS_CA_BUNDLE", None)
+            else:
+                os.environ["REQUESTS_CA_BUNDLE"] = orig_ca
+
+        self.assertIn(("GET_PROBE", "http://10.190.60.6/openmrs/ws/rest/v1/session", False), seen_calls)
+        self.assertIn(("GET", "https://10.190.60.6/openmrs/ws/rest/v1/form?limit=100", False), seen_calls)
+        self.assertIn(("DELETE", "https://10.190.60.6/openmrs/ws/rest/v1/session", False), seen_calls)
+
+        with tempfile.TemporaryDirectory() as td:
+            csv_p = Path(td) / "export.csv"
+            csv_p.write_text(
+                "EMR Concept UUID,EMR Concept Fully Specified Name,EMR Concept short name,EMR Concept ID,EMR concept Data Type,EMR Options (Answers),EMR Concept Is Set\n"
+                "aot-1,All Observation Templates,,1,N/A,,true\n",
+                encoding="utf-8",
+            )
+            fake_api = MagicMock()
+            fake_api.resolve_https_redirect = MagicMock()
+            fake_api.close = MagicMock()
+            with (
+                patch.object(svc, "get_server_connection", return_value={"base_url": "https://10.190.60.6/openmrs", "username": "u", "secret": "p"}),
+                patch.object(bci, "ApiClient", return_value=fake_api),
+                patch.object(bci, "find_obs_templates_concept", return_value=({"uuid": "aot-1", "setMembers": []}, None)),
+                patch.object(bef, "fetch_active_form_builder_forms", return_value=([], None)),
+            ):
+                out = svc.scan_similar_existing_forms_sync(export_file=str(csv_p))
+            self.assertEqual(out["warnings"], [])
+            fake_api.resolve_https_redirect.assert_called_once()
+            fake_api.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

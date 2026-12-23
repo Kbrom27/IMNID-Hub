@@ -1559,7 +1559,8 @@ class ApiClient:
         self.s = session or requests.Session()
         self.s.auth = (user, password)
         self.s.headers.update({"Accept": "application/json"})
-        if insecure:
+        self.insecure = bool(insecure)
+        if self.insecure:
             self.s.verify = False
             try:
                 import urllib3
@@ -1583,7 +1584,10 @@ class ApiClient:
         """Best-effort logout and HTTP session close so zero Tomcat sessions linger."""
         try:
             if hasattr(self.s, "delete"):
-                self.s.delete(self.base + "/session", timeout=5)
+                del_kw: Dict[str, Any] = {"timeout": 5}
+                if self.insecure:
+                    del_kw["verify"] = False
+                self.s.delete(self.base + "/session", **del_kw)
         except Exception:                        # noqa: BLE001
             pass
         try:
@@ -1645,7 +1649,10 @@ class ApiClient:
             self._wait_window()
             t0 = time.monotonic()
             try:
-                r = self.s.request(method, url, json=body, timeout=(5, 60))
+                req_kw: Dict[str, Any] = {"json": body, "timeout": (5, 60)}
+                if self.insecure:
+                    req_kw["verify"] = False
+                r = self.s.request(method, url, **req_kw)
             except (self.requests.Timeout, self.requests.ConnectionError) as exc:
                 self._note(method, None, time.monotonic() - t0, True)
                 if method == "POST":
@@ -1671,7 +1678,10 @@ class ApiClient:
                 if self.base.startswith("http://") and r.url.startswith("https://"):
                     self.base = "https://" + self.base[len("http://"):]
                 url = self.base + path
-                r = self.s.request("POST", url, json=body, timeout=(5, 60))
+                post_kw: Dict[str, Any] = {"json": body, "timeout": (5, 60)}
+                if self.insecure:
+                    post_kw["verify"] = False
+                r = self.s.request("POST", url, **post_kw)
                 lat = time.monotonic() - t0
                 try:
                     data = r.json()
@@ -1688,17 +1698,25 @@ class ApiClient:
     def post(self, path: str, body: Any) -> Resp:
         return self._request("POST", path, body=body, retries=0)       # never retried
 
-    # -- pre-flight -------------------------------------------------------------
-    def preflight(self) -> Dict[str, Dict[str, str]]:
+    def resolve_https_redirect(self) -> None:
+        """Upgrade ``self.base`` from ``http://`` to ``https://`` when the server redirects,
+        preventing Apache from double-encoding query params (``%20`` -> ``%2520``)."""
         if self.base.startswith("http://"):
             try:
-                chk = self.s.get(self.base + "/session", allow_redirects=False, timeout=10)
+                get_kw: Dict[str, Any] = {"allow_redirects": False, "timeout": 10}
+                if self.insecure:
+                    get_kw["verify"] = False
+                chk = self.s.get(self.base + "/session", **get_kw)
                 if chk.status_code in (301, 302, 307, 308):
                     loc = chk.headers.get("Location", "")
                     if loc.startswith("https://"):
                         self.base = "https://" + self.base[len("http://"):]
             except Exception:
                 pass
+
+    # -- pre-flight -------------------------------------------------------------
+    def preflight(self) -> Dict[str, Dict[str, str]]:
+        self.resolve_https_redirect()
         r = self.get("/session")
         if r.status != 200:
             raise StopRun("Pre-flight failed: GET /session returned HTTP %s" % r.status)
