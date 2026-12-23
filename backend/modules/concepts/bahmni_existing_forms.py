@@ -28,10 +28,14 @@ from __future__ import annotations
 import csv
 import dataclasses
 import datetime
+import difflib
 import json
 import os
 import re
+import shutil
+import tempfile
 import urllib.parse
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -259,6 +263,399 @@ def find_existing_form_matches(
 
     matches.sort(key=lambda x: (x.source, _norm(x.name), x.uuid))
     return matches
+
+
+# ---------------------------------------------------------------------------
+# Generic Suspected Similar-Name Form Detection (non-hardcoded clinical matcher)
+# ---------------------------------------------------------------------------
+_GENERIC_DOC_TOKENS: Set[str] = {
+    "form", "forms", "chart", "charts", "sheet", "sheets", "followup", "follow", "up",
+    "folloup", "follwup", "fup", "note", "notes", "record", "records", "template",
+    "templates", "careform", "care", "summary", "evaluation", "assessment", "management",
+    "monitoring", "report", "log", "register", "checklist", "screening", "tool", "card",
+    "flowsheet", "table", "page", "version", "ver", "v1", "v2", "v3", "v4", "new", "old",
+    "imnid", "moh", "who", "eth", "bahmni", "draft", "final", "updated", "copy", "and",
+    "of", "the", "for", "in", "to", "with", "on", "at", "by", "from",
+}
+_BROAD_CONTEXT_TOKENS: Set[str] = {
+    "maternal", "neonatal", "labour", "labor", "delivery", "baby", "newborn", "infant",
+    "patient", "clinical", "ward", "hospital", "facility", "referral", "progress",
+    "admission", "discharge", "history", "physical", "examination", "exam", "medication",
+    "pain", "intervention", "nurse", "nursing", "midwife", "doctor", "vital", "vitals",
+    "fluid", "fluids", "unit", "stage", "phase", "information", "info", "administration",
+    "adminstration", "health", "obs", "observation", "observations", "data", "status",
+    "visit", "daily", "hourly", "intake", "output", "plan",
+}
+
+
+def _tokenize_form_name(name: Any) -> List[str]:
+    normed = _norm(name)
+    cleaned = re.sub(r"[^a-z0-9]+", " ", normed)
+    return [t for t in cleaned.split() if t and len(t) >= 2]
+
+
+def _core_tokens(name: Any) -> List[str]:
+    toks = _tokenize_form_name(name)
+    return [t for t in toks if t not in _GENERIC_DOC_TOKENS]
+
+
+def _is_likely_replacement_name(imnid_name: str, existing_name: str) -> bool:
+    inorm = _norm(imnid_name)
+    enorm = _norm(existing_name)
+    if not inorm or not enorm:
+        return False
+    if enorm == f"{inorm} form":
+        return True
+    return bool(re.match(rf"^{re.escape(inorm)}\s+form\s+\d+$", enorm))
+
+
+def _tokens_match_fuzzy(a: str, b: str) -> Tuple[bool, bool]:
+    """Return ``(matched, is_exact)`` for two normalized clinical tokens."""
+    if a == b:
+        return True, True
+    la, lb = len(a), len(b)
+    if min(la, lb) >= 5 and (a in b or b in a):
+        return True, False
+    if min(la, lb) >= 6 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.74:
+        return True, False
+    if min(la, lb) >= 4 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.80:
+        return True, False
+    return False, False
+
+
+def compute_form_similarity(imnid_name: str, existing_name: str) -> Tuple[str, float, str]:
+    """Compare an incoming IMNID form name to an existing EMR form name generically.
+
+    Returns ``(tier, score, reason)`` where ``tier`` is one of:
+      - ``'exact'``: exact normalized match (score ``1.0``)
+      - ``'replacement'``: likely new IMNID replacement (``<Name> form`` / ``<Name> form N``)
+      - ``'suspected'``: strong core-token or fuzzy spelling match for human review
+      - ``'none'``: unrelated
+    """
+    inorm = _norm(imnid_name)
+    enorm = _norm(existing_name)
+    if not inorm or not enorm:
+        return "none", 0.0, ""
+    if inorm == enorm:
+        return "exact", 1.0, "Exact name match"
+    if _is_likely_replacement_name(imnid_name, existing_name):
+        return "replacement", 0.0, "Likely IMNID replacement form"
+
+    icore = _core_tokens(imnid_name)
+    ecore = _core_tokens(existing_name)
+    if not icore or not ecore:
+        ratio = difflib.SequenceMatcher(None, inorm, enorm).ratio()
+        if ratio >= 0.82:
+            return "suspected", round(ratio, 3), f"High name similarity ({int(ratio * 100)}%)"
+        return "none", 0.0, ""
+
+    matched_i: List[Tuple[str, str, bool]] = []
+    used_e: Set[int] = set()
+    for it in icore:
+        best_j = -1
+        best_exact = False
+        for j, et in enumerate(ecore):
+            if j in used_e:
+                continue
+            ok, is_ex = _tokens_match_fuzzy(it, et)
+            if ok and (best_j < 0 or (is_ex and not best_exact)):
+                best_j = j
+                best_exact = is_ex
+        if best_j >= 0:
+            used_e.add(best_j)
+            matched_i.append((it, ecore[best_j], best_exact))
+
+    # Deduplicate core term sets for set-based equality / coverage
+    iset = set(icore)
+    eset = set(ecore)
+    distinctive_matches = [
+        m for m in matched_i
+        if m[0] not in _BROAD_CONTEXT_TOKENS or m[1] not in _BROAD_CONTEXT_TOKENS
+    ]
+    core_i_str = " ".join(icore)
+    core_e_str = " ".join(ecore)
+    core_ratio = difflib.SequenceMatcher(None, core_i_str, core_e_str).ratio()
+    full_ratio = difflib.SequenceMatcher(None, inorm, enorm).ratio()
+
+    if iset == eset:
+        return "suspected", 0.94, f"Same core term(s): {', '.join(sorted(iset))}"
+
+    if matched_i:
+        cov_i = len(matched_i) / float(len(icore))
+        cov_e = len(matched_i) / float(len(ecore))
+        if distinctive_matches:
+            # e.g. 'APH chart' <-> 'APH folloup sheet', 'PROM chart' <-> 'PROM followup',
+            # 'Preeclampsia chart' <-> 'Eclampsia and Preeclampsia'
+            score = min(
+                0.92,
+                0.56
+                + 0.20 * cov_i
+                + 0.12 * cov_e
+                + (0.04 if any(ex for _, _, ex in distinctive_matches) else 0.0),
+            )
+            labels = []
+            for it, et, is_ex in matched_i[:4]:
+                labels.append(it if is_ex else f"{it}~{et}")
+            return "suspected", round(score, 3), f"Shared clinical term(s): {', '.join(labels)}"
+        # Only broad context words matched (e.g. 'maternal', 'discharge'): require >=2 matches or high ratio
+        if len(matched_i) >= 2 or core_ratio >= 0.72:
+            score = min(0.86, 0.50 + 0.22 * cov_i + 0.14 * cov_e)
+            labels = [it if is_ex else f"{it}~{et}" for it, et, is_ex in matched_i[:4]]
+            return "suspected", round(score, 3), f"Multiple shared terms: {', '.join(labels)}"
+
+    if core_ratio >= 0.74 or full_ratio >= 0.78:
+        best_r = max(core_ratio, full_ratio)
+        return "suspected", round(min(0.88, best_r), 3), f"Fuzzy spelling similarity ({int(best_r * 100)}%)"
+
+    return "none", 0.0, ""
+
+
+def extract_top_level_form_names_from_folder(folder_path: str) -> List[str]:
+    """Scan a CM-13 concept folder or ZIP archive and return unique top-level form names."""
+    p = Path(folder_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Concept folder or archive not found: {folder_path}")
+
+    temp_dir: Optional[str] = None
+    scan_root = str(p)
+    try:
+        if p.is_file() and p.suffix.lower() == ".zip":
+            temp_dir = tempfile.mkdtemp(prefix="imnid_simscan_")
+            with zipfile.ZipFile(p, "r") as zf:
+                zf.extractall(temp_dir)
+            scan_root = temp_dir
+
+        try:
+            from backend.modules.concepts import bahmni_concept_importer as bci
+        except ImportError:
+            import bahmni_concept_importer as bci  # type: ignore[no-redef]
+
+        rows = bci.scan_folder(scan_root)
+        by_file: Dict[str, List[Any]] = {}
+        by_folder: Dict[str, List[Any]] = {}
+        refsets: Dict[int, Set[str]] = {}
+        for rw in rows:
+            by_file.setdefault(rw.file, []).append(rw)
+            by_folder.setdefault(rw.folder, []).append(rw)
+            refsets[rw.order] = {bci.norm(x) for x in (getattr(rw, "refs", None) or ())}
+
+        names: List[str] = []
+        seen: Set[str] = set()
+        for rw in rows:
+            if getattr(rw, "kind", "") != "set" or getattr(rw, "is_repeatable_wrapper", False):
+                continue
+            sn = bci.norm(rw.name)
+            rset = refsets[rw.order]
+            is_child = False
+            for o in by_file.get(rw.file, ()):
+                if o is rw:
+                    continue
+                if getattr(o, "is_repeatable_wrapper", False) and bci.norm(o.name) in rset:
+                    continue
+                if sn in refsets[o.order]:
+                    if bci.norm(o.name) != sn or sn not in rset:
+                        is_child = True
+                        break
+            if not is_child:
+                cur = rw.folder
+                while cur:
+                    parent = os.path.dirname(cur)
+                    if parent == cur:
+                        break
+                    for anc in by_folder.get(parent, ()):
+                        if sn in refsets[anc.order]:
+                            is_child = True
+                            break
+                    if is_child:
+                        break
+                    cur = parent
+            if not is_child and sn and sn not in seen:
+                seen.add(sn)
+                names.append(str(rw.name).strip())
+        return names
+    finally:
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def list_all_existing_forms(
+    obs_templates_obj: Optional[dict],
+    form_builder_forms: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return compact sorted list of active existing forms from ``All Observation Templates`` and Form Builder."""
+    out: List[Dict[str, Any]] = []
+    seen: Set[Tuple[str, str]] = set()
+    if obs_templates_obj and isinstance(obs_templates_obj.get("setMembers"), list):
+        for m in obs_templates_obj["setMembers"]:
+            if not isinstance(m, dict):
+                continue
+            uid = str(m.get("uuid") or "").strip()
+            nm = _extract_member_display_name(m)
+            if not uid or not nm:
+                continue
+            sk = ("obs_templates", uid.lower())
+            if sk in seen:
+                continue
+            seen.add(sk)
+            out.append({
+                "source": "obs_templates",
+                "name": nm,
+                "uuid": uid,
+                "version": "",
+                "published": True,
+            })
+    for fm in form_builder_forms:
+        if fm.get("retired"):
+            continue
+        uid = str(fm.get("uuid") or "").strip()
+        nm = str(fm.get("name") or "").strip()
+        if not uid or not nm:
+            continue
+        sk = ("form_builder", uid.lower())
+        if sk in seen:
+            continue
+        seen.add(sk)
+        out.append({
+            "source": "form_builder",
+            "name": nm,
+            "uuid": uid,
+            "version": str(fm.get("version") or ""),
+            "published": fm.get("published") if isinstance(fm.get("published"), bool) else None,
+        })
+    out.sort(key=lambda x: (x["source"], _norm(x["name"]), x["uuid"]))
+    return out
+
+
+def find_similar_existing_forms(
+    incoming_forms: Sequence[str],
+    obs_templates_obj: Optional[dict],
+    form_builder_forms: Sequence[Dict[str, Any]],
+    max_suspected_per_form: int = 5,
+) -> Dict[str, Any]:
+    """Classify existing server forms into ``exact_matches`` and ``suspected_matches``
+    relative to incoming IMNID top-level form names (never suggesting likely replacements)."""
+    all_existing = list_all_existing_forms(obs_templates_obj, form_builder_forms)
+    exact_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    suspected_by_imnid: Dict[str, List[Dict[str, Any]]] = {}
+
+    for inc in incoming_forms:
+        inc_clean = str(inc or "").strip()
+        if not inc_clean:
+            continue
+        per_form: List[Dict[str, Any]] = []
+        for ex in all_existing:
+            tier, score, reason = compute_form_similarity(inc_clean, ex["name"])
+            if tier == "exact":
+                sk = (ex["source"], ex["uuid"].lower())
+                exact_by_key[sk] = {
+                    **ex,
+                    "existing_name": ex["name"],
+                    "existing_uuid": ex["uuid"],
+                    "imnid_form": inc_clean,
+                    "match_type": "exact",
+                    "score": score,
+                    "reason": reason,
+                }
+            elif tier == "suspected":
+                per_form.append({
+                    **ex,
+                    "existing_name": ex["name"],
+                    "existing_uuid": ex["uuid"],
+                    "imnid_form": inc_clean,
+                    "match_type": "suspected",
+                    "score": score,
+                    "reason": reason,
+                })
+        per_form.sort(key=lambda x: (-x["score"], _norm(x["name"]), x["source"]))
+        suspected_by_imnid[inc_clean] = per_form[:max(1, max_suspected_per_form)]
+
+    # Deduplicate suspected items across incoming forms (keep highest-scoring IMNID pairing)
+    suspected_best: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for _, items in suspected_by_imnid.items():
+        for it in items:
+            sk = (it["source"], it["uuid"].lower())
+            if sk in exact_by_key:
+                continue
+            prev = suspected_best.get(sk)
+            if prev is None or it["score"] > prev["score"]:
+                suspected_best[sk] = it
+
+    exact_matches = sorted(exact_by_key.values(), key=lambda x: (_norm(x["imnid_form"]), x["source"], _norm(x["name"])))
+    suspected_matches = sorted(suspected_best.values(), key=lambda x: (-x["score"], _norm(x["imnid_form"]), _norm(x["name"])))
+    return {
+        "exact_matches": exact_matches,
+        "suspected_matches": suspected_matches,
+        "all_existing_forms": all_existing,
+    }
+
+
+def parse_extra_existing_form_matches(
+    raw_items: Optional[Sequence[Dict[str, Any]]],
+    default_targets: Optional[Dict[str, Tuple[str, str, str]]] = None,
+) -> List[ExistingFormMatch]:
+    """Parse user-ticked extra/suspected existing form mappings safely."""
+    out: List[ExistingFormMatch] = []
+    seen: Set[Tuple[str, str]] = set()
+    targets = default_targets or {}
+    for item in (raw_items or []):
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source") or "obs_templates").strip().lower()
+        if source not in ("obs_templates", "form_builder"):
+            continue
+        name = str(item.get("name") or item.get("existing_name") or "").strip()
+        uid = str(item.get("uuid") or item.get("existing_uuid") or "").strip()
+        if not name or not uid:
+            continue
+        imnid_orig = str(item.get("imnid_form") or "").strip()
+        repl_name = str(item.get("replacement_name") or item.get("replacement") or "").strip()
+        repl_uuid = str(item.get("replacement_uuid") or "").strip()
+        if imnid_orig and _norm(imnid_orig) in targets:
+            _, t_repl_name, t_repl_uuid = targets[_norm(imnid_orig)]
+            if not repl_name:
+                repl_name = t_repl_name
+            if not repl_uuid:
+                repl_uuid = t_repl_uuid
+        elif not repl_name and imnid_orig:
+            repl_name = imnid_orig
+        if not repl_name:
+            repl_name = "updated IMNID form"
+        if repl_uuid and uid.lower() == repl_uuid.lower():
+            continue
+        sk = (source, uid.lower())
+        if sk in seen:
+            continue
+        seen.add(sk)
+        out.append(
+            ExistingFormMatch(
+                source=source,
+                name=name,
+                uuid=uid,
+                replacement_name=repl_name,
+                replacement_uuid=repl_uuid,
+                version=str(item.get("version") or ""),
+                published=item.get("published") if isinstance(item.get("published"), bool) else None,
+            )
+        )
+    out.sort(key=lambda x: (x.source, _norm(x.name), x.uuid))
+    return out
+
+
+def merge_existing_form_matches(
+    primary: Sequence[ExistingFormMatch],
+    extras: Sequence[ExistingFormMatch],
+) -> List[ExistingFormMatch]:
+    """Merge exact matches with user-ticked suspected matches without duplicates."""
+    merged: List[ExistingFormMatch] = []
+    seen: Set[Tuple[str, str]] = set()
+    for m in list(primary) + list(extras):
+        sk = (m.source, m.uuid.lower())
+        if sk in seen:
+            continue
+        seen.add(sk)
+        merged.append(m)
+    merged.sort(key=lambda x: (x.source, _norm(x.name), x.uuid))
+    return merged
 
 
 # ---------------------------------------------------------------------------

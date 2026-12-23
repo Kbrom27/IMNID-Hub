@@ -1393,6 +1393,7 @@ def run_legacy21_bulk_import_worker(
     max_latency_ms: Optional[int] = None,
     add_to_obs_templates: bool = True,
     existing_form_policy: str = "keep",
+    extra_existing_form_matches: Optional[List[Dict[str, Any]]] = None,
     deploy_configs_ssh: bool = True,
     ssh_host: Optional[str] = None,
     ssh_port: Optional[int] = None,
@@ -1549,6 +1550,13 @@ def run_legacy21_bulk_import_worker(
     eff_existing_form_policy = normalize_existing_form_policy(existing_form_policy)
     if eff_existing_form_policy != "keep":
         argv.extend(["--existing-form-policy", eff_existing_form_policy])
+        if extra_existing_form_matches:
+            extras_file = job_dest_dir / "extra_existing_forms_selected.json"
+            extras_file.write_text(
+                json.dumps(extra_existing_form_matches, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            argv.extend(["--extra-existing-forms-file", str(extras_file)])
 
     if base_url:
         argv.extend(["--url", base_url])
@@ -2384,6 +2392,127 @@ def run_legacy21_dd_diff_convert_worker(
 # ==============================================================================
 # Worker: Bahmni 0.93 Clinical Config Merger (CM-16)
 # ==============================================================================
+def _extract_readonly_forms_from_zip(zip_path: Path) -> List[Dict[str, str]]:
+    """Extract Option A ``config/existing_forms_readonly.json`` entries from a CM-13 result ZIP if present."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        cands = [
+            n for n in zf.namelist()
+            if not n.endswith("/") and Path(n).name == "existing_forms_readonly.json"
+        ]
+        if not cands:
+            return []
+        cands.sort(key=lambda s: (0 if s == "config/existing_forms_readonly.json" else 1, len(s)))
+        try:
+            parsed = json.loads(zf.read(cands[0]).decode("utf-8-sig", errors="replace"))
+        except ValueError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+
+
+def _prepare_safe_custom_control_js(
+    *,
+    ro_entries: List[Dict[str, str]],
+    config_dir: Path,
+    eff_ssh_host: str,
+    eff_ssh_user: str,
+    eff_ssh_password: str,
+    eff_ssh_port: int,
+    eff_ssh_remote_dir: str,
+    deploy_mode: str,
+    docker_container: Optional[str],
+    base_url: Optional[str],
+    log_fn: Any,
+) -> Optional[str]:
+    """Fetch existing ``js/customControl.js`` and safely merge Option A ``formsTableDirective`` lock.
+
+    Refuses to overwrite a live hospital ``customControl.js`` if SSH read returns ``None`` unless
+    an HTTP probe explicitly confirms ``404`` (absent). Saves ``readonly_customControl_snippet.js``
+    locally whenever live overwrite is skipped.
+    """
+    from backend.modules.concepts.bahmni_existing_forms import merge_readonly_forms_into_custom_control_js
+    from backend.modules.concepts.bahmni_ssh_deployer import fetch_custom_display_control_via_ssh
+
+    if not ro_entries:
+        return None
+    cdc_fetched, cdc_warns = fetch_custom_display_control_via_ssh(
+        host=eff_ssh_host,
+        username=eff_ssh_user,
+        password=eff_ssh_password,
+        relpaths=("js/customControl.js",),
+        port=eff_ssh_port,
+        remote_clinical_dir=eff_ssh_remote_dir,
+        deployment_type=deploy_mode,
+        docker_container=docker_container,
+    )
+    for cw in cdc_warns:
+        log_fn(f"WARNING (customControl fetch): {cw}")
+    ex_cc_text = cdc_fetched.get("js/customControl.js")
+    safe_to_write_cc = ex_cc_text is not None
+    if not safe_to_write_cc and base_url:
+        try:
+            import ssl
+            import urllib.error
+            import urllib.parse
+            import urllib.request
+
+            p_u = urllib.parse.urlparse(base_url)
+            probe_url = (
+                f"{p_u.scheme or 'https'}://{p_u.netloc}/bahmni_config/"
+                "openmrs/apps/customDisplayControl/js/customControl.js"
+            )
+            req = urllib.request.Request(probe_url, method="GET")
+            ssl_ctx = ssl._create_unverified_context()
+            with urllib.request.urlopen(req, timeout=6, context=ssl_ctx) as resp:
+                body_txt = resp.read().decode("utf-8-sig", errors="replace")
+                if body_txt.strip():
+                    log_fn(
+                        "WARNING: Skipping customControl.js deploy because an existing "
+                        "customControl.js is live on the server but could not be read over SSH "
+                        "(refusing to overwrite hospital custom display controls). "
+                        "formConditions.js read-only guard remains active; snippet saved locally."
+                    )
+                else:
+                    safe_to_write_cc = True
+        except urllib.error.HTTPError as he:
+            if he.code == 404:
+                safe_to_write_cc = True
+            else:
+                log_fn(
+                    f"WARNING: Skipping customControl.js deploy (SSH read empty and HTTP probe returned {he.code}); "
+                    "snippet saved locally in config/readonly_customControl_snippet.js."
+                )
+        except Exception as pe:  # noqa: BLE001
+            log_fn(
+                f"WARNING: Skipping customControl.js deploy (SSH read empty and HTTP probe failed: {pe}); "
+                "snippet saved locally in config/readonly_customControl_snippet.js."
+            )
+    elif not safe_to_write_cc:
+        log_fn(
+            "WARNING: Skipping customControl.js deploy because existing file could not be "
+            "read over SSH and no server URL is available to verify absence; snippet saved locally."
+        )
+
+    if safe_to_write_cc:
+        if ex_cc_text is not None:
+            bak_cc = config_dir / "backup" / "customControl.js"
+            bak_cc.parent.mkdir(parents=True, exist_ok=True)
+            bak_cc.write_text(ex_cc_text, encoding="utf-8")
+        m_cc_txt, m_cc_list = merge_readonly_forms_into_custom_control_js(ex_cc_text, ro_entries)
+        m_cc_file = config_dir / "merged" / "customControl.js"
+        m_cc_file.parent.mkdir(parents=True, exist_ok=True)
+        m_cc_file.write_text(m_cc_txt, encoding="utf-8")
+        log_fn(
+            f"Prepared formsTableDirective edit-lock guard for {len(m_cc_list)} form(s) "
+            f"in customControl.js ({'merged existing' if ex_cc_text is not None else 'new file'})."
+        )
+        return str(m_cc_file)
+
+    cc_snip, _ = merge_readonly_forms_into_custom_control_js("", ro_entries)
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "readonly_customControl_snippet.js").write_text(cc_snip, encoding="utf-8")
+    return None
+
+
 def _extract_imnid_configs_from_zip(zip_path: Path) -> tuple[Optional[str], Optional[str]]:
     """Extract adapted `conceptSetUI.json` and `formConditions.js` from a CM-13 result ZIP."""
     ui_text: Optional[str] = None
@@ -2473,11 +2602,13 @@ def run_legacy21_config_merge_worker(
         ctx.update_progress(progress=15, message="Reading generated IMNID config files...")
         new_ui_text: Optional[str] = None
         new_fc_text: Optional[str] = None
+        carried_readonly_entries: List[Dict[str, str]] = []
 
         if generated_zip_file and str(generated_zip_file).strip():
             resolved_zip = _resolve_uploaded_file(generated_zip_file, "CM-13 Result ZIP")
             ctx.log(f"Extracting generated configs from archive: {resolved_zip.name}")
             new_ui_text, new_fc_text = _extract_imnid_configs_from_zip(resolved_zip)
+            carried_readonly_entries = _extract_readonly_forms_from_zip(resolved_zip)
 
         if generated_ui_file and str(generated_ui_file).strip():
             resolved_ui = _resolve_uploaded_file(generated_ui_file, "Generated conceptSetUI.json")
@@ -2488,6 +2619,10 @@ def run_legacy21_config_merge_worker(
             resolved_fc = _resolve_uploaded_file(generated_fc_file, "Generated formConditions.js")
             ctx.log(f"Loaded generated formConditions.js: {resolved_fc.name}")
             new_fc_text = resolved_fc.read_text(encoding="utf-8-sig")
+            from backend.modules.concepts.bahmni_existing_forms import extract_readonly_forms_entries
+            fc_ro = extract_readonly_forms_entries(new_fc_text)
+            if fc_ro:
+                carried_readonly_entries = carried_readonly_entries + fc_ro
 
         if not new_ui_text and not new_fc_text:
             raise ValueError(
@@ -2706,6 +2841,31 @@ def run_legacy21_config_merge_worker(
 
         ctx.log(m_res.summary_line())
 
+        # Carry over Option A read-only UI guard entries from CM-13 ZIP / generated formConditions.js
+        # (CM-16's _extract_imnid_rules_expr only extracts FormConditions.rules, so re-inject cleanly).
+        if carried_readonly_entries:
+            from backend.modules.concepts.bahmni_existing_forms import (
+                merge_readonly_forms_into_custom_control_js,
+                merge_readonly_forms_into_fc,
+            )
+            ro_target_p = Path(m_res.merged_fc_path) if m_res.merged_fc_path else (job_dest_dir / "merged" / "formConditions.js")
+            base_ro_txt = (
+                ro_target_p.read_text(encoding="utf-8-sig")
+                if ro_target_p.is_file()
+                else "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+            )
+            updated_ro_fc, merged_ro_list = merge_readonly_forms_into_fc(base_ro_txt, carried_readonly_entries)
+            ro_target_p.parent.mkdir(parents=True, exist_ok=True)
+            ro_target_p.write_text(updated_ro_fc, encoding="utf-8")
+            m_res.merged_fc_path = str(ro_target_p)
+            carried_readonly_entries = merged_ro_list
+            cc_snip_txt, _ = merge_readonly_forms_into_custom_control_js("", carried_readonly_entries)
+            (job_dest_dir / "readonly_customControl_snippet.js").write_text(cc_snip_txt, encoding="utf-8")
+            ctx.log(
+                f"Carried over Option A read-only UI guard for {len(carried_readonly_entries)} form(s) "
+                "into merged formConditions.js."
+            )
+
         # Optional live SSH deployment (works in both SSH mode and HTTPS Live mode when enabled)
         if ssh_deploy and source_mode in ("ssh", "live"):
             if source_mode == "live":
@@ -2912,6 +3072,41 @@ def run_legacy21_config_merge_worker(
                     ctx.log(f"NOTE (Docker): {dep['persistence_warning']}")
                 if dep.get("fc_verification_warning"):
                     ctx.log(f"WARNING (Skip Patterns): {dep['fc_verification_warning']}")
+                if carried_readonly_entries:
+                    try:
+                        from backend.modules.concepts.bahmni_ssh_deployer import deploy_custom_display_control_via_ssh
+                        merged_cc_p = _prepare_safe_custom_control_js(
+                            ro_entries=carried_readonly_entries,
+                            config_dir=job_dest_dir,
+                            eff_ssh_host=resolved_ssh_host,
+                            eff_ssh_user=resolved_ssh_user,
+                            eff_ssh_password=resolved_ssh_password,
+                            eff_ssh_port=resolved_ssh_port,
+                            eff_ssh_remote_dir=resolved_remote_dir,
+                            deploy_mode=deploy_mode,
+                            docker_container=docker_container,
+                            base_url=resolved_base_url or base_url or saved_rest_url or None,
+                            log_fn=ctx.log,
+                        )
+                        if merged_cc_p:
+                            cc_dep = deploy_custom_display_control_via_ssh(
+                                host=resolved_ssh_host,
+                                username=resolved_ssh_user,
+                                password=resolved_ssh_password,
+                                files={"js/customControl.js": merged_cc_p},
+                                port=resolved_ssh_port,
+                                remote_clinical_dir=resolved_remote_dir,
+                                deployment_type=deploy_mode,
+                                docker_container=docker_container,
+                                verify_base_url=resolved_base_url or base_url or saved_rest_url or None,
+                            )
+                            ctx.artifacts["custom_control_ssh_deployment"] = cc_dep
+                            ctx.log(
+                                f"SSH customControl.js edit-lock deploy [{platform_label}] succeeded on "
+                                f"{cc_dep['host']}:{cc_dep['remote_custom_dir']}"
+                            )
+                    except Exception as cc_exc:  # noqa: BLE001
+                        ctx.log(f"WARNING: Could not deploy carried-over customControl.js edit-lock guard: {cc_exc}")
         elif source_mode == "ssh":
             ctx.log("SSH Dry-Run complete: remote server was NOT modified. Enable 'Deploy via SSH' to apply.")
 
@@ -3010,6 +3205,344 @@ def run_legacy21_config_merge_worker(
         ctx.add_error(err_msg)
         ctx.message = err_msg
         ctx.status = "failed"
+
+
+# ==============================================================================
+# Helpers: Suspected Similar Forms Scan & Standalone Apply (already-integrated EMRs)
+# ==============================================================================
+def scan_similar_existing_forms_sync(
+    *,
+    folder: Optional[str] = None,
+    export_file: Optional[str] = None,
+    server_type: Optional[str] = "bahmni",
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read-only scan comparing incoming CM-13 form names to live ``All Observation Templates``
+    and active Form Builder ``/form`` entries (exact + generic fuzzy/token suspected matches)."""
+    from backend.modules.concepts import bahmni_concept_importer as bci
+    from backend.modules.concepts import bahmni_existing_forms as bef
+
+    warnings: List[str] = []
+    incoming_forms: List[str] = []
+    if folder and str(folder).strip():
+        resolved_folder = str(_resolve_uploaded_file(folder, "Concept folder or archive"))
+        incoming_forms = bef.extract_top_level_form_names_from_folder(resolved_folder)
+
+    conn = get_server_connection(server_type or "bahmni") or get_server_connection("bahmni")
+    eff_url = normalize_container_url((base_url or "").strip() or (conn.get("base_url") if conn else "") or "")
+    eff_user = (username or "").strip() or (conn.get("username") if conn else "") or ""
+    eff_pass = (password or "").strip() or (conn.get("secret") if conn else "") or ""
+    if not eff_url or not eff_user or not eff_pass:
+        raise ValueError(
+            "Bahmni/OpenMRS server URL, username, and password are required to scan existing forms "
+            "(configure in Settings & Connections)."
+        )
+
+    api = bci.ApiClient(eff_url, eff_user, eff_pass, insecure=True)
+    export = bci.ServerExport()
+    if export_file and str(export_file).strip():
+        ep = Path(export_file)
+        if not ep.is_file():
+            ep = _resolve_uploaded_file(export_file, "Server concept export CSV")
+        try:
+            export = bci.load_server_export(str(ep))
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"Could not read export CSV for fast UUID lookup: {exc}")
+
+    aot_obj, aot_err = bci.find_obs_templates_concept(api, export, bci.ALL_OBS_TEMPLATES_NAME)
+    if aot_err and aot_obj is None:
+        warnings.append(f"Could not inspect '{bci.ALL_OBS_TEMPLATES_NAME}': {aot_err}")
+    fb_forms, fb_err = bef.fetch_active_form_builder_forms(api)
+    if fb_err:
+        warnings.append(f"Could not inspect Form Builder /form: {fb_err}")
+
+    classified = bef.find_similar_existing_forms(incoming_forms, aot_obj, fb_forms)
+    obs_count = len((aot_obj or {}).get("setMembers") or []) if isinstance(aot_obj, dict) else 0
+    return {
+        "incoming_forms": incoming_forms,
+        "exact_matches": classified["exact_matches"],
+        "suspected_matches": classified["suspected_matches"],
+        "all_existing_forms": classified["all_existing_forms"],
+        "obs_templates_count": obs_count,
+        "form_builder_count": len(fb_forms),
+        "warnings": warnings,
+    }
+
+
+def run_legacy21_apply_existing_forms_worker(
+    ctx: JobContext,
+    policy: str = "readonly_ui",
+    selected_forms: Optional[List[Dict[str, Any]]] = None,
+    server_type: Optional[str] = "bahmni",
+    deployment_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    output_dir: Optional[str] = None,
+    deploy_configs_ssh: bool = True,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
+    ssh_remote_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+):
+    """Apply Option A (``readonly_ui``) or Option B (``archive_dashboard``) directly to
+    user-selected existing EMR forms WITHOUT importing concepts or creating duplicates."""
+    from backend.modules.concepts import bahmni_concept_importer as bci
+    from backend.modules.concepts import bahmni_existing_forms as bef
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        DEFAULT_DOCKER_DIR,
+        deploy_clinical_files_via_ssh,
+        deploy_configs_via_ssh,
+        deploy_custom_display_control_via_ssh,
+        fetch_clinical_files_via_ssh,
+        fetch_configs_via_ssh,
+        is_local_windows_docker,
+        normalize_deployment_type,
+        parse_ssh_target,
+        sanitize_remote_dir_for_mode,
+    )
+    from backend.modules.concepts.bahmni_tabular_importer import merge_dashboard_json
+
+    eff_policy = bef.normalize_existing_form_policy(policy)
+    if eff_policy == "keep":
+        raise ValueError("Choose Option A (readonly_ui) or Option B (archive_dashboard) to apply to existing forms.")
+
+    matches = bef.parse_extra_existing_form_matches(selected_forms or [])
+    if not matches:
+        raise ValueError("No existing forms selected. Scan and tick at least one form first.")
+
+    job_dest_dir = settings.exports_dir / f"legacy21_existing_forms_{ctx.job_id}"
+    config_dir = job_dest_dir / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    user_out_path = _resolve_user_output_dir(output_dir, ctx)
+
+    saved_ssh = get_server_connection("bahmni_ssh")
+    deploy_mode = normalize_deployment_type(
+        deployment_type,
+        ssh_url=(ssh_host or (saved_ssh.get("base_url") if saved_ssh else "")),
+        remote_dir=ssh_remote_dir,
+    )
+    is_docker_mode = deploy_mode in ("docker", "windows_docker")
+    platform_label = (
+        "Windows Docker"
+        if deploy_mode == "windows_docker"
+        else ("Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal")
+    )
+    eff_default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
+    default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
+
+    conn = get_server_connection(server_type or "bahmni") or get_server_connection("bahmni")
+    eff_url = normalize_container_url((base_url or "").strip() or (conn.get("base_url") if conn else "") or "")
+    eff_user = (username or "").strip() or (conn.get("username") if conn else "") or ""
+    eff_pass = (password or "").strip() or (conn.get("secret") if conn else "") or ""
+
+    ctx.log(
+        f"Starting standalone existing-forms update ({eff_policy}, {len(matches)} selected form(s), "
+        f"NO concept import / NO duplicates, {platform_label})..."
+    )
+    ctx.update_progress(progress=15, message=f"Preparing {len(matches)} selected existing form(s)...")
+
+    action_rows: List[Dict[str, str]] = []
+    backup_payload: Optional[Dict[str, Any]] = None
+    if eff_policy == "archive_dashboard":
+        if not eff_url or not eff_user or not eff_pass:
+            raise ValueError("Bahmni/OpenMRS server credentials are required for Archive & Dashboard mode.")
+        api = bci.ApiClient(eff_url, eff_user, eff_pass, insecure=True)
+        aot_obj, aot_err = bci.find_obs_templates_concept(api, bci.ServerExport(), bci.ALL_OBS_TEMPLATES_NAME)
+        if aot_err and aot_obj is None:
+            ctx.log(f"WARNING: Could not inspect '{bci.ALL_OBS_TEMPLATES_NAME}': {aot_err}")
+        ctx.update_progress(progress=40, message="Archiving selected existing forms with backup...")
+        action_rows, backup_payload = bef.apply_archive_existing_forms(api, aot_obj, matches, say=ctx.log)
+    else:
+        for m in matches:
+            action_rows.append({
+                "source": m.source,
+                "existing_name": m.name,
+                "existing_uuid": m.uuid,
+                "replacement_name": m.replacement_name,
+                "replacement_uuid": m.replacement_uuid,
+                "action": "LOCK_READONLY_UI",
+                "detail": "Kept published in Patient Chart; queued for read-only UI guard",
+            })
+
+    bef.write_existing_forms_artifacts(str(job_dest_dir), eff_policy, matches, action_rows, backup_payload=backup_payload)
+
+    if deploy_configs_ssh:
+        eff_ssh_host, saved_port, saved_rdir = parse_ssh_target(
+            ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+            fallback_url=eff_url or None,
+            default_dir=eff_default_dir,
+        )
+        eff_ssh_port = int(ssh_port or saved_port or 22)
+        eff_ssh_remote_dir = sanitize_remote_dir_for_mode(
+            (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir,
+            deploy_mode,
+            default_dir=eff_default_dir,
+        )
+        eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
+        eff_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+        local_win = is_local_windows_docker(
+            eff_ssh_host,
+            deploy_mode,
+            ssh_url=ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+            remote_dir=eff_ssh_remote_dir,
+        )
+        if not eff_ssh_host or (not eff_ssh_password and not local_win):
+            ctx.log("WARNING: SSH credentials not configured; generated config files were saved locally only.")
+        elif eff_policy == "readonly_ui":
+            ctx.update_progress(progress=65, message="Fetching & merging formConditions.js + customControl.js...")
+            _, ex_fc_text, ssh_warns = fetch_configs_via_ssh(
+                host=eff_ssh_host,
+                username=eff_ssh_user,
+                password=eff_ssh_password,
+                port=eff_ssh_port,
+                remote_clinical_dir=eff_ssh_remote_dir,
+                deployment_type=deploy_mode,
+                docker_container=docker_container,
+            )
+            for sw in ssh_warns:
+                ctx.log(f"WARNING (SSH fetch): {sw}")
+            ro_entries = [m.to_readonly_entry() for m in matches]
+            if ex_fc_text is not None:
+                bak_fc = config_dir / "backup" / "formConditions.js"
+                bak_fc.parent.mkdir(parents=True, exist_ok=True)
+                bak_fc.write_text(ex_fc_text, encoding="utf-8")
+            updated_fc, merged_list = bef.merge_readonly_forms_into_fc(ex_fc_text or "Bahmni.ConceptSet.FormConditions.rules = {};\n", ro_entries)
+            merged_fc_p = config_dir / "merged" / "formConditions.js"
+            merged_fc_p.parent.mkdir(parents=True, exist_ok=True)
+            merged_fc_p.write_text(updated_fc, encoding="utf-8")
+            if ex_fc_text is not None:
+                dep = deploy_configs_via_ssh(
+                    host=eff_ssh_host,
+                    username=eff_ssh_user,
+                    password=eff_ssh_password,
+                    merged_app_path=None,
+                    merged_fc_path=str(merged_fc_p),
+                    port=eff_ssh_port,
+                    remote_clinical_dir=eff_ssh_remote_dir,
+                    deployment_type=deploy_mode,
+                    docker_container=docker_container,
+                    verify_base_url=eff_url or None,
+                )
+                ctx.artifacts["ssh_deployment"] = dep
+                ctx.log(
+                    f"Deployed read-only UI guard for {len(merged_list)} form(s) into formConditions.js "
+                    f"| remote backup: {dep['remote_backup_dir']}"
+                )
+            else:
+                ctx.log(
+                    "WARNING: Could not read existing formConditions.js over SSH; refused to overwrite live file. "
+                    "Merged guard saved locally in config/merged/formConditions.js."
+                )
+            merged_cc_p = _prepare_safe_custom_control_js(
+                ro_entries=ro_entries,
+                config_dir=config_dir,
+                eff_ssh_host=eff_ssh_host,
+                eff_ssh_user=eff_ssh_user,
+                eff_ssh_password=eff_ssh_password,
+                eff_ssh_port=eff_ssh_port,
+                eff_ssh_remote_dir=eff_ssh_remote_dir,
+                deploy_mode=deploy_mode,
+                docker_container=docker_container,
+                base_url=eff_url or None,
+                log_fn=ctx.log,
+            )
+            if merged_cc_p:
+                cc_dep = deploy_custom_display_control_via_ssh(
+                    host=eff_ssh_host,
+                    username=eff_ssh_user,
+                    password=eff_ssh_password,
+                    files={"js/customControl.js": merged_cc_p},
+                    port=eff_ssh_port,
+                    remote_clinical_dir=eff_ssh_remote_dir,
+                    deployment_type=deploy_mode,
+                    docker_container=docker_container,
+                    verify_base_url=eff_url or None,
+                )
+                ctx.artifacts["custom_control_ssh_deployment"] = cc_dep
+                ctx.log(
+                    f"Deployed formsTableDirective edit-lock guard to customControl.js | "
+                    f"remote backup: {cc_dep['remote_backup_dir']}"
+                )
+        else:
+            ctx.update_progress(progress=65, message="Fetching & merging archived history into dashboard.json...")
+            fetched_dash, dash_warns = fetch_clinical_files_via_ssh(
+                host=eff_ssh_host,
+                username=eff_ssh_user,
+                password=eff_ssh_password,
+                filenames=("dashboard.json",),
+                port=eff_ssh_port,
+                remote_clinical_dir=eff_ssh_remote_dir,
+                deployment_type=deploy_mode,
+                docker_container=docker_container,
+            )
+            for dw in dash_warns:
+                ctx.log(f"WARNING (dashboard fetch): {dw}")
+            ex_dash_text = fetched_dash.get("dashboard.json")
+            if ex_dash_text is not None:
+                bak_dash = config_dir / "backup" / "dashboard.json"
+                bak_dash.parent.mkdir(parents=True, exist_ok=True)
+                bak_dash.write_text(ex_dash_text, encoding="utf-8")
+                sections = bef.build_archived_dashboard_sections(matches, existing_dashboard_text=ex_dash_text)
+                m_dash_txt, _, d_stats = merge_dashboard_json(ex_dash_text, sections, tab_placement="general")
+                m_dash_file = config_dir / "merged" / "dashboard.json"
+                m_dash_file.parent.mkdir(parents=True, exist_ok=True)
+                m_dash_file.write_text(m_dash_txt, encoding="utf-8")
+                d_dep = deploy_clinical_files_via_ssh(
+                    host=eff_ssh_host,
+                    username=eff_ssh_user,
+                    password=eff_ssh_password,
+                    files={"dashboard.json": str(m_dash_file)},
+                    port=eff_ssh_port,
+                    remote_clinical_dir=eff_ssh_remote_dir,
+                    deployment_type=deploy_mode,
+                    docker_container=docker_container,
+                    verify_base_url=eff_url or None,
+                )
+                ctx.artifacts["dashboard_ssh_deployment"] = d_dep
+                ctx.log(
+                    f"Deployed {len(sections)} archived history section(s) to dashboard.json "
+                    f"(added={d_stats.get('added', 0)}, updated={d_stats.get('updated', 0)}) | "
+                    f"remote backup: {d_dep['remote_backup_dir']}"
+                )
+            else:
+                ctx.log(
+                    "WARNING: Could not read existing dashboard.json over SSH; "
+                    "archived section definitions saved in config/existing_forms_dashboard_sections.json."
+                )
+    elif eff_policy == "readonly_ui":
+        ro_entries = [m.to_readonly_entry() for m in matches]
+        fc_txt, _ = bef.merge_readonly_forms_into_fc("Bahmni.ConceptSet.FormConditions.rules = {};\n", ro_entries)
+        (config_dir / "merged").mkdir(parents=True, exist_ok=True)
+        (config_dir / "merged" / "formConditions.js").write_text(fc_txt, encoding="utf-8")
+        cc_snip, _ = bef.merge_readonly_forms_into_custom_control_js("", ro_entries)
+        (config_dir / "readonly_customControl_snippet.js").write_text(cc_snip, encoding="utf-8")
+
+    zip_name = f"legacy21_existing_forms_{ctx.job_id}.zip"
+    zip_path = settings.exports_dir / zip_name
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(job_dest_dir.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(job_dest_dir))
+    output_files = [zip_name]
+    if user_out_path:
+        try:
+            user_out_path.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(zip_path, user_out_path / zip_name)
+        except Exception as exc:  # noqa: BLE001
+            ctx.log(f"WARNING: Could not copy ZIP to {user_out_path}: {exc}")
+
+    ctx.artifacts["output_files"] = output_files
+    ctx.set_result_file(str(zip_path), download_name=zip_name)
+    ctx.update_progress(
+        progress=100,
+        message=f"Applied '{eff_policy}' to {len(matches)} selected existing form(s) (no concepts imported).",
+    )
 
 
 # ==============================================================================

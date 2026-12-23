@@ -36,6 +36,7 @@ from backend.modules.concepts.service import (
     run_generate_enhanced_schemas_worker,
     run_generate_schemas_worker,
     run_import_form_schemas_worker,
+    run_legacy21_apply_existing_forms_worker,
     run_legacy21_bulk_import_worker,
     run_legacy21_config_merge_worker,
     run_legacy21_convert_worker,
@@ -46,6 +47,7 @@ from backend.modules.concepts.service import (
     run_openmrs3_careforms_import_worker,
     run_openmrs3_form_update_worker,
     run_openmrs3_tabular_import_worker,
+    scan_similar_existing_forms_sync,
 )
 from backend.modules.concepts.openmrs_importer import check_concept_classes
 from backend.modules.concepts.openmrs_set_exporter import search_concept_sets
@@ -947,6 +949,7 @@ class Legacy21BulkImportRequest(BaseModel):
     max_latency_ms: Optional[int] = None
     add_to_obs_templates: bool = True
     existing_form_policy: str = "keep"  # 'keep' | 'readonly_ui' | 'archive_dashboard'
+    extra_existing_form_matches: Optional[List[Dict[str, Any]]] = None
     deploy_configs_ssh: bool = True
     ssh_host: Optional[str] = None
     ssh_port: Optional[int] = None
@@ -988,6 +991,90 @@ async def legacy21_bulk_import(
         max_latency_ms=req.max_latency_ms,
         add_to_obs_templates=req.add_to_obs_templates,
         existing_form_policy=req.existing_form_policy or "keep",
+        extra_existing_form_matches=req.extra_existing_form_matches,
+        deploy_configs_ssh=req.deploy_configs_ssh,
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
+        ssh_remote_dir=req.ssh_remote_dir,
+        docker_container=req.docker_container,
+    )
+    return {"status": "submitted", "job_id": job_id}
+
+
+class Legacy21SimilarFormsScanRequest(BaseModel):
+    folder: Optional[str] = None
+    export_file: Optional[str] = None
+    server_type: Optional[str] = "bahmni"
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+
+
+@router.post("/legacy-21/similar-forms-scan")
+@router.post("/legacy-similar-forms-scan")
+async def legacy21_similar_forms_scan(
+    req: Legacy21SimilarFormsScanRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    try:
+        return scan_similar_existing_forms_sync(
+            folder=req.folder,
+            export_file=req.export_file,
+            server_type=req.server_type or "bahmni",
+            base_url=req.base_url,
+            username=req.username,
+            password=req.password,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Could not scan existing forms: {exc}")
+
+
+class Legacy21ApplyExistingFormsRequest(BaseModel):
+    policy: str = "readonly_ui"  # 'readonly_ui' | 'archive_dashboard'
+    selected_forms: List[Dict[str, Any]] = Field(default_factory=list)
+    server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = None
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    output_dir: Optional[str] = None
+    deploy_configs_ssh: bool = True
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    docker_container: Optional[str] = None
+
+
+@router.post("/legacy-21/apply-existing-forms")
+@router.post("/legacy-apply-existing-forms")
+async def legacy21_apply_existing_forms(
+    req: Legacy21ApplyExistingFormsRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not req.selected_forms:
+        raise HTTPException(
+            status_code=400,
+            detail="Please scan and tick at least one existing form first.",
+        )
+    job_id = _start_concept_job(
+        "legacy21_apply_existing_forms",
+        run_legacy21_apply_existing_forms_worker,
+        policy=req.policy or "readonly_ui",
+        selected_forms=req.selected_forms,
+        server_type=req.server_type or "bahmni",
+        deployment_type=req.deployment_type,
+        base_url=req.base_url,
+        username=req.username,
+        password=req.password,
+        output_dir=req.output_dir,
         deploy_configs_ssh=req.deploy_configs_ssh,
         ssh_host=req.ssh_host,
         ssh_port=req.ssh_port,

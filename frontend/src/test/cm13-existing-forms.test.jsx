@@ -114,4 +114,71 @@ describe('CM-13 Existing Forms 3-Option Policy', () => {
     });
     expect(submittedPayloads[0].existing_form_policy).toBe('archive_dashboard');
   });
+
+  it('scans exact and suspected similar forms, passes ticked extras to CM-13, and supports apply-only', async () => {
+    const applyOnlyPayloads = [];
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/concepts/legacy-similar-forms-scan') && opts.method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            incoming_forms: ['Maternal History', 'APH chart'],
+            exact_matches: [
+              { source: 'obs_templates', name: 'Maternal History', existing_name: 'Maternal History', uuid: 'old-mh', existing_uuid: 'old-mh', imnid_form: 'Maternal History', score: 1, reason: 'Exact name match' },
+            ],
+            suspected_matches: [
+              { source: 'obs_templates', name: 'APH folloup sheet', existing_name: 'APH folloup sheet', uuid: 'old-aph', existing_uuid: 'old-aph', imnid_form: 'APH chart', score: 0.94, reason: 'Same core term(s): aph' },
+            ],
+            all_existing_forms: [
+              { source: 'obs_templates', name: 'Maternal History', uuid: 'old-mh' },
+              { source: 'obs_templates', name: 'APH folloup sheet', uuid: 'old-aph' },
+            ],
+            warnings: [],
+          }),
+        };
+      }
+      if (u.includes('/api/concepts/legacy-bulk-import') && opts.method === 'POST') {
+        submittedPayloads.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ status: 'submitted', job_id: 'cm13_job_2' }) };
+      }
+      if (u.includes('/api/concepts/legacy-apply-existing-forms') && opts.method === 'POST') {
+        applyOnlyPayloads.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ status: 'submitted', job_id: 'apply_only_1' }) };
+      }
+      if (u.includes('/api/connections')) return { ok: true, json: async () => ({ connections: [] }) };
+      if (u.includes('/api/jobs')) return { ok: true, json: async () => ({ jobs: [] }) };
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/concepts/legacy']}>
+        <Legacy21ToolsPage />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /CM-13/i }));
+    fireEvent.click(screen.getByLabelText(/Keep published & lock read-only/i));
+    fireEvent.click(screen.getByRole('button', { name: /Scan Existing & Similar Forms/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('APH folloup sheet')).toBeInTheDocument();
+    });
+
+    const mhBox = screen.getByLabelText(/Maternal History/i);
+    const aphBox = screen.getByLabelText(/APH folloup sheet/i);
+    expect(mhBox).toBeChecked();
+    expect(aphBox).not.toBeChecked();
+
+    // Tick suspected similar form and verify Apply to Selected Only (2)
+    fireEvent.click(aphBox);
+    expect(aphBox).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /Apply to Selected Only \(2\)/i }));
+    await waitFor(() => {
+      expect(applyOnlyPayloads.length).toBe(1);
+    });
+    expect(applyOnlyPayloads[0].policy).toBe('readonly_ui');
+    expect(applyOnlyPayloads[0].selected_forms.map((f) => f.uuid).sort()).toEqual(['old-aph', 'old-mh']);
+  });
 });

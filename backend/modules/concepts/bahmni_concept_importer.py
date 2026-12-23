@@ -2811,6 +2811,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="how to handle pre-existing Forms 1.0 / Form Builder forms with matching names: "
                         "keep (default, untouched), readonly_ui (keep published & lock UI read-only), "
                         "or archive_dashboard (remove from templates / retire & keep history on dashboard)")
+    p.add_argument("--extra-existing-forms-file",
+                   help="optional JSON file of user-confirmed suspected similar existing forms to lock/archive "
+                        "under --existing-form-policy")
     return p
 
 
@@ -2967,7 +2970,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 plan,
                 require_executed=bool(args.apply and args.mode == "api"),
             )
-            if not ef_targets:
+            ef_extra_raw: List[Dict[str, Any]] = []
+            ef_extra_path = getattr(args, "extra_existing_forms_file", None)
+            if ef_extra_path and os.path.isfile(ef_extra_path):
+                with open(ef_extra_path, "r", encoding="utf-8-sig") as _ef_fh:
+                    _parsed_ef = json.load(_ef_fh)
+                    if isinstance(_parsed_ef, list):
+                        ef_extra_raw = _parsed_ef
+            ef_extras = bef.parse_extra_existing_form_matches(ef_extra_raw, default_targets=ef_targets)
+            if not ef_targets and not ef_extras:
                 existing_forms_summary = (
                     "Existing forms policy (%s): no differing top-level forms being replaced; nothing to lock/archive."
                     % ef_policy
@@ -2986,7 +2997,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 fb_forms, fb_err = bef.fetch_active_form_builder_forms(api)
                 if fb_err:
                     say("  NOTE (existing forms): could not inspect Form Builder /form (%s)" % fb_err)
-                ef_matches = bef.find_existing_form_matches(ef_targets, aot_obj, fb_forms)
+                ef_exact = bef.find_existing_form_matches(ef_targets, aot_obj, fb_forms) if ef_targets else []
+                ef_matches = bef.merge_existing_form_matches(ef_exact, ef_extras)
+                if ef_extras:
+                    say("  Included %d user-confirmed similar existing form(s) under policy '%s'." % (len(ef_extras), ef_policy))
                 if not ef_matches:
                     existing_forms_summary = (
                         "Existing forms policy (%s): checked live 'All Observation Templates' and %d Form Builder form(s); 0 matching pre-existing forms found."

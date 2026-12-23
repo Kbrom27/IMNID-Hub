@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon, RotateCcw } from 'lucide-react';
+import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon, RotateCcw, Search } from 'lucide-react';
 import {
   PageHeader,
   Card,
@@ -53,6 +53,10 @@ const Legacy21ToolsPage = () => {
   const [savedBahmniConn, setSavedBahmniConn] = useState(null);
   const [showSshOverride, setShowSshOverride] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
+  const [simScanning, setSimScanning] = useState(false);
+  const [simScanResult, setSimScanResult] = useState(null);
+  const [simSelectedKeys, setSimSelectedKeys] = useState({});
+  const [simSearchQuery, setSimSearchQuery] = useState('');
 
   const eventSourceRef = useRef(null);
   const autoSavedOutputJobsRef = useRef(new Set());
@@ -629,6 +633,100 @@ const Legacy21ToolsPage = () => {
     isStreaming ||
     ['queued', 'running', 'pending', 'in_progress'].includes(jobState?.status);
 
+  const simFormKey = (item) => `${item.source || 'obs_templates'}|${String(item.uuid || item.existing_uuid || '').toLowerCase()}`;
+
+  const getAllSelectedSimForms = (includeExact = true) => {
+    if (!simScanResult) return [];
+    const byKey = new Map();
+    const exactKeySet = new Set((simScanResult.exact_matches || []).map(simFormKey));
+    const pool = [
+      ...(simScanResult.exact_matches || []),
+      ...(simScanResult.suspected_matches || []),
+      ...(simScanResult.all_existing_forms || []),
+    ];
+    for (const item of pool) {
+      const k = simFormKey(item);
+      if (!simSelectedKeys[k]) continue;
+      if (!includeExact && exactKeySet.has(k)) continue;
+      if (!byKey.has(k)) {
+        byKey.set(k, {
+          source: item.source,
+          name: item.name || item.existing_name,
+          uuid: item.uuid || item.existing_uuid,
+          version: item.version || '',
+          published: typeof item.published === 'boolean' ? item.published : null,
+          imnid_form: item.imnid_form || '',
+          replacement_name: item.imnid_form || '',
+        });
+      }
+    }
+    return Array.from(byKey.values());
+  };
+
+  const handleScanSimilarForms = async () => {
+    setSimScanning(true);
+    try {
+      const res = await fetch('/api/concepts/legacy-similar-forms-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({
+          folder: inputs.cm13_folder || null,
+          export_file: inputs.cm13_export_file || null,
+          server_type: inputs.cm13_server_type || 'bahmni',
+          base_url: inputs.cm13_base_url?.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data?.detail || 'Failed scanning existing forms on server.', 'error');
+        return;
+      }
+      setSimScanResult(data);
+      const nextSel = {};
+      for (const ex of data.exact_matches || []) {
+        nextSel[simFormKey(ex)] = true;
+      }
+      setSimSelectedKeys(nextSel);
+      setSimSearchQuery('');
+      const warnSuffix = data.warnings?.length ? ` (${data.warnings.length} warning(s))` : '';
+      showToast(
+        `Scanned server: ${data.exact_matches?.length || 0} exact match(es), ${data.suspected_matches?.length || 0} suspected similar form(s) across ${(data.all_existing_forms || []).length} active forms${warnSuffix}.`,
+        data.warnings?.length ? 'warning' : 'success'
+      );
+    } catch (err) {
+      showToast(`Failed scanning existing forms: ${err.message}`, 'error');
+    } finally {
+      setSimScanning(false);
+    }
+  };
+
+  const handleApplyExistingFormsOnly = () => {
+    const policy = inputs.cm13_existing_form_policy || 'keep';
+    if (policy === 'keep') {
+      showToast('Select Option A (Read-only UI) or Option B (Archive & Dashboard) first.', 'warning');
+      return;
+    }
+    const chosen = getAllSelectedSimForms(true);
+    if (!chosen.length) {
+      showToast('Scan and tick at least one existing form first.', 'warning');
+      return;
+    }
+    submitJob('/api/concepts/legacy-apply-existing-forms', {
+      policy,
+      selected_forms: chosen,
+      server_type: inputs.cm13_server_type || 'bahmni',
+      deployment_type: inputs.cm13_deployment_type || 'centos',
+      base_url: inputs.cm13_base_url?.trim() || null,
+      output_dir: inputs.cm13_output_dir || null,
+      deploy_configs_ssh: Boolean(inputs.cm13_deploy_configs_ssh),
+      docker_container:
+        isDockerMode(inputs.cm13_deployment_type)
+          ? inputs.cm13_docker_container?.trim() || null
+          : null,
+      ssh_remote_dir: inputs.cm13_ssh_remote_dir?.trim() || null,
+    });
+  };
+
   const handleRun = async () => {
     if (selectedToolId === 'cm11_legacy_export') {
       if (
@@ -687,6 +785,10 @@ const Legacy21ToolsPage = () => {
         strict_set_check: Boolean(inputs.cm13_strict_set_check),
         add_to_obs_templates: Boolean(inputs.cm13_add_to_obs_templates),
         existing_form_policy: inputs.cm13_existing_form_policy || 'keep',
+        extra_existing_form_matches:
+          (inputs.cm13_existing_form_policy || 'keep') !== 'keep' && simScanResult
+            ? getAllSelectedSimForms(false)
+            : [],
         deploy_configs_ssh: Boolean(inputs.cm13_deploy_configs_ssh),
         docker_container:
           isDockerMode(inputs.cm13_deployment_type)
@@ -1554,6 +1656,197 @@ const Legacy21ToolsPage = () => {
                       onChange={() => handleInputChange('cm13_existing_form_policy', 'archive_dashboard')}
                     />
                   </div>
+
+                  {/* Suspected similar-name forms scanner & checklist + standalone apply for already-integrated EMRs */}
+                  {(inputs.cm13_existing_form_policy || 'keep') !== 'keep' && (
+                    <div className="mt-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/60 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                            Review Exact &amp; Suspected Similar Forms
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                            Scans live <code>All Observation Templates</code> &amp; Form Builder forms for exact and fuzzy-similar names (e.g., <em>APH chart</em> ↔ <em>APH folloup sheet</em>). Tick only the forms that should be treated as duplicates.
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={handleScanSimilarForms}
+                            disabled={simScanning || isRunning}
+                            icon={<Search className="w-3.5 h-3.5" />}
+                          >
+                            {simScanning ? 'Scanning…' : 'Scan Existing & Similar Forms'}
+                          </Button>
+                          {simScanResult && (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              onClick={handleApplyExistingFormsOnly}
+                              disabled={isViewer || getAllSelectedSimForms(true).length === 0 || isRunning}
+                              title="For hospitals that already integrated IMNID forms: applies Option A or Option B to ticked forms without importing concepts or creating duplicates."
+                            >
+                              Apply to Selected Only ({getAllSelectedSimForms(true).length})
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {simScanResult && (
+                        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-700/80">
+                          {(simScanResult.warnings || []).map((w, i) => (
+                            <div key={i} className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5">
+                              {w}
+                            </div>
+                          ))}
+
+                          {/* Exact matches */}
+                          {(simScanResult.exact_matches || []).length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                                Exact Matches ({simScanResult.exact_matches.length}) — pre-selected
+                              </div>
+                              <div className="max-h-40 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+                                {simScanResult.exact_matches.map((m) => {
+                                  const k = simFormKey(m);
+                                  return (
+                                    <label key={k} className="flex items-center gap-2.5 px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(simSelectedKeys[k])}
+                                        onChange={(e) => setSimSelectedKeys((prev) => ({ ...prev, [k]: e.target.checked }))}
+                                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                                      />
+                                      <span className="font-semibold text-slate-900 dark:text-slate-100">{m.existing_name}</span>
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800">
+                                        {m.source === 'obs_templates' ? 'Obs Templates' : 'Form Builder'}
+                                      </span>
+                                      <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-auto truncate">
+                                        ↔ {m.imnid_form}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Suspected similar matches */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                                Suspected Similar Names ({(simScanResult.suspected_matches || []).length}) — review &amp; tick
+                              </div>
+                              {(simScanResult.suspected_matches || []).length > 0 && (
+                                <div className="flex items-center gap-2 text-[11px]">
+                                  <button
+                                    type="button"
+                                    className="text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                    onClick={() => {
+                                      setSimSelectedKeys((prev) => {
+                                        const next = { ...prev };
+                                        for (const m of simScanResult.suspected_matches || []) next[simFormKey(m)] = true;
+                                        return next;
+                                      });
+                                    }}
+                                  >
+                                    Select all suspected
+                                  </button>
+                                  <span className="text-slate-300 dark:text-slate-700">|</span>
+                                  <button
+                                    type="button"
+                                    className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                                    onClick={() => {
+                                      setSimSelectedKeys((prev) => {
+                                        const next = { ...prev };
+                                        for (const m of simScanResult.suspected_matches || []) delete next[simFormKey(m)];
+                                        return next;
+                                      });
+                                    }}
+                                  >
+                                    Clear suspected
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            {(simScanResult.suspected_matches || []).length === 0 ? (
+                              <div className="text-xs text-slate-500 dark:text-slate-400 px-2 py-1">
+                                No suspected fuzzy matches found{inputs.cm13_folder ? '' : ' (upload/select a CM-13 folder first, or search below)'}.
+                              </div>
+                            ) : (
+                              <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-amber-200/80 dark:border-amber-800/60 bg-white dark:bg-slate-950">
+                                {simScanResult.suspected_matches.map((m) => {
+                                  const k = simFormKey(m);
+                                  return (
+                                    <label key={k} className="flex items-start gap-2.5 px-3 py-2 text-xs cursor-pointer hover:bg-amber-50/40 dark:hover:bg-amber-950/20">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(simSelectedKeys[k])}
+                                        onChange={(e) => setSimSelectedKeys((prev) => ({ ...prev, [k]: e.target.checked }))}
+                                        className="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-semibold text-slate-900 dark:text-slate-100">{m.existing_name}</span>
+                                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                            {m.source === 'obs_templates' ? 'Obs Templates' : 'Form Builder'}
+                                          </span>
+                                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200/70 dark:border-amber-800/50">
+                                            {Math.round((m.score || 0) * 100)}%
+                                          </span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                          Suspected match for <strong>{m.imnid_form}</strong> — {m.reason}
+                                        </div>
+                                      </div>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Search any other existing EMR form manually */}
+                          <div className="space-y-1.5">
+                            <input
+                              type="text"
+                              value={simSearchQuery}
+                              onChange={(e) => setSimSearchQuery(e.target.value)}
+                              placeholder="Search any other existing EMR form to include manually…"
+                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                            />
+                            {simSearchQuery.trim().length > 0 && (
+                              <div className="max-h-40 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+                                {(simScanResult.all_existing_forms || [])
+                                  .filter((f) => f.name.toLowerCase().includes(simSearchQuery.trim().toLowerCase()))
+                                  .slice(0, 25)
+                                  .map((m) => {
+                                    const k = simFormKey(m);
+                                    return (
+                                      <label key={k} className="flex items-center gap-2.5 px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(simSelectedKeys[k])}
+                                          onChange={(e) => setSimSelectedKeys((prev) => ({ ...prev, [k]: e.target.checked }))}
+                                          className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                                        />
+                                        <span className="text-slate-900 dark:text-slate-100">{m.name}</span>
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 ml-auto">
+                                          {m.source === 'obs_templates' ? 'Obs Templates' : 'Form Builder'}
+                                        </span>
+                                      </label>
+                                    );
+                                  })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <AdvancedOptionsPanel

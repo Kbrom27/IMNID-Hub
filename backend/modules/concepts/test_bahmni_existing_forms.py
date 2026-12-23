@@ -635,6 +635,138 @@ console.log('NODE_VM_OK');
         self.assertEqual([f["uuid"] for f in forms], ["f1", "f2"])
         self.assertEqual(len(calls), 2)
 
+    def test_generic_similarity_matcher_and_extra_merge(self):
+        # Examples from user + unrelated hospital forms (zero hardcoded disease names)
+        for imnid, existing, expected_tier in [
+            ("APH chart", "APH folloup sheet", "suspected"),
+            ("PROM chart", "PROM followup", "suspected"),
+            ("Preeclampsia chart", "Eclampsia and Preeclampsia", "suspected"),
+            ("Triage Form", "Triage Assessment Sheet", "suspected"),
+            ("Diabetic Intake", "Diabetes Followup Sheet", "suspected"),
+            ("Maternal History", "Maternal History", "exact"),
+            ("Maternal History", "Maternal History form", "replacement"),
+            ("Maternal History", "Maternal History form 2", "replacement"),
+            ("Kick chart", "PROM chart", "none"),
+            ("Maternal History", "Maternal Discharge Summary", "none"),
+        ]:
+            tier, score, reason = bef.compute_form_similarity(imnid, existing)
+            self.assertEqual(tier, expected_tier, f"{imnid!r} vs {existing!r}: got {(tier, score, reason)}")
+
+        aot = {
+            "uuid": "aot-uuid",
+            "setMembers": [
+                {"uuid": "ex-aph", "display": "APH folloup sheet"},
+                {"uuid": "ex-pre", "display": "Eclampsia and Preeclampsia"},
+                {"uuid": "ex-mh-old", "display": "Maternal History"},
+                {"uuid": "ex-mh-new", "display": "Maternal History form"},
+                {"uuid": "ex-other", "display": "Dental Consultation"},
+            ],
+        }
+        fb = [
+            {"uuid": "fb-prom", "name": "PROM followup", "version": "1", "published": True, "retired": False},
+        ]
+        res = bef.find_similar_existing_forms(
+            ["APH chart", "PROM chart", "Preeclampsia chart", "Maternal History"],
+            aot,
+            fb,
+        )
+        self.assertEqual([m["existing_name"] for m in res["exact_matches"]], ["Maternal History"])
+        sus_names = {m["existing_name"] for m in res["suspected_matches"]}
+        self.assertEqual(sus_names, {"APH folloup sheet", "Eclampsia and Preeclampsia", "PROM followup"})
+        self.assertNotIn("Maternal History form", sus_names)
+        self.assertNotIn("Dental Consultation", sus_names)
+        self.assertEqual(len(res["all_existing_forms"]), 6)
+
+        # User ticks APH folloup sheet & PROM followup; merge avoids duplicates and skips replacement UUID
+        extras = bef.parse_extra_existing_form_matches(
+            [
+                {"source": "obs_templates", "name": "APH folloup sheet", "uuid": "ex-aph", "imnid_form": "APH chart"},
+                {"source": "form_builder", "name": "PROM followup", "uuid": "fb-prom", "imnid_form": "PROM chart"},
+                {"source": "obs_templates", "name": "Maternal History", "uuid": "ex-mh-old", "imnid_form": "Maternal History"},
+                {"source": "obs_templates", "name": "Maternal History form", "uuid": "ex-mh-new", "replacement_uuid": "ex-mh-new"},
+            ],
+            default_targets={"aph chart": ("APH chart", "APH chart form", "new-aph-uuid")},
+        )
+        self.assertEqual([e.name for e in extras], ["PROM followup", "APH folloup sheet", "Maternal History"])
+        aph_extra = next(e for e in extras if e.uuid == "ex-aph")
+        self.assertEqual(aph_extra.replacement_name, "APH chart form")
+        primary = [bef.ExistingFormMatch("obs_templates", "Maternal History", "ex-mh-old", "Maternal History form", "ex-mh-new")]
+        merged = bef.merge_existing_form_matches(primary, extras)
+        self.assertEqual([m.uuid for m in merged], ["fb-prom", "ex-aph", "ex-mh-old"])
+
+    def test_cli_accepts_extra_existing_forms_file_and_cm16_zip_readonly_extractor(self):
+        import zipfile
+        from backend.modules.concepts.service import _extract_readonly_forms_from_zip
+
+        parser = bci.build_parser()
+        args = parser.parse_args([
+            "--export", "e.csv",
+            "--folder", "f",
+            "--existing-form-policy", "readonly_ui",
+            "--extra-existing-forms-file", "extras.json",
+        ])
+        self.assertEqual(args.extra_existing_forms_file, "extras.json")
+
+        with tempfile.TemporaryDirectory() as td:
+            zp_with = Path(td) / "with_ro.zip"
+            with zipfile.ZipFile(zp_with, "w") as zf:
+                zf.writestr("config/existing_forms_readonly.json", json.dumps([
+                    {"name": "APH folloup sheet", "uuid": "ex-aph", "source": "obs_templates", "replacement": "APH chart"}
+                ]))
+            zp_without = Path(td) / "without_ro.zip"
+            with zipfile.ZipFile(zp_without, "w") as zf:
+                zf.writestr("config/formConditions.js", "Bahmni.ConceptSet.FormConditions.rules = {};\n")
+
+            got_with = _extract_readonly_forms_from_zip(zp_with)
+            self.assertEqual(len(got_with), 1)
+            self.assertEqual(got_with[0]["name"], "APH folloup sheet")
+            self.assertEqual(_extract_readonly_forms_from_zip(zp_without), [])
+
+    def test_apply_existing_forms_worker_readonly_offline_writes_guard_and_snippet(self):
+        import zipfile
+        from unittest.mock import patch
+        from backend.core.config import settings
+        from backend.modules.concepts import service as svc
+
+        with tempfile.TemporaryDirectory() as td:
+            orig_data = settings.DATA_DIR
+            settings.DATA_DIR = td
+            try:
+                fake_ctx = MagicMock()
+                fake_ctx.job_id = "test_ef_1"
+                fake_ctx.artifacts = {}
+                fake_ctx.logs = []
+                fake_ctx.log = lambda msg: fake_ctx.logs.append(msg)
+                result_paths = {}
+                fake_ctx.set_result_file = lambda p, download_name="": result_paths.update({"p": p, "name": download_name})
+
+                with self.assertRaises(ValueError):
+                    svc.run_legacy21_apply_existing_forms_worker(fake_ctx, policy="keep", selected_forms=[{"source": "obs_templates", "name": "X", "uuid": "u1"}])
+
+                with patch.object(svc, "get_server_connection", return_value=None):
+                    svc.run_legacy21_apply_existing_forms_worker(
+                        fake_ctx,
+                        policy="readonly_ui",
+                        selected_forms=[
+                            {"source": "obs_templates", "name": "APH folloup sheet", "uuid": "ex-aph", "imnid_form": "APH chart"},
+                            {"source": "form_builder", "name": "PROM followup", "uuid": "fb-prom", "imnid_form": "PROM chart"},
+                        ],
+                        deploy_configs_ssh=False,
+                    )
+                zp = Path(result_paths["p"])
+                self.assertTrue(zp.is_file())
+                with zipfile.ZipFile(zp, "r") as zf:
+                    names = set(zf.namelist())
+                    self.assertIn("config/merged/formConditions.js", names)
+                    self.assertIn("config/readonly_customControl_snippet.js", names)
+                    self.assertIn("existing_forms_action_report.csv", names)
+                    fc_txt = zf.read("config/merged/formConditions.js").decode("utf-8")
+                    self.assertIn(bef.IMNID_READONLY_START, fc_txt)
+                    self.assertIn("APH folloup sheet", fc_txt)
+                    self.assertIn("PROM followup", fc_txt)
+            finally:
+                settings.DATA_DIR = orig_data
+
 
 if __name__ == "__main__":
     unittest.main()
