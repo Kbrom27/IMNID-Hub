@@ -767,6 +767,20 @@ console.log('NODE_VM_OK');
             finally:
                 settings.DATA_DIR = orig_data
 
+    def test_resolve_uploaded_path_accepts_directory_local_prefix_and_zip(self):
+        import zipfile
+        from backend.modules.concepts.service import _resolve_uploaded_path
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "IMNID concepts for Primary and General Hospitals"
+            d.mkdir()
+            z = Path(td) / "bundle.zip"
+            with zipfile.ZipFile(z, "w") as zf:
+                zf.writestr("a.txt", "ok")
+            self.assertEqual(_resolve_uploaded_path(str(d), "Concept folder or archive"), d)
+            self.assertEqual(_resolve_uploaded_path(f"[Local Folder] {d}", "Concept folder or archive"), d)
+            self.assertEqual(_resolve_uploaded_path(str(z), "Concept folder or archive"), z)
+
 
 if __name__ == "__main__":
     unittest.main()

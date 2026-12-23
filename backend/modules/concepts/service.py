@@ -2327,6 +2327,26 @@ def _resolve_uploaded_file(raw_path: str, label: str) -> Path:
     raise ValueError(f"{label} not found: {raw}")
 
 
+def _resolve_uploaded_path(raw_path: str, label: str) -> Path:
+    """Resolve an uploaded directory or file/ZIP path (handles ``[Local Folder]`` prefix)."""
+    raw = str(raw_path or "").strip()
+    if raw.startswith("[Local Folder]"):
+        raw = raw[len("[Local Folder]"):].strip()
+    if not raw:
+        raise ValueError(f"{label} is required.")
+    candidate = Path(raw)
+    if candidate.exists():
+        return candidate
+    for cand in [
+        settings.uploads_dir / raw,
+        settings.exports_dir / raw,
+        Path(raw).resolve(),
+    ]:
+        if cand.exists():
+            return cand
+    raise ValueError(f"{label} not found: {raw}")
+
+
 def run_legacy21_dd_diff_convert_worker(
     ctx: JobContext,
     dd_file: str,
@@ -3227,7 +3247,7 @@ def scan_similar_existing_forms_sync(
     warnings: List[str] = []
     incoming_forms: List[str] = []
     if folder and str(folder).strip():
-        resolved_folder = str(_resolve_uploaded_file(folder, "Concept folder or archive"))
+        resolved_folder = str(_resolve_uploaded_path(folder, "Concept folder or archive"))
         incoming_forms = bef.extract_top_level_form_names_from_folder(resolved_folder)
 
     conn = get_server_connection(server_type or "bahmni") or get_server_connection("bahmni")
