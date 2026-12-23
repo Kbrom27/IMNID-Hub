@@ -738,7 +738,7 @@ console.log('NODE_VM_OK');
                 fake_ctx.logs = []
                 fake_ctx.log = lambda msg: fake_ctx.logs.append(msg)
                 result_paths = {}
-                fake_ctx.set_result_file = lambda p, download_name="": result_paths.update({"p": p, "name": download_name})
+                fake_ctx.set_result_file = lambda file_path: result_paths.update({"p": file_path})
 
                 with self.assertRaises(ValueError):
                     svc.run_legacy21_apply_existing_forms_worker(fake_ctx, policy="keep", selected_forms=[{"source": "obs_templates", "name": "X", "uuid": "u1"}])

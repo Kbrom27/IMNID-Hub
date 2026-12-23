@@ -3558,7 +3558,7 @@ def run_legacy21_apply_existing_forms_worker(
             ctx.log(f"WARNING: Could not copy ZIP to {user_out_path}: {exc}")
 
     ctx.artifacts["output_files"] = output_files
-    ctx.set_result_file(str(zip_path), download_name=zip_name)
+    ctx.set_result_file(str(zip_path))
     ctx.update_progress(
         progress=100,
         message=f"Applied '{eff_policy}' to {len(matches)} selected existing form(s) (no concepts imported).",
