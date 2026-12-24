@@ -45,11 +45,28 @@ function formatPanelText(val, fallback = '') {
   return String(val);
 }
 
-function deriveExecutionStages(title, status, progress, message, logs) {
-  const ctxText = `${title || ''} ${message || ''} ${(logs || []).slice(-10).join(' ')}`.toLowerCase();
+function deriveExecutionStages(title, status, progress, message, logs, moduleName) {
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const headText = safeLogs.slice(0, 5).join(' ').toLowerCase();
+  const tailText = safeLogs.slice(-10).join(' ').toLowerCase();
+  const ctxText = `${title || ''} ${message || ''} ${tailText}`.toLowerCase();
+  const explicitModMatch = headText.match(/started job [a-z0-9_-]+ \(([^:)\s]+)/);
+  const jobMod = String(moduleName || (explicitModMatch ? explicitModMatch[1] : '')).trim().toLowerCase();
+
   let labels = ['Prepare', 'Execute', 'Finalize'];
-  if (/interop|openmrs|bahmni|sync/.test(ctxText)) {
+  let stageKind = 'generic';
+  if (jobMod === 'interop_o3_export' || jobMod === 'interop_bahmni_export') {
+    labels = ['Connect EMR', 'Extract Visits', 'Write Output'];
+    stageKind = 'interop_export';
+  } else if (jobMod === 'interop_o3_transform' || jobMod === 'interop_bahmni_transform') {
+    labels = ['Read Export', 'Transform & Map', 'Write Output'];
+    stageKind = 'interop_transform';
+  } else if (jobMod === 'interop_o3_import' || jobMod === 'interop_bahmni_import') {
+    labels = ['Connect DHIS2', 'Validate Payloads', 'Push to DHIS2'];
+    stageKind = 'interop_import';
+  } else if (/interop|openmrs|bahmni|sync/.test(jobMod || ctxText)) {
     labels = ['Extract EMR', 'Transform & Map', 'Push to DHIS2'];
+    stageKind = 'interop_sync';
   } else if (/hmis|report|register/.test(ctxText)) {
     labels = ['Extract Cases', 'Compute Tallies', 'Build Workbook'];
   } else if (/redcap|nid|concept/.test(ctxText)) {
@@ -59,6 +76,15 @@ function deriveExecutionStages(title, status, progress, message, logs) {
   let activeIdx = 0;
   if (status === 'completed') {
     activeIdx = 3;
+  } else if (stageKind === 'interop_export') {
+    if (progress >= 85 || /writing|export complete|validation:/.test(ctxText)) activeIdx = 2;
+    else if (progress >= 12 || /loading|matched|extracting/.test(ctxText)) activeIdx = 1;
+  } else if (stageKind === 'interop_transform') {
+    if (progress >= 85 || /writing|transform complete/.test(ctxText)) activeIdx = 2;
+    else if (progress >= 15 || /transforming|mapping/.test(ctxText)) activeIdx = 1;
+  } else if (stageKind === 'interop_import') {
+    if (progress >= 55 || /importing|push|upserted|created/.test(ctxText)) activeIdx = 2;
+    else if (progress >= 20 || /validat|checking|preparing/.test(ctxText)) activeIdx = 1;
   } else if (progress >= 72 || /push|import|dhis2|commit|workbook|saving/.test(ctxText)) {
     activeIdx = 2;
   } else if (progress >= 32 || /transform|map|tall|validat/.test(ctxText)) {
@@ -575,7 +601,8 @@ const JobPanel = ({
             status,
             progress,
             safeJobState.message,
-            effectiveLogs
+            effectiveLogs,
+            safeJobState.module
           ).map((stg, idx) => (
             <div
               key={stg.label}

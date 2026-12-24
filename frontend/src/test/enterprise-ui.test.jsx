@@ -2050,6 +2050,69 @@ describe('Modern UI/UX Enhancements (Login, Shell, Hubs, Dashboard)', () => {
     expect(screen.getByText('Transform & Map')).toBeInTheDocument();
     expect(screen.getByText('Push to DHIS2')).toBeInTheDocument();
 
+    // Export-only, transform-only, and import-only interop jobs show accurate step labels
+    cleanup();
+    render(
+      <ToastProvider>
+        <MemoryRouter>
+          <JobPanel
+            jobId="exp_1"
+            jobState={{ status: 'completed', progress: 100, message: 'Export complete (1 patient, Delivery, csv).' }}
+            logs={['[05:34:24] [INFO] Started job exp_1 (interop_o3_export: general)']}
+            title="Interoperability Job Execution"
+          />
+        </MemoryRouter>
+      </ToastProvider>
+    );
+    expect(screen.getByText('Connect EMR')).toBeInTheDocument();
+    expect(screen.getByText('Extract Visits')).toBeInTheDocument();
+    expect(screen.getByText('Write Output')).toBeInTheDocument();
+    expect(screen.queryByText('Push to DHIS2')).not.toBeInTheDocument();
+
+    cleanup();
+    render(
+      <ToastProvider>
+        <MemoryRouter>
+          <JobPanel
+            jobId="tr_1"
+            jobState={{ status: 'running', progress: 50, module: 'interop_bahmni_transform', message: 'Transforming...' }}
+            logs={[]}
+            title="Interoperability Job Execution"
+          />
+        </MemoryRouter>
+      </ToastProvider>
+    );
+    expect(screen.getByText('Read Export')).toBeInTheDocument();
+    expect(screen.getByText('Transform & Map')).toBeInTheDocument();
+    expect(screen.getByText('Write Output')).toBeInTheDocument();
+    expect(screen.queryByText('Push to DHIS2')).not.toBeInTheDocument();
+
+    cleanup();
+    render(
+      <ToastProvider>
+        <MemoryRouter>
+          <JobPanel
+            jobId="imp_1"
+            jobState={{ status: 'running', progress: 65, module: 'interop_o3_import', message: 'Importing...' }}
+            logs={[]}
+            title="Interoperability Job Execution"
+          />
+        </MemoryRouter>
+      </ToastProvider>
+    );
+    expect(screen.getByText('Connect DHIS2')).toBeInTheDocument();
+    expect(screen.getByText('Validate Payloads')).toBeInTheDocument();
+    expect(screen.getByText('Push to DHIS2')).toBeInTheDocument();
+
+    cleanup();
+    render(
+      <ToastProvider>
+        <MemoryRouter>
+          <ActionToastTrigger />
+        </MemoryRouter>
+      </ToastProvider>
+    );
+
     fireEvent.click(screen.getByRole('button', { name: 'Fire Toast' }));
     const toastMsg = await screen.findByText('Sync finished cleanly.');
     const toastViewport = toastMsg.closest('[aria-live="polite"]');
