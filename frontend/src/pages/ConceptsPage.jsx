@@ -5,6 +5,7 @@ import { Spinner } from '../ui';
 const ConceptsIndex = lazy(() => import('./concepts/ConceptsIndex'));
 const Openmrs3xToolsPage = lazy(() => import('./concepts/Openmrs3xToolsPage'));
 const Legacy21ToolsPage = lazy(() => import('./concepts/Legacy21ToolsPage'));
+const FormDesignerPage = lazy(() => import('./concepts/FormDesignerPage'));
 
 const SUBPAGES = {
   '3x': Openmrs3xToolsPage,
@@ -13,6 +14,8 @@ const SUBPAGES = {
   legacy21: Legacy21ToolsPage,
   'legacy-21': Legacy21ToolsPage,
   legacy: Legacy21ToolsPage,
+  designer: FormDesignerPage,
+  'form-designer': FormDesignerPage,
 };
 
 const SubViewFallback = () => (

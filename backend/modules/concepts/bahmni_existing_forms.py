@@ -25,11 +25,13 @@ Supported ``existing_form_policy`` modes:
 """
 from __future__ import annotations
 
+import ast
 import csv
 import dataclasses
 import datetime
 import difflib
 import json
+import operator
 import os
 import re
 import shutil
@@ -1333,16 +1335,20 @@ def collect_readonly_forms_from_texts(
 def remove_readonly_forms_entries(
     existing_entries: Sequence[Dict[str, str]],
     to_unlock: Sequence[Dict[str, Any]],
+    *,
+    match_by_name: bool = False,
 ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
     """Remove user-selected forms from an ``IMNID_LOCKED_FORMS`` list.
 
     Returns ``(remaining, removed)``. Matches by exact ``(norm(name), uuid)`` first,
     then by exact UUID (when both sides have one), or by exact ``norm(name)`` when the
-    unlock request omits a UUID. Never removes unrelated forms.
+    unlock request omits a UUID (or when ``match_by_name=True`` is explicitly passed, as
+    in Form Designer where a Form Builder form and Obs Template can share a name).
+    Never removes unrelated forms.
     """
     unlock_pairs: Set[Tuple[str, str]] = set()
     unlock_uuids: Set[str] = set()
-    unlock_names_no_uuid: Set[str] = set()
+    unlock_names: Set[str] = set()
     for item in (to_unlock or []):
         if not isinstance(item, dict):
             continue
@@ -1351,10 +1357,12 @@ def remove_readonly_forms_entries(
         if nm and uid:
             unlock_pairs.add((nm, uid))
             unlock_uuids.add(uid)
+            if match_by_name:
+                unlock_names.add(nm)
         elif uid:
             unlock_uuids.add(uid)
         elif nm:
-            unlock_names_no_uuid.add(nm)
+            unlock_names.add(nm)
 
     remaining: List[Dict[str, str]] = []
     removed: List[Dict[str, str]] = []
@@ -1366,7 +1374,7 @@ def remove_readonly_forms_entries(
             matched = True
         elif euid and euid in unlock_uuids:
             matched = True
-        elif enm and enm in unlock_names_no_uuid:
+        elif enm and enm in unlock_names:
             matched = True
         if matched:
             removed.append({
@@ -1419,6 +1427,530 @@ def replace_readonly_forms_in_custom_control_js(
         return base + "\n"
     updated, _ = merge_readonly_forms_into_custom_control_js(base, remaining_entries)
     return updated
+
+
+# ---------------------------------------------------------------------------
+# Time-Based Edit Locking (IMNID_TIME_LOCK_FORMS + Hospital LOCK_AFTER_HOURS)
+# ---------------------------------------------------------------------------
+IMNID_TIME_LOCK_START = "// === IMNID_TIME_LOCK_FORMS_START ==="
+IMNID_TIME_LOCK_END = "// === IMNID_TIME_LOCK_FORMS_END ==="
+_TIME_LOCK_BLOCK_RE = re.compile(
+    re.escape(IMNID_TIME_LOCK_START) + r".*?" + re.escape(IMNID_TIME_LOCK_END),
+    re.S,
+)
+_TIME_LOCK_DATA_RE = re.compile(r"var\s+IMNID_TIME_LOCK_FORMS\s*=\s*(\[.*?\])\s*;", re.S)
+_HOSP_LOCK_BLOCK_RE = re.compile(r"(var\s+LOCK_AFTER_HOURS\s*=\s*\{)([^}]*)(\})", re.S)
+_HOSP_LOCK_ENTRY_RE = re.compile(
+    r"""(?P<quote>['"])(?P<key>(?:\\.|[^'"\\])+)(?P=quote)\s*:\s*(?P<expr>[^,/\r\n}]+(?:/(?![/*])[^,/\r\n}]+)*)""",
+)
+_SAFE_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+_SAFE_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def _safe_eval_hours_expr(raw: str) -> Optional[float]:
+    """Safely evaluate simple arithmetic numeric expressions like ``24``, ``0.5``, or ``1/60``."""
+    expr = str(raw or "").strip()
+    if not expr:
+        return None
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return None
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY_OPS:
+            return _SAFE_UNARY_OPS[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BIN_OPS:
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Div) and right == 0:
+                raise ZeroDivisionError
+            return _SAFE_BIN_OPS[type(node.op)](_eval(node.left), right)
+        raise ValueError("Unsupported expression")
+
+    try:
+        val = _eval(tree.body)
+        if val <= 0 or val != val:  # NaN / non-positive
+            return None
+        return round(val, 6)
+    except (ValueError, ZeroDivisionError, TypeError):
+        return None
+
+
+def _format_hours_number(hours: float) -> str:
+    h = float(hours)
+    if h.is_integer():
+        return str(int(h))
+    return f"{h:.6f}".rstrip("0").rstrip(".")
+
+
+def parse_hospital_lock_after_hours(cc_text: Optional[str]) -> List[Dict[str, Any]]:
+    """Parse entries from a pre-existing hospital ``var LOCK_AFTER_HOURS = { ... }`` block."""
+    m = _HOSP_LOCK_BLOCK_RE.search(cc_text or "")
+    if not m:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    body = re.sub(r"//[^\r\n]*", "", m.group(2))
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    for em in _HOSP_LOCK_ENTRY_RE.finditer(body):
+        key = em.group("key").replace("\\'", "'").replace('\\"', '"').strip()
+        raw_expr = em.group("expr").strip()
+        k = _norm(key)
+        if not key or k in seen:
+            continue
+        seen.add(k)
+        out.append({
+            "name": key,
+            "raw": raw_expr,
+            "hours": _safe_eval_hours_expr(raw_expr),
+        })
+    return out
+
+
+def update_hospital_lock_after_hours_in_custom_control_js(
+    cc_text: str,
+    form_name: str,
+    hours: Optional[float],
+    match_key: str = "",
+) -> Tuple[str, bool]:
+    """Update or remove a single form entry inside hospital ``var LOCK_AFTER_HOURS = { ... }``.
+
+    Pass ``hours=None`` to undo/remove that form entry while preserving all other entries.
+    Returns ``(updated_cc_text, changed)``.
+    """
+    m = _HOSP_LOCK_BLOCK_RE.search(cc_text or "")
+    if not m:
+        return cc_text, False
+    target_norm = _norm(match_key or form_name)
+    alt_norm = _norm(form_name)
+    body = m.group(2)
+
+    # Parse existing lines/entries preserving non-target entries verbatim
+    entries: List[Tuple[str, str, str, str]] = []  # (key, quote, raw_expr, comment)
+    changed = False
+    has_match = False
+    for line in body.splitlines():
+        comment = ""
+        code = line
+        cidx = line.find("//")
+        if cidx != -1:
+            code = line[:cidx]
+            comment = line[cidx:]
+        line_matches = list(_HOSP_LOCK_ENTRY_RE.finditer(code))
+        if not line_matches:
+            continue
+        for em in line_matches:
+            k_raw = em.group("key")
+            k_unesc = k_raw.replace("\\'", "'").replace('\\"', '"').strip()
+            quote = em.group("quote")
+            expr = em.group("expr").strip()
+            if _norm(k_unesc) in (target_norm, alt_norm):
+                has_match = True
+                if hours is None:
+                    changed = True
+                    continue
+                new_expr = _format_hours_number(hours)
+                if expr != new_expr:
+                    changed = True
+                entries.append((k_raw, quote, new_expr, comment if len(line_matches) == 1 else ""))
+            else:
+                entries.append((k_raw, quote, expr, comment if len(line_matches) == 1 else ""))
+
+    if not has_match or not changed:
+        return cc_text, False
+
+    if not entries:
+        new_block = m.group(1) + m.group(3)
+    else:
+        formatted_lines: List[str] = []
+        for idx, (k_raw, quote, expr, comment) in enumerate(entries):
+            comma = "," if idx < len(entries) - 1 else ""
+            cmt = f" {comment}" if comment else ""
+            formatted_lines.append(f"  {quote}{k_raw}{quote}: {expr}{comma}{cmt}")
+        new_block = m.group(1) + "\n" + "\n".join(formatted_lines) + "\n" + m.group(3)
+
+    updated = cc_text[: m.start()] + new_block + cc_text[m.end() :]
+    return updated, True
+
+
+def extract_time_lock_forms_entries(cc_text: Optional[str]) -> List[Dict[str, Any]]:
+    text = (cc_text or "").lstrip("\ufeff")
+    if IMNID_TIME_LOCK_START not in text or IMNID_TIME_LOCK_END not in text:
+        return []
+    m_blk = _TIME_LOCK_BLOCK_RE.search(text)
+    if not m_blk:
+        return []
+    m_arr = _TIME_LOCK_DATA_RE.search(m_blk.group(0))
+    if not m_arr:
+        return []
+    try:
+        parsed = json.loads(m_arr.group(1))
+    except ValueError:
+        return []
+    out: List[Dict[str, Any]] = []
+    if isinstance(parsed, list):
+        for item in parsed:
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            try:
+                hrs = float(item.get("hours"))
+            except (TypeError, ValueError):
+                continue
+            if hrs <= 0:
+                continue
+            out.append({
+                "name": str(item["name"]).strip(),
+                "uuid": str(item.get("uuid") or "").strip(),
+                "source": str(item.get("source") or "obs_templates").strip(),
+                "hours": round(hrs, 6),
+            })
+    return out
+
+
+def strip_time_lock_forms_block(cc_text: Optional[str]) -> str:
+    text = (cc_text or "").lstrip("\ufeff")
+    if IMNID_TIME_LOCK_START in text and IMNID_TIME_LOCK_END in text:
+        text = _TIME_LOCK_BLOCK_RE.sub("\n", text)
+    return text.rstrip()
+
+
+def _merge_time_lock_entries(
+    existing: Sequence[Dict[str, Any]],
+    incoming: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    merged: List[Dict[str, Any]] = []
+    idx_by_key: Dict[Tuple[str, str], int] = {}
+    for item in list(existing) + list(incoming):
+        name = str(item.get("name") or "").strip()
+        uid = str(item.get("uuid") or "").strip()
+        try:
+            hrs = float(item.get("hours"))
+        except (TypeError, ValueError):
+            continue
+        if not name or hrs <= 0:
+            continue
+        key = (_norm(name), uid.lower())
+        rec = {
+            "name": name,
+            "uuid": uid,
+            "source": str(item.get("source") or "obs_templates").strip(),
+            "hours": round(hrs, 6),
+        }
+        if key in idx_by_key:
+            merged[idx_by_key[key]] = rec
+        else:
+            idx_by_key[key] = len(merged)
+            merged.append(rec)
+    return merged
+
+
+def remove_time_lock_forms_entries(
+    existing_entries: Sequence[Dict[str, Any]],
+    to_remove: Sequence[Dict[str, Any]],
+    *,
+    match_by_name: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Remove matching forms from an ``IMNID_TIME_LOCK_FORMS`` list."""
+    rm_pairs: Set[Tuple[str, str]] = set()
+    rm_uuids: Set[str] = set()
+    rm_names: Set[str] = set()
+    for item in to_remove or []:
+        if not isinstance(item, dict):
+            continue
+        nm = _norm(item.get("name") or "")
+        uid = str(item.get("uuid") or "").strip().lower()
+        if nm and uid:
+            rm_pairs.add((nm, uid))
+            rm_uuids.add(uid)
+            if match_by_name:
+                rm_names.add(nm)
+        elif uid:
+            rm_uuids.add(uid)
+        elif nm:
+            rm_names.add(nm)
+    remaining: List[Dict[str, Any]] = []
+    removed: List[Dict[str, Any]] = []
+    for entry in existing_entries or []:
+        enm = _norm(entry.get("name") or "")
+        euid = str(entry.get("uuid") or "").strip().lower()
+        matched = (
+            (enm, euid) in rm_pairs
+            or (bool(euid) and euid in rm_uuids)
+            or (bool(enm) and enm in rm_names)
+        )
+        (removed if matched else remaining).append(dict(entry))
+    return remaining, removed
+
+
+def merge_time_lock_forms_into_custom_control_js(
+    cc_text: Optional[str],
+    entries: Sequence[Dict[str, Any]],
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Idempotently emit/update an ES5 time-based edit-lock guard inside ``customControl.js``.
+
+    Wraps ``formsTableDirective`` independently of ``IMNID_READONLY_FORMS`` and fails open
+    whenever a record carries no parseable encounter/obs timestamp (so unsaved or metadata-free
+    rows are never erroneously locked).
+    """
+    existing_entries = extract_time_lock_forms_entries(cc_text)
+    merged_entries = _merge_time_lock_entries(existing_entries, entries)
+    base = strip_time_lock_forms_block(cc_text)
+    if not merged_entries:
+        return base + ("\n" if base else ""), []
+
+    entries_json = json.dumps(merged_entries, ensure_ascii=False, indent=2)
+    lines = [
+        IMNID_TIME_LOCK_START,
+        "// Generated by IMNID-Hub Form Designer (lock form editing after N hours).",
+        ";(function () {",
+        "  if (typeof window === 'undefined') return;",
+        "  var IMNID_TIME_LOCK_FORMS = " + entries_json + ";",
+        "  function _norm(s) {",
+        "    return String(s || '').replace(/\\s*\\(Read-only\\)\\s*$/i, '').replace(/\\s+/g, ' ').trim().toLowerCase();",
+        "  }",
+        "  function _mergeTimeLocks(a, b) {",
+        "    var out = [], byKey = {};",
+        "    var all = (a || []).concat(b || []);",
+        "    for (var i = 0; i < all.length; i++) {",
+        "      var it = all[i];",
+        "      if (!it || !it.name || !(Number(it.hours) > 0)) continue;",
+        "      var k = _norm(it.name) + '|' + String(it.uuid || '').toLowerCase();",
+        "      byKey[k] = it;",
+        "    }",
+        "    for (var key in byKey) {",
+        "      if (byKey.hasOwnProperty(key)) out.push(byKey[key]);",
+        "    }",
+        "    return out;",
+        "  }",
+        "  window.__imnidTimeLockedForms = _mergeTimeLocks(window.__imnidTimeLockedForms, IMNID_TIME_LOCK_FORMS);",
+        "  function _findRule(data) {",
+        "    if (!data || typeof data !== 'object') return null;",
+        "    var names = [], uuids = [];",
+        "    if (data.concept) {",
+        "      if (data.concept.name && data.concept.name.name) names.push(data.concept.name.name);",
+        "      if (data.concept.displayString) names.push(data.concept.displayString);",
+        "      if (data.concept.display) names.push(data.concept.display);",
+        "      if (data.concept.uuid) uuids.push(data.concept.uuid);",
+        "    }",
+        "    if (data.form) {",
+        "      if (data.form.name) names.push(data.form.name);",
+        "      if (data.form.uuid) uuids.push(data.form.uuid);",
+        "    }",
+        "    if (data.formName) names.push(data.formName);",
+        "    if (data.name) names.push(data.name);",
+        "    if (data.formUuid) uuids.push(data.formUuid);",
+        "    var list = window.__imnidTimeLockedForms || [];",
+        "    for (var i = 0; i < list.length; i++) {",
+        "      var lu = String(list[i].uuid || '').toLowerCase();",
+        "      if (lu) {",
+        "        for (var u = 0; u < uuids.length; u++) {",
+        "          if (String(uuids[u] || '').toLowerCase() === lu) return list[i];",
+        "        }",
+        "      }",
+        "      var ln = _norm(list[i].name);",
+        "      if (ln) {",
+        "        for (var n = 0; n < names.length; n++) {",
+        "          if (_norm(names[n]) === ln) return list[i];",
+        "        }",
+        "      }",
+        "    }",
+        "    return null;",
+        "  }",
+        "  function _parseTs(raw) {",
+        "    if (raw == null || raw === '') return 0;",
+        "    if (typeof raw === 'number') return raw > 100000000000 ? raw : 0;",
+        "    var s = String(raw).trim();",
+        "    if (/^\\d+$/.test(s)) {",
+        "      var num = Number(s);",
+        "      return num > 100000000000 ? num : 0;",
+        "    }",
+        "    s = s.replace(/([+-]\\d{2})(\\d{2})$/, '$1:$2');",
+        "    var parsed = Date.parse(s);",
+        "    return isNaN(parsed) ? 0 : parsed;",
+        "  }",
+        "  function _extractTs(data) {",
+        "    if (!data || typeof data !== 'object') return 0;",
+        "    var cands = [",
+        "      data.encounterDateTime,",
+        "      data.encounterDatetime,",
+        "      data.encounter && data.encounter.encounterDatetime,",
+        "      data.obsDatetime,",
+        "      data.formDatetime,",
+        "      data.dateCreated,",
+        "      data.auditInfo && data.auditInfo.dateCreated,",
+        "      data.value && data.value.obsDatetime,",
+        "      data.obs && data.obs.obsDatetime",
+        "    ];",
+        "    for (var i = 0; i < cands.length; i++) {",
+        "      var ts = _parseTs(cands[i]);",
+        "      if (ts > 0) return ts;",
+        "    }",
+        "    return 0;",
+        "  }",
+        "  function _isTimeLocked(data) {",
+        "    var rule = _findRule(data);",
+        "    if (!rule || !(Number(rule.hours) > 0)) return false;",
+        "    var ts = _extractTs(data);",
+        "    if (!(ts > 0)) return false;",
+        "    return (Date.now() - ts) > (Number(rule.hours) * 3600000);",
+        "  }",
+        "  function _getLockedRule(data) {",
+        "    return _isTimeLocked(data) ? _findRule(data) : null;",
+        "  }",
+        "  if (window.__imnidTimeLockInstalled) return;",
+        "  window.__imnidTimeLockInstalled = true;",
+        "  try {",
+        "    if (typeof window.angular === 'undefined') return;",
+        "    var mod = window.angular.module('consultation');",
+        "    mod.run(['$injector', function ($injector) {",
+        "      if (!$injector.has('formsTableDirective')) return;",
+        "      var directives = $injector.get('formsTableDirective');",
+        "      var directive = directives && directives[0];",
+        "      if (!directive || directive.__imnidTimeLockWrapped) return;",
+        "      var originalController = directive.controller;",
+        "      if (typeof originalController === 'string') return;",
+        "      directive.__imnidTimeLockWrapped = true;",
+        "      directive.controller = ['$scope', '$element', '$attrs', function ($scope, $element, $attrs) {",
+        "        if (originalController) {",
+        "          $injector.invoke(originalController, this, { $scope: $scope, $element: $element, $attrs: $attrs });",
+        "        }",
+        "        var originalCheck = $scope.doesUserHaveAccessToTheForm;",
+        "        $scope.doesUserHaveAccessToTheForm = function (data, action) {",
+        "          if (String(action || '').toLowerCase() === 'edit' && _isTimeLocked(data)) {",
+        "            return false;",
+        "          }",
+        "          return originalCheck ? originalCheck(data, action) : true;",
+        "        };",
+        "      }];",
+        "    }]);",
+        "  } catch (_e) {}",
+        "  function _scanExpiredDashboardEdits() {",
+        "    if (typeof document === 'undefined' || typeof window.angular === 'undefined') return;",
+        "    var sel = '.dashboard-section [ng-click*=\"edit\"], .forms-display-control [ng-click*=\"edit\"], .visit-summary [ng-click*=\"edit\"], .obs-display-control [ng-click*=\"edit\"], .dashboard-section [title*=\"Edit\" i], .forms-display-control [title*=\"Edit\" i]';",
+        "    var nodes = document.querySelectorAll(sel);",
+        "    for (var i = 0; i < nodes.length; i++) {",
+        "      var el = nodes[i];",
+        "      if (el.getAttribute('data-imnid-timelock') === '1') continue;",
+        "      try {",
+        "        var sc = window.angular.element(el).scope();",
+        "        var cand = sc && (sc.form || sc.row || sc.data || sc.obsGroup || sc.obs);",
+        "        var rule = _getLockedRule(cand);",
+        "        if (!rule) continue;",
+        "        el.setAttribute('data-imnid-timelock', '1');",
+        "        el.setAttribute('aria-disabled', 'true');",
+        "        el.setAttribute('title', 'Editing locked after ' + rule.hours + ' hour(s)');",
+        "        if ('disabled' in el) el.disabled = true;",
+        "        el.style.opacity = '0.45';",
+        "        el.style.pointerEvents = 'none';",
+        "      } catch (_se) {}",
+        "    }",
+        "  }",
+        "  if (typeof document !== 'undefined') {",
+        "    var _tlTimer = null;",
+        "    var _schedule = function () {",
+        "      if (_tlTimer) return;",
+        "      _tlTimer = window.setTimeout(function () { _tlTimer = null; _scanExpiredDashboardEdits(); }, 250);",
+        "    };",
+        "    if (typeof MutationObserver !== 'undefined' && document.body) {",
+        "      new MutationObserver(_schedule).observe(document.body, { childList: true, subtree: true });",
+        "    }",
+        "    _schedule();",
+        "  }",
+        "})();",
+        IMNID_TIME_LOCK_END,
+    ]
+    block = "\n".join(lines) + "\n"
+    out = (base + "\n\n" + block) if base else block
+    return out, merged_entries
+
+
+def replace_time_lock_forms_in_custom_control_js(
+    cc_text: Optional[str],
+    remaining_entries: Sequence[Dict[str, Any]],
+) -> str:
+    """Replace ``IMNID_TIME_LOCK_FORMS`` in ``customControl.js`` with ``remaining_entries``."""
+    base = strip_time_lock_forms_block(cc_text)
+    if not remaining_entries:
+        if not base.strip():
+            return "// IMNID time-lock rules removed (no time-locked forms remain).\n"
+        return base + "\n"
+    updated, _ = merge_time_lock_forms_into_custom_control_js(base, remaining_entries)
+    return updated
+
+
+def inspect_bahmni_form_locks(
+    form_name: str,
+    form_uuid: str,
+    fc_text: Optional[str],
+    cc_text: Optional[str],
+) -> Dict[str, Any]:
+    """Inspect whether ``form_name`` / ``form_uuid`` currently has a read-only or time-based edit lock."""
+    target_norm = _norm(form_name)
+    target_uuid = str(form_uuid or "").strip().lower()
+
+    def _matches(entry_name: str, entry_uuid: str = "") -> bool:
+        eu = str(entry_uuid or "").strip().lower()
+        if target_uuid and eu and target_uuid == eu:
+            return True
+        if target_norm and _norm(entry_name) == target_norm:
+            return True
+        return False
+
+    ro_match: Optional[Dict[str, Any]] = None
+    for item in collect_readonly_forms_from_texts(fc_text, cc_text):
+        if _matches(item.get("name", ""), item.get("uuid", "")):
+            ro_match = item
+            break
+
+    tl_imnid_match: Optional[Dict[str, Any]] = None
+    for item in extract_time_lock_forms_entries(cc_text):
+        if _matches(item.get("name", ""), item.get("uuid", "")):
+            tl_imnid_match = item
+            break
+
+    tl_hosp_match: Optional[Dict[str, Any]] = None
+    for item in parse_hospital_lock_after_hours(cc_text):
+        if _matches(item.get("name", "")):
+            tl_hosp_match = item
+            break
+
+    tl_source: Optional[str] = None
+    tl_enabled = False
+    tl_hours: float = 24
+    tl_key = ""
+    tl_raw = ""
+    if tl_imnid_match is not None:
+        tl_source = "imnid"
+        tl_enabled = True
+        tl_hours = float(tl_imnid_match["hours"])
+        tl_key = str(tl_imnid_match["name"])
+        tl_raw = _format_hours_number(tl_hours)
+    elif tl_hosp_match is not None:
+        tl_source = "hospital"
+        tl_enabled = True
+        tl_hours = float(tl_hosp_match["hours"]) if tl_hosp_match.get("hours") else 24
+        tl_key = str(tl_hosp_match["name"])
+        tl_raw = str(tl_hosp_match["raw"])
+
+    return {
+        "readonly": ro_match is not None,
+        "readonlyInitial": ro_match is not None,
+        "readonlyFoundIn": list(ro_match["found_in"]) if ro_match else [],
+        "readonlySource": "imnid" if ro_match else None,
+        "lockAfterHoursEnabled": tl_enabled,
+        "lockAfterHours": tl_hours,
+        "lockAfterHoursInitial": tl_enabled,
+        "lockAfterHoursSource": tl_source,
+        "lockAfterHoursKey": tl_key,
+        "lockAfterHoursRaw": tl_raw,
+    }
 
 
 # ---------------------------------------------------------------------------

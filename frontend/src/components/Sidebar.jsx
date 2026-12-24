@@ -130,10 +130,11 @@ const NAV_GROUPS = [
         label: 'Concepts & Forms',
         icon: Boxes,
         moduleKey: 'concepts',
-        badgeCount: 2,
+        badgeCount: 3,
         subItems: [
           { label: 'OpenMRS 3.x Tools', to: '/concepts/3x' },
           { label: 'Legacy 2.1 Tools', to: '/concepts/legacy21' },
+          { label: 'Form Designer & Rules', to: '/concepts/designer' },
         ],
       },
     ],

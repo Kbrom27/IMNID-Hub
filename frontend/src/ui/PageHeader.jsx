@@ -29,6 +29,8 @@ const ROUTE_LABEL_MAP = {
   'openmrs-3x': { key: 'nav.o3Tools', label: 'OpenMRS 3.x Tools' },
   'legacy21': { key: 'nav.legacy21Tools', label: 'Legacy 2.1 Tools' },
   'legacy-21': { key: 'nav.legacy21Tools', label: 'Legacy 2.1 Tools' },
+  'designer': { key: 'nav.formDesigner', label: 'Form Designer & Rules' },
+  'form-designer': { key: 'nav.formDesigner', label: 'Form Designer & Rules' },
   'hmis': { key: 'nav.hmisReporting', label: 'HMIS Reporting' },
   'rmh-report': { key: 'nav.rmhReport', label: 'HMIS RMH Report (01.2)' },
   'nch-report': { key: 'nav.nchReport', label: 'HMIS NCH Report (04.2)' },

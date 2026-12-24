@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Layers, Server } from 'lucide-react';
+import { Layers, Server, Wand2 } from 'lucide-react';
 import { PageHeader, OperationsTable } from '../../ui';
 import HubModuleCard from '../../components/HubModuleCard';
 import { useI18n } from '../../context/I18nContext';
@@ -20,6 +20,13 @@ const CONCEPTS_MODULES = [
     description: 'Bulk concept importer, Bahmni Forms 1.0/2.0 & LCG builders, skip rules, and SSH deployment.',
     icon: Layers,
     path: '/concepts/legacy21',
+  },
+  {
+    id: 'form-designer',
+    title: 'Form Designer & Rule Studio',
+    description: 'Design forms, set field behaviors (dropdown, multi-select, mandatory, repeating), and apply skip rules to OpenMRS 3.x & Bahmni.',
+    icon: Wand2,
+    path: '/concepts/designer',
   },
 ];
 
@@ -59,8 +66,8 @@ const ConceptsIndex = () => {
         ]}
       />
 
-      {/* Balanced 2-Column Standard Card Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+      {/* Balanced 3-Column Standard Card Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
         {CONCEPTS_MODULES.map((item, idx) => (
           <HubModuleCard
             key={item.id}
@@ -68,7 +75,7 @@ const ConceptsIndex = () => {
             title={item.title}
             description={item.description}
             icon={item.icon}
-            accent={idx === 0 ? 'violet' : 'amber'}
+            accent={idx === 0 ? 'violet' : idx === 1 ? 'amber' : 'teal'}
           />
         ))}
       </div>

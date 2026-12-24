@@ -68,6 +68,7 @@ const SEARCH_ITEMS = [
   { id: 'nav-smartcare', label: 'SmartCare to OpenMRS 3', desc: 'Demographics and clinical migration pipeline', to: '/smartcare', icon: Zap, category: 'Migration' },
   { id: 'nav-c3x', label: 'OpenMRS 3.x Tools', desc: 'Forms, schemas, and concept set exporters', to: '/concepts/3x', icon: Boxes, category: 'Concepts' },
   { id: 'nav-c21', label: 'Legacy 2.1 Tools', desc: 'Backwards-compatible form schema converters', to: '/concepts/legacy21', icon: Boxes, category: 'Concepts' },
+  { id: 'nav-cdesigner', label: 'Form Designer & Rule Studio', desc: 'Design forms, field behaviors & skip rules for O3 and Bahmni', to: '/concepts/designer', icon: Boxes, category: 'Concepts' },
 
   { id: 'nav-srv-mgmt', label: 'Server Management', desc: 'OpenMRS 3 & Bahmni container health and server operations', to: '/server-management', icon: Server, category: 'Server Management' },
   { id: 'nav-db-backup', label: 'Database Backup', desc: 'Automated & manual backups for OpenMRS 3 & Bahmni (.sql / .sql.gz)', to: '/server-management/db-backup', icon: Database, category: 'Server Management' },

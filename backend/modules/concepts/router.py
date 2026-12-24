@@ -1770,6 +1770,274 @@ async def openmrs3_form_update(
 
 
 # ==============================================================================
+# Unified Form Designer & Rule Studio (OpenMRS 3.x + Bahmni Legacy 2.1)
+# ==============================================================================
+class DesignerConnRequest(BaseModel):
+    platform: str = "o3"  # 'o3' | 'bahmni'
+    base_url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    insecure: bool = True
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    deployment_type: Optional[str] = None
+    docker_container: Optional[str] = None
+
+
+class DesignerConceptSearchRequest(DesignerConnRequest):
+    query: str
+    limit: int = 25
+
+
+class DesignerLoadFormRequest(DesignerConnRequest):
+    form_uuid: str
+    form_type: str = "o3_schema"
+
+
+class DesignerPreviewRequest(DesignerConnRequest):
+    model: Dict[str, Any]
+
+
+class DesignerApplyRequest(DesignerConnRequest):
+    model: Dict[str, Any]
+    apply: bool = False
+    save_as_new: bool = False
+    publish_mode: str = "preserve"  # 'preserve' | 'draft' | 'publish'
+    deploy_via_ssh: bool = False
+
+
+class DesignerDraftSaveRequest(BaseModel):
+    name: str
+    model: Dict[str, Any]
+    draft_id: Optional[str] = None
+
+
+class DesignerRollbackRequest(DesignerConnRequest):
+    backup_id: str
+
+
+def _resolve_designer_emr_creds(req: DesignerConnRequest) -> Dict[str, Any]:
+    from backend.core.database import get_server_connection
+
+    plat = "bahmni" if str(req.platform or "").lower() in ("bahmni", "legacy", "legacy21", "2.1") else "o3"
+    saved = get_server_connection("bahmni") if plat == "bahmni" else get_server_connection("openmrs")
+    saved_ssh = get_server_connection("bahmni_ssh") if plat == "bahmni" else None
+    base_url = (req.base_url or "").strip() or (saved.get("base_url") if saved else "") or (
+        settings.BAHMNI_URL if plat == "bahmni" else settings.OPENMRS_URL
+    )
+    username = (req.username or "").strip() or (saved.get("username") if saved else "") or (
+        settings.BAHMNI_USERNAME if plat == "bahmni" else settings.OPENMRS_USERNAME
+    )
+    password = req.password or (saved.get("secret") if saved else "") or (
+        settings.BAHMNI_PASSWORD if plat == "bahmni" else settings.OPENMRS_PASSWORD
+    )
+    ssh_cfg = {
+        "ssh_host": req.ssh_host,
+        "ssh_port": req.ssh_port,
+        "ssh_user": req.ssh_user,
+        "ssh_password": req.ssh_password,
+        "ssh_remote_dir": req.ssh_remote_dir,
+        "deployment_type": req.deployment_type,
+        "docker_container": req.docker_container,
+    }
+    return {
+        "platform": plat,
+        "base_url": base_url,
+        "username": username,
+        "password": password,
+        "insecure": bool(req.insecure),
+        "ssh_cfg": ssh_cfg,
+        "saved_ssh": saved_ssh,
+    }
+
+
+def _require_non_viewer(current_user: dict) -> None:
+    if str(current_user.get("role") or "").strip().lower() == "viewer":
+        raise HTTPException(status_code=403, detail="Viewer role cannot modify forms, rules, or drafts.")
+
+
+@router.post("/designer/forms")
+async def designer_list_forms(
+    req: DesignerConnRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.modules.concepts.form_designer import list_designer_forms
+
+    creds = _resolve_designer_emr_creds(req)
+    try:
+        return list_designer_forms(
+            platform=creds["platform"],
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            insecure=creds["insecure"],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/designer/concepts/search")
+async def designer_search_concepts(
+    req: DesignerConceptSearchRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.modules.concepts.form_designer import search_designer_concepts
+
+    creds = _resolve_designer_emr_creds(req)
+    try:
+        items = search_designer_concepts(
+            platform=creds["platform"],
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            query=req.query,
+            limit=req.limit,
+            insecure=creds["insecure"],
+        )
+        return {"concepts": items}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/designer/load")
+async def designer_load_form(
+    req: DesignerLoadFormRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.modules.concepts.form_designer import load_designer_form
+
+    creds = _resolve_designer_emr_creds(req)
+    try:
+        return load_designer_form(
+            platform=creds["platform"],
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            form_uuid=req.form_uuid,
+            form_type=req.form_type,
+            insecure=creds["insecure"],
+            ssh_cfg=creds["ssh_cfg"],
+            saved_ssh=creds["saved_ssh"],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/designer/preview")
+async def designer_preview(
+    req: DesignerPreviewRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    from backend.modules.concepts.form_designer import preview_designer_output
+
+    creds = _resolve_designer_emr_creds(req)
+    try:
+        return preview_designer_output(
+            model=req.model,
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            insecure=creds["insecure"],
+            ssh_cfg=creds["ssh_cfg"],
+            saved_ssh=creds["saved_ssh"],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/designer/apply")
+async def designer_apply(
+    req: DesignerApplyRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if req.apply:
+        _require_non_viewer(current_user)
+    from backend.modules.concepts.form_designer import apply_designer_to_emr
+
+    creds = _resolve_designer_emr_creds(req)
+    try:
+        return apply_designer_to_emr(
+            model=req.model,
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            insecure=creds["insecure"],
+            apply=bool(req.apply),
+            save_as_new=bool(req.save_as_new),
+            publish_mode=req.publish_mode or "preserve",
+            ssh_cfg=creds["ssh_cfg"],
+            saved_ssh=creds["saved_ssh"],
+            deploy_via_ssh=bool(req.deploy_via_ssh),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/designer/drafts")
+async def designer_get_drafts(current_user: dict = Depends(get_current_user)):
+    from backend.modules.concepts.form_designer import list_drafts
+
+    return {"drafts": list_drafts()}
+
+
+@router.post("/designer/drafts")
+async def designer_save_draft(
+    req: DesignerDraftSaveRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    _require_non_viewer(current_user)
+    from backend.modules.concepts.form_designer import save_draft
+
+    return save_draft(req.name, req.model, draft_id=req.draft_id)
+
+
+@router.delete("/designer/drafts/{draft_id}")
+async def designer_delete_draft(
+    draft_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    _require_non_viewer(current_user)
+    from backend.modules.concepts.form_designer import delete_draft
+
+    if not delete_draft(draft_id):
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return {"status": "deleted", "draftId": draft_id}
+
+
+@router.get("/designer/backups")
+async def designer_get_backups(current_user: dict = Depends(get_current_user)):
+    from backend.modules.concepts.form_designer import list_backups
+
+    return {"backups": list_backups()}
+
+
+@router.post("/designer/rollback")
+async def designer_rollback(
+    req: DesignerRollbackRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    _require_non_viewer(current_user)
+    from backend.modules.concepts.form_designer import rollback_backup
+
+    creds = _resolve_designer_emr_creds(req)
+    try:
+        return rollback_backup(
+            backup_id=req.backup_id,
+            base_url=creds["base_url"],
+            username=creds["username"],
+            password=creds["password"],
+            insecure=creds["insecure"],
+            ssh_cfg=creds["ssh_cfg"],
+            saved_ssh=creds["saved_ssh"],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ==============================================================================
 # Concept Artifact Download
 # ==============================================================================
 @router.get("/download/{filename:path}")
