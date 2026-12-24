@@ -984,7 +984,7 @@ def run_bahmni_import_worker(
         except Exception:
             pass
 
-        resolved_tls = dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True)
+        resolved_tls = dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials(_infer_dhis2_target(dhis2_url)).get("tls_verify", True)
         pipeline_ctx = build_pipeline_context(
             system="bahmni",
             program_value=prog_key,
@@ -1804,7 +1804,7 @@ def run_bahmni_pipeline_worker(
             batch_size=batch_size,
             atomic_mode=atomic_mode,
             emr_tls_verify=emr_tls_verify if emr_tls_verify is not None else get_emr_credentials("bahmni").get("tls_verify", True),
-            dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
+            dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials(_infer_dhis2_target(dhis2_url)).get("tls_verify", True),
         )
     except Exception as exc:
         if not dry_run:
@@ -1970,13 +1970,17 @@ def run_o3_transform_worker(
     ctx.update_progress(10, 100, "Reading O3 input (FHIR R4 Bundle JSON or CSV)...")
 
     readable_csv, tmp_cleanup = _resolve_transform_input_to_csv(in_path, ctx)
+    resolved_value_file = resolve_optional_file(custom_value)
+    if not resolved_value_file or not resolved_value_file.is_file():
+        o3_val = Path(get_mappings_storage_dir() / "EMR-DHIS2 Tracker O3 Value Mappings.csv")
+        resolved_value_file = o3_val if o3_val.is_file() else None
     try:
         output_path, row_count, counts, missing = run_o3_transform(
             input_path=readable_csv,
             output_path=out_path,
             custom_mapping=resolve_optional_file(custom_mapping),
             custom_dict=resolve_optional_file(custom_dict),
-            custom_value=resolve_optional_file(custom_value),
+            custom_value=resolved_value_file,
             log_callback=lambda msg: ctx.log(msg),
             progress_callback=lambda done, total, msg: ctx.set_step_progress(done, total, 15, 96, msg),
             job_id=ctx.job_id,
@@ -2054,7 +2058,7 @@ def run_o3_import_worker(
             use_tracker_api=use_tracker_api,
             batch_size=batch_size,
             atomic_mode=atomic_mode,
-            tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
+            tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials(_infer_dhis2_target(dhis2_url)).get("tls_verify", True),
             checkpoint_file=None if dry_run else get_checkpoint_path(),
             checkpoint_key=ctx.job_id,
             cancel_event=ctx.cancel_event,
@@ -2214,7 +2218,7 @@ def run_o3_pipeline_worker(
             batch_size=batch_size,
             atomic_mode=atomic_mode,
             emr_tls_verify=emr_tls_verify if emr_tls_verify is not None else get_emr_credentials("o3").get("tls_verify", True),
-            dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials().get("tls_verify", True),
+            dhis2_tls_verify=dhis2_tls_verify if dhis2_tls_verify is not None else get_dhis2_credentials(_infer_dhis2_target(dhis2_url)).get("tls_verify", True),
         )
     except Exception as exc:
         if not dry_run:
@@ -2471,6 +2475,7 @@ def save_sync_checkpoint(data: Dict[str, Any]) -> None:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(payload)
+            os.chmod(tmp_name, 0o644)
             os.replace(tmp_name, checkpoint_file)
         except Exception:
             try:
@@ -2565,6 +2570,7 @@ def resume_sync(
     target_url = dhis2_url or checkpoint.get("dhis2_url") or creds["base_url"]
     target_user = dhis2_username or checkpoint.get("dhis2_username") or creds["username"]
     target_pass = dhis2_password or checkpoint.get("dhis2_password") or creds["password"]
+    target_tls = get_dhis2_credentials(_infer_dhis2_target(target_url)).get("tls_verify", True)
 
     import_stats = import_rows(
         base_url=target_url,
@@ -2572,6 +2578,7 @@ def resume_sync(
         password=target_pass,
         input_path=Path(transformed_csv),
         log_path=Path(resolved_log),
+        tls_verify=target_tls,
     )
     checkpoint["status"] = "completed" if import_stats.get("row_errors", 0) == 0 else "completed_with_errors"
     checkpoint["dhis2_import_stats"] = import_stats
@@ -2601,7 +2608,8 @@ def get_mappings_backups_dir() -> Path:
 
 
 def resolve_value_mapping_file(system: str = "bahmni", program: str = "maternal") -> Tuple[Path, Path, str]:
-    res_dir = Path(interop_dir) / "Resources"
+    from backend.modules.interop.config import RESOURCES_DIR
+    res_dir = RESOURCES_DIR
     if system.lower() in ("o3", "openmrs3"):
         filename = "EMR-DHIS2 Tracker O3 Value Mappings.csv"
         bundled_path = res_dir / "O3" / filename
@@ -2645,8 +2653,9 @@ def is_placeholder_rows(rows: List[Dict[str, str]]) -> bool:
 
 def _resolve_sandboxed_mapping_path(raw_path: str) -> Path:
     """Resolve a user-supplied value-mapping path strictly within mappings_storage_dir or interop Resources."""
+    from backend.modules.interop.config import RESOURCES_DIR
     storage_root = get_mappings_storage_dir().resolve()
-    res_root = (Path(interop_dir) / "Resources").resolve()
+    res_root = RESOURCES_DIR.resolve()
     candidate = Path(raw_path).resolve()
     for root in (storage_root, res_root):
         try:
@@ -2752,6 +2761,7 @@ def save_value_mappings(
                 writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore", quoting=csv.QUOTE_ALL)
                 writer.writeheader()
                 writer.writerows(rows)
+            os.chmod(tmp_name, 0o644)
             os.replace(tmp_name, dest_path)
         except Exception:
             try:
@@ -2821,6 +2831,7 @@ def restore_value_mapping_backup(system: str, program: str, backup_filename: str
         os.close(fd)
         try:
             shutil.copyfile(backup_path, tmp_name)
+            os.chmod(tmp_name, 0o644)
             os.replace(tmp_name, dest_path)
         except Exception:
             try:
@@ -2837,7 +2848,8 @@ def restore_value_mapping_backup(system: str, program: str, backup_filename: str
 
 
 def get_available_mapping_files() -> List[Dict[str, Any]]:
-    res_dir = Path(interop_dir) / "Resources"
+    from backend.modules.interop.config import RESOURCES_DIR
+    res_dir = RESOURCES_DIR
     files = []
     candidates = list(res_dir.rglob("*.csv"))
     storage_dir = get_mappings_storage_dir()

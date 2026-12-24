@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from decimal import Decimal, InvalidOperation
@@ -10,6 +11,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.util.retry import Retry
+
+logger = logging.getLogger(__name__)
 
 try:
     from backend.core.tls import NoSslRetry, resolve_tls_verify, should_allow_lan_self_signed_fallback
@@ -46,7 +49,7 @@ def _install_connection_retries(session: requests.Session) -> None:
         connect=5,
         read=5,
         backoff_factor=1.0,
-        status_forcelist=(429, 500, 502, 503, 504),
+        status_forcelist=(429, 502, 503, 504),
         respect_retry_after_header=True,
         allowed_methods=frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"}),
     )
@@ -434,6 +437,8 @@ class Dhis2Client:
             try:
                 return self._request(method, path, **kwargs)
             except (requests.ConnectionError, requests.Timeout, Dhis2RequestError) as exc:
+                if isinstance(exc, requests.exceptions.RetryError):
+                    raise
                 if isinstance(exc, Dhis2RequestError) and exc.status_code not in (429, 502, 503, 504):
                     raise
                 last_error = exc
@@ -1019,8 +1024,11 @@ class Dhis2Client:
         except Dhis2RequestError as exc:
             if exc.status_code not in (400, 404, 405, 409, 414):
                 raise
-        except Exception:
-            pass
+            logger.warning("DHIS2 batch TEI lookup returned HTTP %s; falling back to per-record search.", exc.status_code)
+        except (requests.exceptions.SSLError, requests.exceptions.RetryError):
+            raise
+        except Exception as exc:
+            logger.warning("DHIS2 batch TEI lookup failed (%s); falling back to per-record search.", exc)
 
         # Fallback: legacy per-record lookup
         for rid in unique_ids:
@@ -1312,7 +1320,9 @@ class Dhis2Client:
                 status_val = str(resp.get("status") or "").upper()
                 val_errors = ((resp.get("validationReport") or {}).get("errorReports")) or []
                 if status_val == "ERROR" or val_errors:
+                    logger.warning("DHIS2 mother-neonate link failed (%s -> %s): status=%s errors=%s", mother_tei, neonate_tei, status_val, val_errors[:3])
                     return "failed"
             return "created"
-        except Exception:
+        except Exception as exc:
+            logger.warning("DHIS2 mother-neonate link request failed (%s -> %s): %s", mother_tei, neonate_tei, exc)
             return "failed"

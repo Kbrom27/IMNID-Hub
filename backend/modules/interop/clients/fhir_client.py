@@ -32,7 +32,7 @@ def _install_retries(session: requests.Session) -> None:
         connect=4,
         read=4,
         backoff_factor=0.8,
-        status_forcelist=(429, 500, 502, 503, 504),
+        status_forcelist=(429, 502, 503, 504),
         respect_retry_after_header=True,
         allowed_methods=frozenset({"GET", "HEAD", "OPTIONS"}),
     )
@@ -229,7 +229,8 @@ class FhirR4Client:
                     if rtype:
                         supported.append(rtype)
             return True, supported
-        except Exception:
+        except Exception as exc:
+            logger.warning("FHIR R4 CapabilityStatement probe failed (%s): %s", self.base_url, exc)
             return False, []
 
     def search_bundle(
@@ -248,7 +249,10 @@ class FhirR4Client:
         pages = 0
 
         while next_url and (max_pages <= 0 or pages < max_pages):
-            if pages > 0:
+            if pages == 0:
+                init_key = self._rebase_next_url(requests.Request("GET", next_url, params=query).prepare().url or next_url)
+                seen_urls.add(init_key)
+            else:
                 next_url = self._rebase_next_url(next_url)
                 if next_url in seen_urls:
                     break
@@ -493,7 +497,15 @@ class FhirR4Client:
             return []
         try:
             related = self.search_bundle("RelatedPerson", params={"patient": patient_uuid})
-        except Exception:
+        except requests.exceptions.SSLError:
+            raise
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code in (401, 403):
+                raise
+            logger.warning("FHIR R4 RelatedPerson lookup failed for %s: %s", patient_uuid, exc)
+            return []
+        except Exception as exc:
+            logger.warning("FHIR R4 RelatedPerson lookup failed for %s: %s", patient_uuid, exc)
             return []
 
         relationships: List[Dict[str, Any]] = []

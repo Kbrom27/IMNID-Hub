@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import threading
 from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -9,6 +10,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.util.retry import Retry
+
+logger = logging.getLogger(__name__)
 
 try:
     from backend.core.tls import NoSslRetry, resolve_tls_verify, should_allow_lan_self_signed_fallback
@@ -30,13 +33,21 @@ def _install_connection_retries(session: requests.Session) -> None:
         connect=5,
         read=5,
         backoff_factor=1.0,
-        status_forcelist=(429, 500, 502, 503, 504),
+        status_forcelist=(429, 502, 503, 504),
         respect_retry_after_header=True,
         allowed_methods=frozenset({"GET", "HEAD", "OPTIONS", "TRACE"}),
     )
     adapter = HTTPAdapter(max_retries=retry, pool_connections=32, pool_maxsize=32)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
+
+
+def _is_fatal_auth_or_tls_error(exc: BaseException) -> bool:
+    if isinstance(exc, requests.exceptions.SSLError):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in (401, 403)
+    return False
 
 
 def normalize_base_url(raw: str) -> str:
@@ -151,19 +162,22 @@ class ApiClient:
         return authenticated
 
     def get_json(self, url: str, params: Optional[Dict[str, str]] = None) -> Dict:
+        with self._lock:
+            has_session = self.session_ok
+            creds = (self.username, self.password)
         kwargs = {"params": params, "timeout": (15, 120)}
-        if not self.session_ok:
-            kwargs["auth"] = (self.username, self.password)
+        if not has_session:
+            kwargs["auth"] = creds
         response = self._session_get(url, **kwargs)
         # Auto re-authenticate once if a long-running Tomcat JSESSIONID expired mid-sync
-        if response.status_code == 401 and self.session_ok and self.username:
+        if response.status_code == 401 and has_session and creds[0]:
             with self._lock:
                 self.session_ok = False
                 try:
                     self.login_session()
-                except Exception:
-                    pass
-            retry_kwargs = {"params": params, "timeout": (15, 120), "auth": (self.username, self.password)}
+                except Exception as exc:
+                    logger.warning("OpenMRS session re-authentication failed: %s", exc)
+            retry_kwargs = {"params": params, "timeout": (15, 120), "auth": creds}
             response = self._session_get(url, **retry_kwargs)
         response.raise_for_status()
         self._sync_base_url_from_response(response)
@@ -189,6 +203,8 @@ class ApiClient:
                 page_params["limit"] = str(limit)
                 page_params["startIndex"] = str(start_index)
                 url = f"{self.base_url}/{resource.lstrip('/')}"
+                if start_index == 0:
+                    seen_urls.add(self._rebase_next_link(requests.Request("GET", url, params=page_params).prepare().url or url))
                 raw = self.get_json(url, params=page_params)
             results = raw.get("results") or []
             if not results:
@@ -199,7 +215,9 @@ class ApiClient:
                 next_url = next_link
                 continue
             next_url = None
-            if len(results) < limit:
+            total_count = raw.get("totalCount")
+            has_more_by_total = isinstance(total_count, int) and len(all_results) < total_count
+            if not has_more_by_total and len(results) < limit:
                 break
             start_index += len(results)
 
@@ -221,6 +239,8 @@ class ApiClient:
                 raw = self.get_json(rebased)
             else:
                 url = f"{self.base_url}/{path}{separator}limit={limit}&startIndex={start_index}"
+                if start_index == 0:
+                    seen_urls.add(self._rebase_next_link(url))
                 raw = self.get_json(url)
             results = raw.get("results") or []
             if not results:
@@ -231,7 +251,9 @@ class ApiClient:
                 next_url = next_link
                 continue
             next_url = None
-            if len(results) < limit:
+            total_count = raw.get("totalCount")
+            has_more_by_total = isinstance(total_count, int) and len(all_results) < total_count
+            if not has_more_by_total and len(results) < limit:
                 break
             start_index += len(results)
 
@@ -255,6 +277,7 @@ class ApiClient:
         v_bounded = "custom:(uuid,startDatetime,stopDatetime,patient:(uuid,display),visitType:(uuid,name))"
         v_basic = "custom:(uuid,startDatetime,patient:(uuid,display),visitType:(uuid,name))"
 
+        last_err: Optional[Exception] = None
         for v_rep in (v_rich, v_bounded, v_basic):
             params = {
                 "includeInactive": "true",
@@ -270,31 +293,23 @@ class ApiClient:
                 params["toStartDate"] = f"{padded_end}T23:59:59.999Z"
 
             if visit_type_uuid:
-                params_with_type = dict(params)
-                params_with_type["visitType"] = visit_type_uuid
-                try:
-                    return self.get_all_results_by_params("visit", params=params_with_type, limit=page_size)
-                except requests.HTTPError as exc:
-                    status = exc.response.status_code if exc.response is not None else 0
-                    if status in (401, 403, 429):
-                        raise
-                    if status != 400 and v_rep == v_basic:
-                        pass
-                except Exception:
-                    if v_rep == v_basic:
-                        raise
+                params["visitType"] = visit_type_uuid
 
             try:
                 return self.get_all_results_by_params("visit", params=params, limit=page_size)
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429) or v_rep == v_basic:
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status == 429:
                     raise
-                continue
-            except Exception:
+                if isinstance(exc, requests.exceptions.RetryError):
+                    raise
+                last_err = exc
+                logger.warning("OpenMRS /visit query failed for rep=%s (status=%s): %s", v_rep, status, exc)
                 if v_rep == v_basic:
                     raise
                 continue
+        if last_err is not None:
+            raise last_err
         return []
 
     def get_patient_identifiers(self, patient_uuid: str) -> List[Dict]:
@@ -312,12 +327,11 @@ class ApiClient:
                 )
                 if isinstance(results, list) and results:
                     return results
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status == 429:
                     raise
-                continue
-            except Exception:
+                logger.warning("OpenMRS identifier lookup failed for patient %s (rep=%s): %s", patient_uuid, rep, exc)
                 continue
 
         patient_url = urljoin(self.base_url + "/", f"patient/{patient_uuid}")
@@ -330,28 +344,45 @@ class ApiClient:
                 ids = data.get("identifiers")
                 if isinstance(ids, list) and ids:
                     return ids
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status == 429:
                     raise
-                continue
-            except Exception:
+                logger.warning("OpenMRS patient identifier fallback failed for %s (rep=%s): %s", patient_uuid, rep, exc)
                 continue
         return []
 
     def get_patient_person(self, patient_uuid: str) -> Dict:
         person_url = urljoin(self.base_url + "/", f"person/{patient_uuid}")
-        return self.get_json(
-            person_url,
-            params={
-                "v": (
-                    "custom:(age,gender,birthdate,deathDate,causeOfDeath,"
-                    "preferredName:(givenName,middleName,familyName),"
-                    "preferredAddress:(address1,address2,address3,cityVillage,stateProvince,countyDistrict),"
-                    "auditInfo:(dateCreated),attributes:(attributeType:(display),value))"
-                )
-            },
+        reps = (
+            (
+                "custom:(age,gender,birthdate,deathDate,causeOfDeath,"
+                "preferredName:(givenName,middleName,familyName),"
+                "preferredAddress:(address1,address2,address3,cityVillage,stateProvince,countyDistrict),"
+                "auditInfo:(dateCreated),attributes:(attributeType:(display),value))"
+            ),
+            (
+                "custom:(age,gender,birthdate,deathDate,"
+                "preferredName:(givenName,middleName,familyName),"
+                "preferredAddress:(address1,address2,address3,cityVillage,stateProvince,countyDistrict),"
+                "attributes:(attributeType:(display),value))"
+            ),
+            "default",
         )
+        last_err: Optional[Exception] = None
+        for rep in reps:
+            try:
+                return self.get_json(person_url, params={"v": rep})
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (404, 429, 502, 503, 504):
+                    raise
+                last_err = exc
+                logger.warning("OpenMRS person lookup failed for %s (rep=%s): %s", patient_uuid, rep, exc)
+                continue
+        if last_err is not None:
+            raise last_err
+        return {}
 
     def get_patient_relationships(self, patient_uuid: str) -> List[Dict]:
         preferred_paths = [
@@ -364,12 +395,11 @@ class ApiClient:
                 results = self.get_all_results(path)
                 if isinstance(results, list):
                     return results
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status == 429:
                     raise
-                continue
-            except Exception:
+                logger.warning("OpenMRS relationship lookup failed for %s (%s): %s", patient_uuid, path, exc)
                 continue
         return []
 
@@ -387,14 +417,23 @@ class ApiClient:
             ),
             (
                 f"obs?patient={patient_uuid}"
+                "&v=custom:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "encounter:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid)),"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value)))))"
+            ),
+            (
+                f"obs?patient={patient_uuid}"
                 "&v=custom:(uuid,display,obsDatetime,concept:(uuid,name,display),value,"
-                "encounter:(uuid,encounterDatetime,encounterType:(uuid,display),form:(name,display,uuid)),"
+                "encounter:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid)),"
                 "groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value)))))"
             ),
             (
                 f"obs?patient={patient_uuid}"
                 "&v=custom:(uuid,display,obsDatetime,concept:(uuid,name,display),value,"
-                "encounter:(uuid,encounterDatetime,encounterType:(uuid,display)),"
+                "encounter:(uuid,encounterDatetime,encounterType:(uuid,display),form:(name,display,uuid)),"
                 "groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value)))))"
             ),
             (
@@ -407,33 +446,29 @@ class ApiClient:
         for path in preferred_paths:
             try:
                 return self.get_all_results(path)
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429, 502, 503, 504):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (429, 502, 503, 504):
                     raise
                 last_err = exc
+                logger.warning("OpenMRS /obs fallback triggered for %s (status=%s): %s", patient_uuid, status, exc)
                 continue
         if last_err is not None:
             raise last_err
         return []
 
     def get_patient_orders(self, patient_uuid: str) -> List[Dict]:
+        # Do NOT pass status=any without careSetting: OpenMRS 2.x/3.x raises HTTP 500
+        # ("CareSetting is required" in OrderServiceImpl:586).
         preferred_paths = [
             (
-                f"order?patient={patient_uuid}&status=any"
+                f"order?patient={patient_uuid}"
                 "&v=custom:(uuid,display,action,voided,instructions,dosingInstructions,commentToFulfiller,"
                 "dateActivated,dateCreated,dateStopped,autoExpireDate,scheduledDate,"
                 "orderer:(display,person:(display)),orderType:(display),type,"
                 "concept:(uuid,display),drug:(display,name,strength),dose,"
                 "doseUnits:(display),frequency:(display,name),duration,durationUnits:(display),"
                 "quantity,quantityUnits:(display),route:(display),asNeeded)"
-            ),
-            (
-                f"order?patient={patient_uuid}&status=any"
-                "&v=custom:(uuid,display,action,voided,instructions,commentToFulfiller,dateActivated,dateCreated,"
-                "orderer:(display),orderType:(display),type,concept:(display),drug:(display),dose,"
-                "doseUnits:(display),frequency:(display),duration,durationUnits:(display),"
-                "quantity,route:(display))"
             ),
             (
                 f"order?patient={patient_uuid}"
@@ -460,16 +495,17 @@ class ApiClient:
         for path in preferred_paths:
             try:
                 return self.get_all_results(path)
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429, 502, 503, 504):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (429, 502, 503, 504):
                     raise
                 if status == 404:
                     return []
                 last_err = exc
+                logger.warning("OpenMRS /order fallback triggered for %s (status=%s): %s", patient_uuid, status, exc)
                 continue
         if last_err is not None:
-            raise last_err
+            logger.warning("OpenMRS /order unavailable for %s after fallbacks; continuing without direct orders: %s", patient_uuid, last_err)
         return []
 
     def get_patient_encounters(self, patient_uuid: str) -> List[Dict]:
@@ -481,7 +517,8 @@ class ApiClient:
                 "order:(uuid,orderType:(display),concept:(display)),"
                 "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
                 "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
-                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value)))),"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value))))),"
                 "orders:(uuid,display,action,voided,instructions,dosingInstructions,commentToFulfiller,"
                 "dateActivated,dateCreated,dateStopped,autoExpireDate,scheduledDate,"
                 "orderer:(display,person:(display)),orderType:(display),type,"
@@ -491,20 +528,24 @@ class ApiClient:
             (
                 f"encounter?patient={patient_uuid}"
                 "&v=custom:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid),"
-                "obs:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value)))),"
+                "obs:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value,"
+                "groupMembers:(uuid,display,obsDatetime,voided,concept:(uuid,name,display),value))))),"
                 "orders:(display,action,instructions,commentToFulfiller,dateActivated,dateCreated,orderType:(display),type,"
                 "concept:(display),drug:(display),dose,doseUnits:(display),frequency:(display),"
                 "duration,durationUnits:(display),quantity,route:(display)))"
             ),
             (
                 f"encounter?patient={patient_uuid}"
-                "&v=custom:(uuid,encounterDatetime,encounterType:(uuid,display),form:(name,display,uuid),"
+                "&v=custom:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid),"
                 "obs:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value)))),"
                 "orders:(display,dateActivated,dateCreated,orderType:(display),concept:(display)))"
             ),
             (
                 f"encounter?patient={patient_uuid}"
-                "&v=custom:(uuid,encounterDatetime,encounterType:(uuid,display),form:(name,display,uuid),"
+                "&v=custom:(uuid,encounterDatetime,visit:(uuid),encounterType:(uuid,display),form:(name,display,uuid),"
                 "obs:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value,groupMembers:(uuid,display,obsDatetime,concept:(uuid,name,display),value)))))"
             ),
             f"encounter?patient={patient_uuid}&v=full",
@@ -516,11 +557,12 @@ class ApiClient:
                 results = self.get_all_results(path)
                 if isinstance(results, list):
                     return results
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429, 502, 503, 504):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (429, 502, 503, 504):
                     raise
                 last_err = exc
+                logger.warning("OpenMRS /encounter fallback triggered for %s (status=%s): %s", patient_uuid, status, exc)
                 continue
         if last_err is not None:
             raise last_err
@@ -533,7 +575,7 @@ class ApiClient:
             f"bahmnicore/diagnosis?patientUuid={patient_uuid}",
         ):
             try:
-                payload = self.get_json(path)
+                payload = self.get_json(f"{self.base_url}/{path.lstrip('/')}")
                 if isinstance(payload, list):
                     return [d for d in payload if isinstance(d, dict)]
                 if isinstance(payload, dict):
@@ -541,12 +583,12 @@ class ApiClient:
                         val = payload.get(key)
                         if isinstance(val, list):
                             return [d for d in val if isinstance(d, dict)]
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429, 502, 503, 504):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (429, 502, 503, 504):
                     raise
-                continue
-            except Exception:
+                if status not in (400, 404, 501):
+                    logger.warning("Bahmni diagnoses endpoint %s failed for %s (status=%s): %s", path, patient_uuid, status, exc)
                 continue
         return []
 
@@ -557,7 +599,7 @@ class ApiClient:
             f"bahmnicore/drugOrders/active?patientUuid={patient_uuid}",
         ):
             try:
-                payload = self.get_json(path)
+                payload = self.get_json(f"{self.base_url}/{path.lstrip('/')}")
                 if isinstance(payload, list):
                     return [d for d in payload if isinstance(d, dict)]
                 if isinstance(payload, dict):
@@ -568,12 +610,12 @@ class ApiClient:
                             out.extend(d for d in val if isinstance(d, dict))
                     if out:
                         return out
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429, 502, 503, 504):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (429, 502, 503, 504):
                     raise
-                continue
-            except Exception:
+                if status not in (400, 404, 501):
+                    logger.warning("Bahmni drugOrders endpoint %s failed for %s (status=%s): %s", path, patient_uuid, status, exc)
                 continue
         return []
 
@@ -583,18 +625,18 @@ class ApiClient:
             f"bahmnicore/labOrderResults?patientUuid={patient_uuid}",
         ):
             try:
-                payload = self.get_json(path)
+                payload = self.get_json(f"{self.base_url}/{path.lstrip('/')}")
                 if isinstance(payload, list):
                     return [d for d in payload if isinstance(d, dict)]
                 if isinstance(payload, dict):
                     results = payload.get("results") or payload.get("labOrderResults")
                     if isinstance(results, list):
                         return [d for d in results if isinstance(d, dict)]
-            except requests.HTTPError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
-                if status in (401, 403, 429, 502, 503, 504):
+            except (requests.HTTPError, requests.exceptions.RequestException) as exc:
+                status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else 0
+                if _is_fatal_auth_or_tls_error(exc) or status in (429, 502, 503, 504):
                     raise
-                continue
-            except Exception:
+                if status not in (400, 404, 501):
+                    logger.warning("Bahmni labOrderResults endpoint %s failed for %s (status=%s): %s", path, patient_uuid, status, exc)
                 continue
         return []

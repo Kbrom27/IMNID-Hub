@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import requests
+
 try:
     from clients.openmrs_client import ApiClient, normalize_base_url
 except ImportError:
@@ -21,6 +23,7 @@ try:
         FACILITY_CODES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        RESOURCES_DIR,
         canonical_visit_type_key,
         determine_program_from_visit_types,
         format_visit_type_label,
@@ -34,6 +37,7 @@ except ImportError:
         FACILITY_CODES,
         MATERNAL_PROGRAM,
         NEONATAL_PROGRAM,
+        RESOURCES_DIR,
         canonical_visit_type_key,
         determine_program_from_visit_types,
         format_visit_type_label,
@@ -89,6 +93,7 @@ def _save_chk(path: Path, data: Dict[str, Any], *, job_key: Optional[str] = None
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -247,6 +252,8 @@ def fetch_openmrs_export_rows(
     concurrency = min(8, max(1, len(merged_patients)))
     executor = ThreadPoolExecutor(max_workers=concurrency)
     cancelled = False
+    failed_patients: List[Tuple[str, str]] = []
+    filtered_out = 0
     try:
         futures = {}
         for item in merged_patients:
@@ -287,6 +294,15 @@ def fetch_openmrs_export_rows(
             try:
                 fixed_row, obs_values = future.result()
             except Exception as exc:
+                is_fatal = isinstance(exc, requests.exceptions.SSLError) or (
+                    isinstance(exc, requests.HTTPError)
+                    and exc.response is not None
+                    and exc.response.status_code in (401, 403)
+                )
+                if is_fatal:
+                    cancelled = True
+                    raise
+                failed_patients.append((p_uuid, f"{type(exc).__name__}: {exc}"))
                 if log_callback:
                     log_callback(f"Warning: skipped patient {p_uuid} due to extraction error: {exc}")
                 continue
@@ -298,6 +314,8 @@ def fetch_openmrs_export_rows(
                 buffered_rows.append((fixed_row, obs_values))
                 if ckpt:
                     ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
+            else:
+                filtered_out += 1
             if ckpt:
                 ckpt.mark_done(ns, ckpt_item_key)
                 done_now = ckpt.done_count(ns)
@@ -325,6 +343,19 @@ def fetch_openmrs_export_rows(
                 items_done=ckpt.done_count(ns),
                 total=len(merged_patients),
             )
+
+    if log_callback and merged_patients:
+        log_callback(
+            f"Bahmni extraction summary: {len(buffered_rows)} exported, "
+            f"{filtered_out} filtered (eligibility/required form), "
+            f"{len(failed_patients)} failed (from {len(merged_patients)} patient(s))."
+        )
+    if merged_patients and len(buffered_rows) == 0 and failed_patients:
+        sample_uuid, sample_err = failed_patients[0]
+        raise RuntimeError(
+            f"All {len(failed_patients)} attempted Bahmni patient extraction(s) failed "
+            f"(first failure on {sample_uuid}: {sample_err})."
+        )
 
     headers = [clean_csv_cell(column) for column in DETAIL_COLUMNS + all_obs_columns]
     rows: List[Dict[str, str]] = []
@@ -358,7 +389,7 @@ def pick_bahmni_system_mapping_files(
     resources_dir: Optional[Path] = None,
 ) -> Tuple[Path, Path, Path]:
     """Return the built-in IMNID Bahmni System Mapping files from ``Resources/Bahmni``."""
-    res = resources_dir or (Path(__file__).resolve().parent / "Resources")
+    res = resources_dir or RESOURCES_DIR
     bahmni_dir = res / "Bahmni"
     is_maternal = (
         program_value == MATERNAL_PROGRAM
@@ -392,7 +423,7 @@ def pick_bahmni_mapping_files(
     if use_system_mapping:
         return pick_bahmni_system_mapping_files(program_value, resources_dir=resources_dir)
 
-    res = resources_dir or (Path(__file__).resolve().parent / "Resources")
+    res = resources_dir or RESOURCES_DIR
     is_maternal = (
         program_value == MATERNAL_PROGRAM
         or "maternal" in str(program_value).lower()

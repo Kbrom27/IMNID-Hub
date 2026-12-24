@@ -84,6 +84,7 @@ def _save_chk(path: Path, data: Dict[str, Any], *, job_key: Optional[str] = None
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -277,6 +278,7 @@ def run_o3_export(
         fhir_client=active_fhir,
         extraction_mode=mode,
         cancel_event=cancel_event,
+        log_callback=log_callback,
     )
     return output_path, program_value, count
 
@@ -320,6 +322,7 @@ def run_o3_transform(
         out_path,
         progress_callback=progress_callback,
         pipeline_ctx=pipeline_ctx,
+        log_callback=log_callback,
     )
 
     if log_callback:
@@ -352,13 +355,16 @@ def run_o3_import(
 ) -> Dict[str, Any]:
     resolved_log = log_path or (input_path.parent / "dhis2_import_value_issues.csv")
     if pipeline_ctx is None:
-        prog_val = MATERNAL_PROGRAM
-        try:
-            with input_path.open("r", newline="", encoding="utf-8-sig") as fh:
-                first = next(csv.DictReader(fh), {}) or {}
-                prog_val = normalize_program_value(first.get("program", "")) or MATERNAL_PROGRAM
-        except Exception:
-            pass
+        with input_path.open("r", newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames or "program" not in reader.fieldnames:
+                raise RuntimeError(f"Transformed CSV '{input_path.name}' is missing required 'program' column.")
+            first = next(reader, None)
+            if first is None:
+                raise RuntimeError(f"Transformed CSV '{input_path.name}' contains no data rows to import.")
+            prog_val = normalize_program_value(first.get("program", ""))
+            if not prog_val:
+                raise RuntimeError(f"Transformed CSV '{input_path.name}' has an unrecognized or blank 'program' value.")
         pipeline_ctx = build_pipeline_context(
             system="o3",
             program_value=prog_val,
@@ -526,6 +532,7 @@ def run_o3_sync(
         transformed_path,
         progress_callback=_on_o3_transform,
         pipeline_ctx=pipeline_ctx,
+        log_callback=log_callback,
     )
 
     counts: Dict[str, Any] = {

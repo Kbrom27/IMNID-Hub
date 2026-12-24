@@ -315,7 +315,18 @@ def normalize_program_key(value: object) -> str:
 
 
 def normalize_target_key(value: object) -> str:
-    return normalize_rule_text(value)
+    raw = str(value or "")
+    if " :: " in raw:
+        stage_part, rest_part = raw.split(" :: ", 1)
+        try:
+            from core.context import normalize_stage_name
+        except ImportError:
+            try:
+                from backend.modules.interop.core.context import normalize_stage_name
+            except ImportError:
+                normalize_stage_name = lambda s: s  # type: ignore
+        raw = f"{normalize_stage_name(stage_part)} :: {rest_part}"
+    return normalize_rule_text(raw)
 
 
 def value_mapping_path_for_program(program: str = "", value_mapping_path: Optional[Path] = None) -> Path:
@@ -518,7 +529,14 @@ def parse_ordered_options(options_text: str) -> List[Dict[str, str]]:
 
 
 def get_field_rule(target_header: str) -> Dict[str, object]:
-    return FIELD_RULES.get(target_header, {})
+    if target_header in FIELD_RULES:
+        return FIELD_RULES[target_header]
+    norm_key = normalize_target_key(target_header)
+    if norm_key:
+        for key, rule in FIELD_RULES.items():
+            if normalize_target_key(key) == norm_key:
+                return rule
+    return {}
 
 
 def get_preferred_source_headers(target_header: str) -> List[str]:

@@ -123,7 +123,11 @@ class BahmniAdapter(EmrAdapter):
         pipeline_ctx.check_cancelled()
         visit_types = self.api.get_visit_types()
         matched_visit = next(
-            (vt for vt in visit_types if str(vt.get("name") or "").lower() == visit_type_name.lower()),
+            (
+                vt
+                for vt in visit_types
+                if str(vt.get("name") or vt.get("display") or "").strip().lower() == visit_type_name.strip().lower()
+            ),
             None,
         )
         if not matched_visit:
@@ -153,6 +157,7 @@ class BahmniAdapter(EmrAdapter):
             fetch_concurrency=8,
             cancel_event=pipeline_ctx.cancel_event,
             progress_callback=progress_callback,
+            log_callback=log_callback,
         )
         return count, "OpenMRS REST v1"
 
@@ -182,10 +187,10 @@ class O3Adapter(EmrAdapter):
         self.fhir_client: Optional[FhirR4Client] = None
         if self.extraction_mode in ("auto", "fhir"):
             self.fhir_client = FhirR4Client(
-                base_url=base_url,
+                base_url=self.api.base_url,
                 username=username,
                 password=password,
-                tls_verify=tls_verify,
+                tls_verify=self.api.session.verify,
             )
 
     def resolve_program(self, visit_type_name: str) -> str:
@@ -229,7 +234,11 @@ class O3Adapter(EmrAdapter):
 
         visit_types = self.api.get_visit_types()
         matched_visit = next(
-            (vt for vt in visit_types if str(vt.get("name") or "").lower() == visit_type_name.lower()),
+            (
+                vt
+                for vt in visit_types
+                if str(vt.get("name") or vt.get("display") or "").strip().lower() == visit_type_name.strip().lower()
+            ),
             None,
         )
         if not matched_visit:
@@ -265,6 +274,7 @@ class O3Adapter(EmrAdapter):
             fhir_client=active_fhir,
             extraction_mode=self.extraction_mode,
             cancel_event=pipeline_ctx.cancel_event,
+            log_callback=log_callback,
         )
         return count, protocol_label
 
@@ -451,9 +461,17 @@ def run_unified_sync(
                 indent=2,
             )
             fd, tmp_name = tempfile.mkstemp(prefix=".chk_", suffix=".tmp", dir=str(checkpoint_file.parent))
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload_str)
-            os.replace(tmp_name, checkpoint_file)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload_str)
+                os.chmod(tmp_name, 0o644)
+                os.replace(tmp_name, checkpoint_file)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         except Exception:
             pass
 

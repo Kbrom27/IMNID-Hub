@@ -159,6 +159,20 @@ def resolve_tls_verify(
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         return False
 
+    # Guard against stale REQUESTS_CA_BUNDLE / CURL_CA_BUNDLE env vars on Windows desktops
+    # (which otherwise cause requests to crash with OSError instead of using certifi).
+    for ca_var in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        raw_ca = (os.getenv(ca_var) or "").strip()
+        if raw_ca and not Path(raw_ca).is_file():
+            try:
+                import certifi
+                ca_file = certifi.where()
+                if ca_file and Path(ca_file).is_file():
+                    return ca_file
+            except Exception:
+                pass
+            break
+
     return True
 
 

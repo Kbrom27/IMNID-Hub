@@ -857,6 +857,167 @@ console.log('NODE_VM_OK');
             fake_api.resolve_https_redirect.assert_called_once()
             fake_api.close.assert_called_once()
 
+    def test_cm21_unlock_partial_and_full_preserves_other_forms_and_hospital_rules(self):
+        base_fc = (
+            "Bahmni.ConceptSet.FormConditions.rules = {\n"
+            "  'Hospital Trigger': function () { return { show: ['Keep Me'] }; }\n"
+            "};\n"
+        )
+        base_cc = (
+            "var LOCK_AFTER_HOURS = {\n"
+            "  'ANC Form': 1/60,\n"
+            "  'Delivery summary form': 24\n"
+            "};\n"
+            "angular.module('customHospital', []);\n"
+        )
+        entries = [
+            {"name": "Maternal History", "uuid": "old-mh", "source": "obs_templates", "replacement": "Maternal History form"},
+            {"name": "APH folloup sheet", "uuid": "old-aph", "source": "obs_templates", "replacement": "APH chart"},
+            {"name": "PROM followup", "uuid": "fb-prom", "source": "form_builder", "replacement": "PROM chart"},
+        ]
+        locked_fc, _ = bef.merge_readonly_forms_into_fc(base_fc, entries)
+        locked_cc, _ = bef.merge_readonly_forms_into_custom_control_js(base_cc, entries[:2])
+
+        # Collect union across both files and detect hospital LOCK_AFTER_HOURS read-only
+        collected = bef.collect_readonly_forms_from_texts(locked_fc, locked_cc)
+        self.assertEqual(len(collected), 3)
+        by_uuid = {c["uuid"]: c for c in collected}
+        self.assertEqual(by_uuid["old-mh"]["found_in"], ["formConditions.js", "customControl.js"])
+        self.assertEqual(by_uuid["fb-prom"]["found_in"], ["formConditions.js"])
+        self.assertEqual(bef.detect_lock_after_hours_forms(locked_cc), ["ANC Form", "Delivery summary form"])
+
+        # Partial unlock: remove APH folloup sheet only; others remain locked & hospital rules preserved
+        rem_fc, rm_fc = bef.remove_readonly_forms_entries(bef.extract_readonly_forms_entries(locked_fc), [{"name": "APH folloup sheet", "uuid": "old-aph"}])
+        self.assertEqual([r["uuid"] for r in rm_fc], ["old-aph"])
+        self.assertEqual({r["uuid"] for r in rem_fc}, {"old-mh", "fb-prom"})
+        part_fc = bef.replace_readonly_forms_in_fc(locked_fc, rem_fc)
+        self.assertIn("Hospital Trigger", part_fc)
+        self.assertIn(bef.IMNID_READONLY_START, part_fc)
+        self.assertNotIn("old-aph", part_fc)
+        self.assertIn("old-mh", part_fc)
+        self.assertIn("fb-prom", part_fc)
+
+        rem_cc, rm_cc = bef.remove_readonly_forms_entries(bef.extract_readonly_forms_entries(locked_cc), [{"name": "APH folloup sheet", "uuid": "old-aph"}])
+        self.assertEqual([r["uuid"] for r in rm_cc], ["old-aph"])
+        part_cc = bef.replace_readonly_forms_in_custom_control_js(locked_cc, rem_cc)
+        self.assertIn("LOCK_AFTER_HOURS", part_cc)
+        self.assertIn("customHospital", part_cc)
+        self.assertNotIn("old-aph", part_cc)
+        self.assertIn("old-mh", part_cc)
+
+        # Full unlock: strips guard blocks completely while keeping hospital rules & non-empty fallback when file had only guard
+        full_fc = bef.replace_readonly_forms_in_fc(part_fc, [])
+        self.assertNotIn(bef.IMNID_READONLY_START, full_fc)
+        self.assertIn("Hospital Trigger", full_fc)
+        full_cc = bef.replace_readonly_forms_in_custom_control_js(part_cc, [])
+        self.assertNotIn(bef.IMNID_READONLY_START, full_cc)
+        self.assertIn("LOCK_AFTER_HOURS", full_cc)
+        self.assertIn("customHospital", full_cc)
+
+        only_guard_fc, _ = bef.merge_readonly_forms_into_fc("", entries[:1])
+        stripped_empty_fc = bef.replace_readonly_forms_in_fc(only_guard_fc, [])
+        self.assertTrue(len(stripped_empty_fc.strip()) > 0)
+        self.assertIn("Bahmni.ConceptSet.FormConditions.rules", stripped_empty_fc)
+
+        if shutil.which("node"):
+            with tempfile.TemporaryDirectory() as td:
+                for idx, content in enumerate((part_fc, part_cc, full_fc, full_cc, stripped_empty_fc)):
+                    fp = Path(td) / f"chk_{idx}.js"
+                    fp.write_text(content, encoding="utf-8")
+                    proc = subprocess.run(["node", "--check", str(fp)], capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_cm21_unlock_worker_deploys_only_modified_files_and_validates_set_result_file(self):
+        import zipfile
+        from unittest.mock import patch
+        from backend.core.config import settings
+        from backend.modules.concepts import service as svc
+        from backend.modules.concepts import bahmni_ssh_deployer as sshd
+
+        entries = [
+            {"name": "Maternal History", "uuid": "old-mh", "source": "obs_templates", "replacement": "Maternal History form"},
+            {"name": "PROM followup", "uuid": "fb-prom", "source": "form_builder", "replacement": "PROM chart"},
+        ]
+        live_fc, _ = bef.merge_readonly_forms_into_fc("Bahmni.ConceptSet.FormConditions.rules = { 'Keep': function () { return {}; } };\n", entries)
+        live_cc, _ = bef.merge_readonly_forms_into_custom_control_js("/* hospital */\n", entries[:1])
+
+        deployed_fc = []
+        deployed_cc = []
+
+        def _fake_deploy_configs(**kwargs):
+            deployed_fc.append(Path(kwargs["merged_fc_path"]).read_text(encoding="utf-8"))
+            return {"ok": True, "host": "h1", "remote_clinical_dir": "/var/www", "remote_backup_dir": "/root/bak_fc", "deployed_files": ["formConditions.js"]}
+
+        def _fake_deploy_cc(**kwargs):
+            deployed_cc.append(Path(kwargs["files"]["js/customControl.js"]).read_text(encoding="utf-8"))
+            return {"ok": True, "host": "h1", "remote_custom_dir": "/var/www/cdc", "remote_backup_dir": "/root/bak_cc", "deployed_files": ["js/customControl.js"]}
+
+        with tempfile.TemporaryDirectory() as td:
+            orig_data = settings.DATA_DIR
+            settings.DATA_DIR = td
+            try:
+                fake_ctx = MagicMock()
+                fake_ctx.job_id = "cm21_t1"
+                fake_ctx.artifacts = {}
+                fake_ctx.logs = []
+                fake_ctx.log = lambda msg: fake_ctx.logs.append(msg)
+                result_paths = {}
+                fake_ctx.set_result_file = lambda file_path: result_paths.update({"p": file_path})
+
+                with (
+                    patch.object(svc, "get_server_connection", return_value={"base_url": "https://h1/openmrs", "username": "root", "secret": "pw"}),
+                    patch.object(sshd, "fetch_configs_via_ssh", return_value=(None, live_fc, [])),
+                    patch.object(sshd, "fetch_custom_display_control_via_ssh", return_value=({"js/customControl.js": live_cc}, [])),
+                    patch.object(sshd, "deploy_configs_via_ssh", side_effect=_fake_deploy_configs),
+                    patch.object(sshd, "deploy_custom_display_control_via_ssh", side_effect=_fake_deploy_cc),
+                ):
+                    # Unlock PROM followup (only present in formConditions.js, NOT in customControl.js)
+                    svc.run_legacy21_unlock_readonly_forms_worker(
+                        fake_ctx,
+                        selected_forms=[{"name": "PROM followup", "uuid": "fb-prom", "source": "form_builder"}],
+                        deploy_configs_ssh=True,
+                    )
+                self.assertEqual(len(deployed_fc), 1)
+                self.assertEqual(len(deployed_cc), 0)  # untouched customControl.js must NOT be redeployed!
+                self.assertNotIn("fb-prom", deployed_fc[0])
+                self.assertIn("old-mh", deployed_fc[0])
+                self.assertIn("Keep", deployed_fc[0])
+                zp = Path(result_paths["p"])
+                self.assertTrue(zp.is_file())
+                with zipfile.ZipFile(zp, "r") as zf:
+                    names = set(zf.namelist())
+                    self.assertIn("unlocked_forms_report.csv", names)
+                    self.assertIn("config/backup/formConditions.js", names)
+                    self.assertIn("config/merged/formConditions.js", names)
+                    self.assertNotIn("config/merged/customControl.js", names)
+
+                # Now unlock Maternal History (present in BOTH files)
+                deployed_fc.clear()
+                deployed_cc.clear()
+                with (
+                    patch.object(svc, "get_server_connection", return_value={"base_url": "https://h1/openmrs", "username": "root", "secret": "pw"}),
+                    patch.object(sshd, "fetch_configs_via_ssh", return_value=(None, live_fc, [])),
+                    patch.object(sshd, "fetch_custom_display_control_via_ssh", return_value=({"js/customControl.js": live_cc}, [])),
+                    patch.object(sshd, "deploy_configs_via_ssh", side_effect=_fake_deploy_configs),
+                    patch.object(sshd, "deploy_custom_display_control_via_ssh", side_effect=_fake_deploy_cc),
+                ):
+                    fetched = svc.fetch_readonly_forms_sync()
+                    self.assertEqual(fetched["count"], 2)
+                    self.assertEqual(fetched["source"], "ssh")
+                    svc.run_legacy21_unlock_readonly_forms_worker(
+                        fake_ctx,
+                        selected_forms=[{"name": "Maternal History", "uuid": "old-mh", "source": "obs_templates"}],
+                        deploy_configs_ssh=True,
+                    )
+                self.assertEqual(len(deployed_fc), 1)
+                self.assertEqual(len(deployed_cc), 1)
+                self.assertNotIn("old-mh", deployed_fc[0])
+                self.assertIn("fb-prom", deployed_fc[0])
+                self.assertNotIn(bef.IMNID_READONLY_START, deployed_cc[0])
+                self.assertIn("/* hospital */", deployed_cc[0])
+            finally:
+                settings.DATA_DIR = orig_data
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from backend.core.jobs.engine import job_engine
 from backend.routers.auth import get_current_user
 
 from backend.modules.concepts.service import (
+    fetch_readonly_forms_sync,
     get_openmrs_client,
     run_bahmni_convert_worker,
     run_bulk_folder_import_worker,
@@ -43,6 +44,7 @@ from backend.modules.concepts.service import (
     run_legacy21_dd_diff_convert_worker,
     run_legacy21_export_worker,
     run_legacy21_tabular_import_worker,
+    run_legacy21_unlock_readonly_forms_worker,
     run_merge_schemas_worker,
     run_openmrs3_careforms_import_worker,
     run_openmrs3_form_update_worker,
@@ -1074,6 +1076,92 @@ async def legacy21_apply_existing_forms(
         base_url=req.base_url,
         username=req.username,
         password=req.password,
+        output_dir=req.output_dir,
+        deploy_configs_ssh=req.deploy_configs_ssh,
+        ssh_host=req.ssh_host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_password=req.ssh_password,
+        ssh_remote_dir=req.ssh_remote_dir,
+        docker_container=req.docker_container,
+    )
+    return {"status": "submitted", "job_id": job_id}
+
+
+# ==============================================================================
+# CM-21: Unlock Read-Only Forms (Restore Data Entry & Editing)
+# ==============================================================================
+class Legacy21FetchReadonlyFormsRequest(BaseModel):
+    server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = None
+    base_url: Optional[str] = None
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    docker_container: Optional[str] = None
+
+
+@router.post("/legacy-21/readonly-forms-fetch")
+@router.post("/legacy-readonly-forms-fetch")
+async def legacy21_readonly_forms_fetch(
+    req: Legacy21FetchReadonlyFormsRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    try:
+        return fetch_readonly_forms_sync(
+            server_type=req.server_type or "bahmni",
+            deployment_type=req.deployment_type,
+            base_url=req.base_url,
+            ssh_host=req.ssh_host,
+            ssh_port=req.ssh_port,
+            ssh_user=req.ssh_user,
+            ssh_password=req.ssh_password,
+            ssh_remote_dir=req.ssh_remote_dir,
+            docker_container=req.docker_container,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Could not fetch read-only forms: {exc}")
+
+
+class Legacy21UnlockReadonlyFormsRequest(BaseModel):
+    selected_forms: List[Dict[str, Any]] = Field(default_factory=list)
+    unlock_all: bool = False
+    server_type: Optional[str] = "bahmni"
+    deployment_type: Optional[str] = None
+    base_url: Optional[str] = None
+    output_dir: Optional[str] = None
+    deploy_configs_ssh: bool = True
+    ssh_host: Optional[str] = None
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_password: Optional[str] = None
+    ssh_remote_dir: Optional[str] = None
+    docker_container: Optional[str] = None
+
+
+@router.post("/legacy-21/unlock-readonly-forms")
+@router.post("/legacy-unlock-readonly-forms")
+async def legacy21_unlock_readonly_forms(
+    req: Legacy21UnlockReadonlyFormsRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if not req.unlock_all and not req.selected_forms:
+        raise HTTPException(
+            status_code=400,
+            detail="Please fetch read-only forms and tick at least one form to unlock.",
+        )
+    job_id = _start_concept_job(
+        "legacy21_unlock_readonly_forms",
+        run_legacy21_unlock_readonly_forms_worker,
+        selected_forms=req.selected_forms,
+        unlock_all=req.unlock_all,
+        server_type=req.server_type or "bahmni",
+        deployment_type=req.deployment_type,
+        base_url=req.base_url,
         output_dir=req.output_dir,
         deploy_configs_ssh=req.deploy_configs_ssh,
         ssh_host=req.ssh_host,

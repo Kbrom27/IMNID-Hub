@@ -1,12 +1,25 @@
 from __future__ import annotations
 
 import csv
+import logging
 import re
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+
+def _is_auth_or_tls_error(exc: BaseException) -> bool:
+    if isinstance(exc, requests.exceptions.SSLError):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in (401, 403)
+    return False
 
 try:
     from o3app.clients.openmrs_client import ApiClient
@@ -106,7 +119,9 @@ def get_patients_by_visit_type(
         vt_name = str(vt.get("name") or vt.get("display") or "").strip().lower()
 
         matches_uuid = bool(visit_type_uuid and vt_uuid == visit_type_uuid)
-        matches_name = bool(target_name and (vt_name == target_name or target_name in vt_name or vt_name in target_name))
+        matches_name = bool(
+            vt_name and target_name and (vt_name == target_name or target_name in vt_name or vt_name in target_name)
+        )
 
         if not (matches_uuid or matches_name):
             continue
@@ -614,17 +629,24 @@ def build_o3_patient_row(
     record_id = build_record_id(org_unit_code, patient_id)
 
     person: Dict = {}
+    person_err: Optional[Exception] = None
     if mode == "fhir" and fhir_person:
         person = fhir_person
     else:
         try:
             person = api.get_patient_person(patient_uuid) or {}
-        except Exception:
+        except Exception as exc:
+            if _is_auth_or_tls_error(exc):
+                raise
+            person_err = exc
+            logger.warning("Failed fetching person %s from OpenMRS 3 REST: %s", patient_uuid, exc)
             person = {}
         if fhir_person:
             for k, v in fhir_person.items():
                 if not person.get(k) and v:
                     person[k] = v
+        if not person and person_err is not None:
+            raise person_err
 
     if not is_patient_eligible_for_program(
         gender=person.get("gender"),
@@ -651,7 +673,13 @@ def build_o3_patient_row(
     else:
         obs_list = api.get_patient_obs(patient_uuid) or []
         encounters = api.get_patient_encounters(patient_uuid) or []
-        direct_orders = api.get_patient_orders(patient_uuid) or []
+        try:
+            direct_orders = api.get_patient_orders(patient_uuid) or []
+        except Exception as exc:
+            if _is_auth_or_tls_error(exc):
+                raise
+            logger.warning("Skipping direct orders for O3 patient %s: %s", patient_uuid, exc)
+            direct_orders = []
         if use_fhir and fhir_client is not None:
             # Hybrid FHIR R4 enrichment: supplement any encounters/observations missing from REST v1
             try:
@@ -711,12 +739,9 @@ def build_o3_patient_row(
 
     combined_obs_entries = encounter_obs_entries + standalone_obs_entries
     if require_form_completion and program_value in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
-        try:
-            from backend.modules.hmis.eligibility import has_required_form_obs
-            if not has_required_form_obs(combined_obs_entries, program_value):
-                return [], {}
-        except ImportError:
-            pass
+        from backend.modules.hmis.eligibility import has_required_form_obs
+        if not has_required_form_obs(combined_obs_entries, program_value):
+            return [], {}
     diagnoses = extract_diagnoses(combined_obs_entries)
     orders, medications, lab_results = collect_orders_and_medications(direct_orders, encounters)
 
@@ -884,12 +909,15 @@ def write_o3_patients_csv(
     fhir_client=None,
     extraction_mode: str = "auto",
     cancel_event=None,
+    log_callback=None,
 ) -> int:
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
     buffered_rows: List[Tuple[List[str], Dict[str, str]]] = []
     total_patients = len(patients)
     completed = 0
+    filtered_out = 0
+    failed_patients: List[Tuple[str, str]] = []
 
     try:
         from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
@@ -959,7 +987,21 @@ def write_o3_patients_csv(
             completed += 1
             try:
                 fixed_row, obs_values = future.result()
-            except Exception:
+            except Exception as exc:
+                if _is_auth_or_tls_error(exc):
+                    cancelled = True
+                    raise
+                err_msg = f"{type(exc).__name__}: {exc}"
+                failed_patients.append((p_uuid, err_msg))
+                logger.warning("Skipped O3 patient %s due to extraction error: %s", p_uuid, err_msg)
+                if log_callback and len(failed_patients) <= 10:
+                    log_callback(f"Warning: skipped O3 patient {p_uuid} due to extraction error: {err_msg}")
+                if progress_callback and total_patients > 0:
+                    progress_callback(
+                        completed,
+                        total_patients,
+                        f"Extracting O3 patient {completed}/{total_patients} ({len(buffered_rows)} eligible, {len(failed_patients)} errors)...",
+                    )
                 continue
             if fixed_row:
                 for column in obs_values:
@@ -969,6 +1011,8 @@ def write_o3_patients_csv(
                 buffered_rows.append((fixed_row, obs_values))
                 if ckpt:
                     ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
+            else:
+                filtered_out += 1
             if ckpt:
                 ckpt.mark_done(ns, ckpt_item_key)
                 done_now = ckpt.done_count(ns)
@@ -995,6 +1039,19 @@ def write_o3_patients_csv(
                 total=total_patients,
             )
 
+    if log_callback and total_patients > 0:
+        log_callback(
+            f"O3 extraction summary: {len(buffered_rows)} exported, "
+            f"{filtered_out} filtered (eligibility/required form), "
+            f"{len(failed_patients)} failed (from {total_patients} visit(s))."
+        )
+    if total_patients > 0 and len(buffered_rows) == 0 and failed_patients:
+        sample_uuid, sample_err = failed_patients[0]
+        raise RuntimeError(
+            f"All {len(failed_patients)} attempted OpenMRS 3 patient extraction(s) failed "
+            f"(first failure on {sample_uuid}: {sample_err})."
+        )
+
     import os
     import tempfile
 
@@ -1010,6 +1067,7 @@ def write_o3_patients_csv(
                 for column in all_obs_columns:
                     row.append(clean_csv_cell(obs_values.get(column, "")))
                 writer.writerow(row)
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, output_filename)
     except Exception:
         try:

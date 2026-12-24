@@ -181,4 +181,64 @@ describe('CM-13 Existing Forms 3-Option Policy', () => {
     expect(applyOnlyPayloads[0].policy).toBe('readonly_ui');
     expect(applyOnlyPayloads[0].selected_forms.map((f) => f.uuid).sort()).toEqual(['old-aph', 'old-mh']);
   });
+
+  it('CM-21 fetches read-only forms, shows LOCK_AFTER_HOURS notice, and unlocks selected forms', async () => {
+    const unlockPayloads = [];
+    globalThis.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/api/concepts/legacy-readonly-forms-fetch') && opts.method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            locked_forms: [
+              { name: 'Maternal History', uuid: 'old-mh', source: 'obs_templates', replacement: 'Maternal History form', found_in: ['formConditions.js', 'customControl.js'] },
+              { name: 'APH folloup sheet', uuid: 'old-aph', source: 'obs_templates', replacement: 'APH chart', found_in: ['formConditions.js'] },
+            ],
+            count: 2,
+            source: 'ssh',
+            sources_checked: ['formConditions.js', 'customControl.js'],
+            ssh_available: true,
+            lock_after_hours_forms: ['ANC Form'],
+            warnings: [],
+          }),
+        };
+      }
+      if (u.includes('/api/concepts/legacy-unlock-readonly-forms') && opts.method === 'POST') {
+        unlockPayloads.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ status: 'submitted', job_id: 'cm21_job_1' }) };
+      }
+      if (u.includes('/api/settings/connections')) return { ok: true, json: async () => [] };
+      if (u.includes('/api/jobs')) return { ok: true, json: async () => ({ jobs: [] }) };
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/concepts/legacy']}>
+        <Legacy21ToolsPage />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /CM-21/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Fetch Read-Only Forms/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Maternal History')).toBeInTheDocument();
+      expect(screen.getByText('APH folloup sheet')).toBeInTheDocument();
+      expect(screen.getByText(/LOCK_AFTER_HOURS/i)).toBeInTheDocument();
+      expect(screen.getByText(/ANC Form/i)).toBeInTheDocument();
+    });
+
+    const mhBox = screen.getByLabelText(/Maternal History/i);
+    fireEvent.click(mhBox);
+    expect(mhBox).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock 1 Form\(s\) & Deploy/i }));
+    await waitFor(() => {
+      expect(unlockPayloads.length).toBe(1);
+    });
+    expect(unlockPayloads[0].unlock_all).toBe(false);
+    expect(unlockPayloads[0].selected_forms).toEqual([
+      { name: 'Maternal History', uuid: 'old-mh', source: 'obs_templates' },
+    ]);
+  });
 });

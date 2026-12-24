@@ -178,6 +178,7 @@ def _persist_cursor_checkpoint(
             try:
                 with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
                     json.dump(payload, fh, indent=2)
+                os.chmod(tmp_name, 0o644)
                 os.replace(tmp_name, checkpoint_file)
             except Exception:
                 try:
@@ -372,19 +373,20 @@ def _healed_stage_payloads_for_legacy(fb_entry: Dict[str, Any]) -> List[Dict[str
     if not enrs:
         return orig_stages
     surviving_events = enrs[0].get("events") or []
-    by_key: Dict[Tuple[str, str], List[Dict[str, str]]] = {}
+    by_key: Dict[Tuple[str, str], List[List[Dict[str, str]]]] = {}
     for ev in surviving_events:
         st_id = str(ev.get("programStage") or "").strip()
         occ = str(ev.get("occurredAt") or "").strip()
         dvs = [dict(dv) for dv in (ev.get("dataValues") or []) if dv.get("dataElement")]
         if st_id and dvs:
-            by_key[(st_id, occ)] = dvs
+            by_key.setdefault((st_id, occ), []).append(dvs)
     healed: List[Dict[str, object]] = []
     for sp in orig_stages:
         key = (str(sp.get("programStage") or "").strip(), str(sp.get("eventDate") or "").strip())
-        dvs = by_key.get(key)
-        if not dvs:
+        queue = by_key.get(key)
+        if not queue:
             continue
+        dvs = queue.pop(0)
         sp_copy = dict(sp)
         sp_copy["dataValues"] = dvs
         healed.append(sp_copy)
@@ -519,17 +521,31 @@ def _submit_tracker_batch_with_self_healing(
                 failed_keys.discard(rk)
             return
 
-        # Partition error reports by entry
+        # Partition error reports by entry; never attach unmatched UIDs to healthy entries for stripping
         errors_by_tei: Dict[str, List[Dict[str, Any]]] = {}
+        unmatched_reports: List[Dict[str, Any]] = []
         for rep in error_reports:
             uid = str(rep.get("uid") or "").strip()
             target_entry = tei_by_uid.get(uid) or enr_to_entry.get(uid) or ev_to_entry.get(uid)
             if target_entry is not None:
                 errors_by_tei.setdefault(target_entry["tei_uid"], []).append(rep)
             else:
-                # If report doesn't carry a known UID, attach to all active entries
-                for entry in active:
-                    errors_by_tei.setdefault(entry["tei_uid"], []).append(rep)
+                unmatched_reports.append(rep)
+        if unmatched_reports:
+            for rep in unmatched_reports:
+                msg = str(rep.get("message") or rep.get("errorMessage") or rep.get("errorCode") or "").strip()
+                value_issues.append(
+                    ImportValueIssue(
+                        record_id="BATCH",
+                        program=active[0]["config"].name if active else "",
+                        stage_name="Tracker Batch",
+                        field_name=str(rep.get("uid") or "unknown"),
+                        target_uid=str(rep.get("uid") or ""),
+                        source_value="",
+                        reason=msg or "Unattributed DHIS2 Tracker validation error.",
+                    )
+                )
+            counts["unsynced_values"] += len(unmatched_reports)
 
         # In atomicMode=OBJECT, entries with ZERO errors already succeeded in DHIS2!
         if atomic_mode == "OBJECT":

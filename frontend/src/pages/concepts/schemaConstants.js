@@ -12,6 +12,7 @@ import {
   Code,
   Pill,
   Table2,
+  Unlock,
 } from 'lucide-react';
 
 export const TOOLS_3X = [
@@ -178,6 +179,14 @@ export const TOOLS_21 = [
     desc: 'Import Bahmni tabular forms (such as WHO Labour Care Guide / Partograph ZIPs or folders) with Allow Decimal auto-fix, All Observation Templates registration, app.json repeatable rows, and dashboard.json table view.',
     icon: Table2,
     endpoint: '/api/concepts/legacy-tabular-import',
+  },
+  {
+    id: 'cm21_unlock_readonly_forms',
+    code: 'CM-21',
+    name: 'Unlock Read-Only Forms',
+    desc: 'Fetch forms locked read-only by CM-13 Option A from formConditions.js & customControl.js and unlock selected forms so data entry and editing work again (with backups).',
+    icon: Unlock,
+    endpoint: '/api/concepts/legacy-unlock-readonly-forms',
   },
 ];
 

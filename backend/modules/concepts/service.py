@@ -12,6 +12,7 @@ Orchestrates asynchronous jobs and worker functions for:
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ import re
 import shutil
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.core.config import settings
 from backend.core.database import get_server_connection
@@ -3570,6 +3571,440 @@ def run_legacy21_apply_existing_forms_worker(
     ctx.update_progress(
         progress=100,
         message=f"Applied '{eff_policy}' to {len(matches)} selected existing form(s) (no concepts imported).",
+    )
+
+
+# ==============================================================================
+# Helpers & Worker: Unlock Read-Only Forms (CM-21: reverse of Option A)
+# ==============================================================================
+def _fetch_text_via_http(url: str, timeout: int = 8) -> Tuple[Optional[str], Optional[str]]:
+    """Read-only HTTP(S) GET for Bahmni config files (ignores self-signed certs)."""
+    import ssl
+    import urllib.error
+    import urllib.request
+
+    ssl_ctx = ssl._create_unverified_context()
+    try:
+        req = urllib.request.Request(url, method="GET", headers={"Accept": "*/*"})
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+            raw = resp.read()
+            return raw.decode("utf-8-sig", errors="replace"), None
+    except urllib.error.HTTPError as he:
+        if he.code == 404:
+            return None, None
+        return None, f"HTTP {he.code} fetching {url}"
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{url}: {exc}"
+
+
+def _derive_bahmni_config_http_urls(base_url: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    if not base_url:
+        return None, None
+    import urllib.parse
+
+    parsed = urllib.parse.urlparse(normalize_container_url(base_url))
+    if not parsed.netloc:
+        return None, None
+    scheme = parsed.scheme or "https"
+    root = f"{scheme}://{parsed.netloc}/bahmni_config/openmrs/apps"
+    return (
+        f"{root}/clinical/formConditions.js",
+        f"{root}/customDisplayControl/js/customControl.js",
+    )
+
+
+def _fetch_live_readonly_config_texts(
+    *,
+    server_type: Optional[str],
+    deployment_type: Optional[str],
+    base_url: Optional[str],
+    ssh_host: Optional[str],
+    ssh_port: Optional[int],
+    ssh_user: Optional[str],
+    ssh_password: Optional[str],
+    ssh_remote_dir: Optional[str],
+    docker_container: Optional[str],
+    allow_http_fallback: bool = True,
+) -> Dict[str, Any]:
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        DEFAULT_CLINICAL_DIR,
+        DEFAULT_DOCKER_DIR,
+        fetch_configs_via_ssh,
+        fetch_custom_display_control_via_ssh,
+        is_local_windows_docker,
+        normalize_deployment_type,
+        parse_ssh_target,
+        sanitize_remote_dir_for_mode,
+    )
+
+    saved_ssh = get_server_connection("bahmni_ssh")
+    conn = get_server_connection(server_type or "bahmni") or get_server_connection("bahmni")
+    eff_base_url = (base_url or "").strip() or (conn.get("base_url") if conn else "") or ""
+
+    deploy_mode = normalize_deployment_type(
+        deployment_type,
+        ssh_url=(ssh_host or (saved_ssh.get("base_url") if saved_ssh else "")),
+        remote_dir=ssh_remote_dir,
+    )
+    is_docker_mode = deploy_mode in ("docker", "windows_docker")
+    eff_default_dir = DEFAULT_DOCKER_DIR if is_docker_mode else DEFAULT_CLINICAL_DIR
+    default_ssh_user = "Administrator" if deploy_mode == "windows_docker" else "root"
+
+    eff_ssh_host, saved_port, saved_rdir = parse_ssh_target(
+        ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+        fallback_url=eff_base_url or None,
+        default_dir=eff_default_dir,
+    )
+    eff_ssh_port = int(ssh_port or saved_port or 22)
+    eff_ssh_remote_dir = sanitize_remote_dir_for_mode(
+        (ssh_remote_dir or "").strip() or saved_rdir or eff_default_dir,
+        deploy_mode,
+        default_dir=eff_default_dir,
+    )
+    eff_ssh_user = (ssh_user or "").strip() or (saved_ssh.get("username") if saved_ssh else "") or default_ssh_user
+    eff_ssh_password = ssh_password or (saved_ssh.get("secret") if saved_ssh else "") or ""
+    local_win = is_local_windows_docker(
+        eff_ssh_host,
+        deploy_mode,
+        ssh_url=ssh_host or (saved_ssh.get("base_url") if saved_ssh else ""),
+        remote_dir=eff_ssh_remote_dir,
+    )
+    ssh_available = bool(eff_ssh_host and (eff_ssh_password or local_win))
+
+    warnings: List[str] = []
+    fc_text: Optional[str] = None
+    cc_text: Optional[str] = None
+    source_used = "ssh"
+
+    if ssh_available:
+        try:
+            _, fc_text, fc_warns = fetch_configs_via_ssh(
+                host=eff_ssh_host,
+                username=eff_ssh_user,
+                password=eff_ssh_password,
+                port=eff_ssh_port,
+                remote_clinical_dir=eff_ssh_remote_dir,
+                deployment_type=deploy_mode,
+                docker_container=docker_container,
+            )
+            warnings.extend(fc_warns)
+            cdc_fetched, cdc_warns = fetch_custom_display_control_via_ssh(
+                host=eff_ssh_host,
+                username=eff_ssh_user,
+                password=eff_ssh_password,
+                relpaths=("js/customControl.js",),
+                port=eff_ssh_port,
+                remote_clinical_dir=eff_ssh_remote_dir,
+                deployment_type=deploy_mode,
+                docker_container=docker_container,
+            )
+            warnings.extend(cdc_warns)
+            cc_text = cdc_fetched.get("js/customControl.js")
+        except Exception as ssh_exc:  # noqa: BLE001
+            warnings.append(f"SSH fetch failed ({ssh_exc}).")
+            if not allow_http_fallback:
+                raise
+
+    if fc_text is None and cc_text is None and allow_http_fallback and eff_base_url:
+        fc_url, cc_url = _derive_bahmni_config_http_urls(eff_base_url)
+        if fc_url:
+            h_fc, e_fc = _fetch_text_via_http(fc_url)
+            if h_fc is None and fc_url.startswith("https://"):
+                h_fc, e_fc = _fetch_text_via_http("http://" + fc_url[len("https://"):])
+            if e_fc:
+                warnings.append(e_fc)
+            fc_text = h_fc
+        if cc_url:
+            h_cc, e_cc = _fetch_text_via_http(cc_url)
+            if h_cc is None and cc_url.startswith("https://"):
+                h_cc, e_cc = _fetch_text_via_http("http://" + cc_url[len("https://"):])
+            if e_cc:
+                warnings.append(e_cc)
+            cc_text = h_cc
+        if fc_text is not None or cc_text is not None:
+            source_used = "http"
+
+    if fc_text is None and cc_text is None:
+        if not ssh_available and not eff_base_url:
+            raise ValueError(
+                "Configure 'Bahmni Server (SSH)' or 'Bahmni' connection in Settings & Connections "
+                "before fetching read-only forms."
+            )
+        detail = "; ".join(warnings) or "Could not read formConditions.js or customControl.js from server."
+        raise ValueError(detail)
+
+    return {
+        "fc_text": fc_text,
+        "cc_text": cc_text,
+        "source": source_used,
+        "ssh_available": ssh_available,
+        "warnings": warnings,
+        "deploy_mode": deploy_mode,
+        "ssh_host": eff_ssh_host,
+        "ssh_port": eff_ssh_port,
+        "ssh_user": eff_ssh_user,
+        "ssh_password": eff_ssh_password,
+        "ssh_remote_dir": eff_ssh_remote_dir,
+        "base_url": eff_base_url,
+    }
+
+
+def fetch_readonly_forms_sync(
+    *,
+    server_type: Optional[str] = "bahmni",
+    deployment_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
+    ssh_remote_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read-only fetch listing all forms locked by CM-13 Option A on the target Bahmni server."""
+    from backend.modules.concepts import bahmni_existing_forms as bef
+
+    fetched = _fetch_live_readonly_config_texts(
+        server_type=server_type,
+        deployment_type=deployment_type,
+        base_url=base_url,
+        ssh_host=ssh_host,
+        ssh_port=ssh_port,
+        ssh_user=ssh_user,
+        ssh_password=ssh_password,
+        ssh_remote_dir=ssh_remote_dir,
+        docker_container=docker_container,
+        allow_http_fallback=True,
+    )
+    fc_text = fetched["fc_text"]
+    cc_text = fetched["cc_text"]
+    locked = bef.collect_readonly_forms_from_texts(fc_text, cc_text)
+    lock_after_hours = bef.detect_lock_after_hours_forms(cc_text)
+    sources_checked = [
+        name
+        for name, txt in (("formConditions.js", fc_text), ("customControl.js", cc_text))
+        if txt is not None
+    ]
+    return {
+        "locked_forms": locked,
+        "count": len(locked),
+        "source": fetched["source"],
+        "sources_checked": sources_checked,
+        "ssh_available": fetched["ssh_available"],
+        "lock_after_hours_forms": lock_after_hours,
+        "warnings": fetched["warnings"],
+    }
+
+
+def run_legacy21_unlock_readonly_forms_worker(
+    ctx: JobContext,
+    selected_forms: Optional[List[Dict[str, Any]]] = None,
+    unlock_all: bool = False,
+    server_type: Optional[str] = "bahmni",
+    deployment_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    output_dir: Optional[str] = None,
+    deploy_configs_ssh: bool = True,
+    ssh_host: Optional[str] = None,
+    ssh_port: Optional[int] = None,
+    ssh_user: Optional[str] = None,
+    ssh_password: Optional[str] = None,
+    ssh_remote_dir: Optional[str] = None,
+    docker_container: Optional[str] = None,
+):
+    """Remove selected (or all) CM-13 Option A read-only form locks from ``formConditions.js``
+    and ``customControl.js`` so those forms allow new data entry and editing again.
+
+    Preserves all remaining locked forms, all hospital rules, all IMNID skip logic, and all
+    custom display controls. Saves local and remote backups before deploying.
+    """
+    from backend.modules.concepts import bahmni_existing_forms as bef
+    from backend.modules.concepts.bahmni_ssh_deployer import (
+        deploy_configs_via_ssh,
+        deploy_custom_display_control_via_ssh,
+    )
+
+    if not unlock_all and not selected_forms:
+        raise ValueError("Fetch read-only forms and tick at least one form to unlock.")
+
+    job_dest_dir = settings.exports_dir / f"legacy21_unlock_readonly_{ctx.job_id}"
+    config_dir = job_dest_dir / "config"
+    backup_dir = config_dir / "backup"
+    merged_dir = config_dir / "merged"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    user_out_path = _resolve_user_output_dir(output_dir, ctx)
+
+    ctx.update_progress(progress=15, message="Fetching live formConditions.js & customControl.js...")
+    fetched = _fetch_live_readonly_config_texts(
+        server_type=server_type,
+        deployment_type=deployment_type,
+        base_url=base_url,
+        ssh_host=ssh_host,
+        ssh_port=ssh_port,
+        ssh_user=ssh_user,
+        ssh_password=ssh_password,
+        ssh_remote_dir=ssh_remote_dir,
+        docker_container=docker_container,
+        allow_http_fallback=not deploy_configs_ssh,
+    )
+    for fw in fetched["warnings"]:
+        ctx.log(f"WARNING (fetch): {fw}")
+
+    deploy_mode = fetched["deploy_mode"]
+    platform_label = (
+        "Windows Docker"
+        if deploy_mode == "windows_docker"
+        else ("Ubuntu Docker" if deploy_mode == "docker" else "CentOS Bare-Metal")
+    )
+    fc_text = fetched["fc_text"]
+    cc_text = fetched["cc_text"]
+    ctx.log(
+        f"Loaded live configs via {fetched['source'].upper()} [{platform_label}]: "
+        f"formConditions.js={'yes' if fc_text is not None else 'no'}, "
+        f"customControl.js={'yes' if cc_text is not None else 'no'}."
+    )
+
+    if deploy_configs_ssh and fetched["source"] != "ssh":
+        raise RuntimeError(
+            "Refusing to overwrite live hospital files without a direct SSH read. "
+            "Configure Bahmni Server (SSH) in Settings & Connections, or disable SSH deploy for preview ZIP."
+        )
+
+    fc_entries = bef.extract_readonly_forms_entries(fc_text)
+    cc_entries = bef.extract_readonly_forms_entries(cc_text)
+    all_locked = bef.collect_readonly_forms_from_texts(fc_text, cc_text)
+    if not all_locked:
+        raise ValueError("No IMNID read-only locked forms were found on this server.")
+
+    targets = all_locked if unlock_all else list(selected_forms or [])
+    fc_remaining, fc_removed = bef.remove_readonly_forms_entries(fc_entries, targets)
+    cc_remaining, cc_removed = bef.remove_readonly_forms_entries(cc_entries, targets)
+
+    if not fc_removed and not cc_removed:
+        raise ValueError("None of the selected forms matched currently locked entries on this server.")
+
+    ctx.update_progress(progress=45, message="Preparing unlocked clinical config files...")
+    merged_fc_p: Optional[str] = None
+    merged_cc_p: Optional[str] = None
+    if fc_removed and fc_text is not None:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        merged_dir.mkdir(parents=True, exist_ok=True)
+        (backup_dir / "formConditions.js").write_text(fc_text, encoding="utf-8")
+        new_fc_txt = bef.replace_readonly_forms_in_fc(fc_text, fc_remaining)
+        fc_out = merged_dir / "formConditions.js"
+        fc_out.write_text(new_fc_txt, encoding="utf-8")
+        merged_fc_p = str(fc_out)
+        ctx.log(
+            f"Prepared formConditions.js: unlocked {len(fc_removed)} form(s), "
+            f"{len(fc_remaining)} remain read-only."
+        )
+    if cc_removed and cc_text is not None:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        merged_dir.mkdir(parents=True, exist_ok=True)
+        (backup_dir / "customControl.js").write_text(cc_text, encoding="utf-8")
+        new_cc_txt = bef.replace_readonly_forms_in_custom_control_js(cc_text, cc_remaining)
+        cc_out = merged_dir / "customControl.js"
+        cc_out.write_text(new_cc_txt, encoding="utf-8")
+        merged_cc_p = str(cc_out)
+        ctx.log(
+            f"Prepared customControl.js: unlocked {len(cc_removed)} form(s), "
+            f"{len(cc_remaining)} remain read-only."
+        )
+
+    # Write CSV report of unlocked forms
+    report_csv = job_dest_dir / "unlocked_forms_report.csv"
+    with report_csv.open("w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["file", "source", "form_name", "form_uuid", "previous_replacement", "action"])
+        for row in fc_removed:
+            w.writerow(["formConditions.js", row["source"], row["name"], row["uuid"], row["replacement"], "UNLOCKED"])
+        for row in cc_removed:
+            w.writerow(["customControl.js", row["source"], row["name"], row["uuid"], row["replacement"], "UNLOCKED"])
+
+    # Deploy over SSH when requested (backs up remotely & validates JS syntax before overwrite)
+    if deploy_configs_ssh and fetched["ssh_available"]:
+        verify_url = fetched["base_url"] or None
+        if merged_fc_p:
+            ctx.update_progress(progress=72, message="Deploying unlocked formConditions.js via SSH...")
+            dep = deploy_configs_via_ssh(
+                host=fetched["ssh_host"],
+                username=fetched["ssh_user"],
+                password=fetched["ssh_password"],
+                merged_app_path=None,
+                merged_fc_path=merged_fc_p,
+                port=fetched["ssh_port"],
+                remote_clinical_dir=fetched["ssh_remote_dir"],
+                deployment_type=deploy_mode,
+                docker_container=docker_container,
+                verify_base_url=verify_url,
+            )
+            ctx.artifacts["ssh_deployment"] = dep
+            ctx.log(
+                f"Deployed unlocked formConditions.js [{platform_label}] to {dep['host']}:{dep['remote_clinical_dir']} "
+                f"| remote backup: {dep['remote_backup_dir']}"
+            )
+        if merged_cc_p:
+            ctx.update_progress(progress=86, message="Deploying unlocked customControl.js via SSH...")
+            cc_dep = deploy_custom_display_control_via_ssh(
+                host=fetched["ssh_host"],
+                username=fetched["ssh_user"],
+                password=fetched["ssh_password"],
+                files={"js/customControl.js": merged_cc_p},
+                port=fetched["ssh_port"],
+                remote_clinical_dir=fetched["ssh_remote_dir"],
+                deployment_type=deploy_mode,
+                docker_container=docker_container,
+                verify_base_url=verify_url,
+            )
+            ctx.artifacts["custom_control_ssh_deployment"] = cc_dep
+            if not ctx.artifacts.get("ssh_deployment"):
+                ctx.artifacts["ssh_deployment"] = cc_dep
+            ctx.log(
+                f"Deployed unlocked customControl.js [{platform_label}] to {cc_dep['host']}:{cc_dep['remote_custom_dir']} "
+                f"| remote backup: {cc_dep['remote_backup_dir']}"
+            )
+        ctx.log("Hard-refresh Bahmni Clinical Consultation (Ctrl+Shift+R) to confirm unlocked forms allow data entry & editing.")
+    else:
+        ctx.log("SSH auto-deploy disabled; unlocked files saved inside output ZIP for review/manual deployment.")
+
+    # Surface file lists for download cards & auto-save
+    merged_meta = [
+        {"name": f.name, "path": f"legacy21_unlock_readonly_{ctx.job_id}/config/merged/{f.name}"}
+        for f in sorted(merged_dir.glob("*")) if f.is_file()
+    ] if merged_dir.is_dir() else []
+    backup_meta = [
+        {"name": f.name, "path": f"legacy21_unlock_readonly_{ctx.job_id}/config/backup/{f.name}"}
+        for f in sorted(backup_dir.glob("*")) if f.is_file()
+    ] if backup_dir.is_dir() else []
+    if merged_meta:
+        ctx.artifacts["merged_config_files"] = merged_meta
+    if backup_meta:
+        ctx.artifacts["backup_config_files"] = backup_meta
+
+    zip_name = f"legacy21_unlock_readonly_{ctx.job_id}.zip"
+    zip_path = settings.exports_dir / zip_name
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(job_dest_dir.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(job_dest_dir))
+    output_files = [
+        {"name": zip_name, "rel": zip_name, "path": zip_name},
+        *[{"name": f["name"], "rel": f"config/merged/{f['name']}", "path": f["path"]} for f in merged_meta],
+        *[{"name": f["name"], "rel": f"config/backup/{f['name']}", "path": f["path"]} for f in backup_meta],
+    ]
+    if user_out_path:
+        try:
+            user_out_path.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(zip_path, user_out_path / zip_name)
+        except Exception as exc:  # noqa: BLE001
+            ctx.log(f"WARNING: Could not copy ZIP to {user_out_path}: {exc}")
+
+    unique_unlocked = {(r["name"].lower(), r["uuid"].lower()) for r in (fc_removed + cc_removed)}
+    ctx.artifacts["output_files"] = output_files
+    ctx.set_result_file(str(zip_path))
+    ctx.update_progress(
+        progress=100,
+        message=f"Unlocked {len(unique_unlocked)} read-only form(s) ({'deployed via SSH' if deploy_configs_ssh else 'preview ZIP generated'}).",
     )
 
 

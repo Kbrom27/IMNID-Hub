@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon, RotateCcw, Search } from 'lucide-react';
+import { Download, FileSpreadsheet, Wrench, Play, Upload, Server, XCircle, Terminal, CheckCircle2, Settings as SettingsIcon, RotateCcw, Search, Unlock } from 'lucide-react';
 import {
   PageHeader,
   Card,
@@ -57,6 +57,10 @@ const Legacy21ToolsPage = () => {
   const [simScanResult, setSimScanResult] = useState(null);
   const [simSelectedKeys, setSimSelectedKeys] = useState({});
   const [simSearchQuery, setSimSearchQuery] = useState('');
+  const [cm21Fetching, setCm21Fetching] = useState(false);
+  const [cm21FetchResult, setCm21FetchResult] = useState(null);
+  const [cm21SelectedKeys, setCm21SelectedKeys] = useState({});
+  const [cm21SearchQuery, setCm21SearchQuery] = useState('');
 
   const eventSourceRef = useRef(null);
   const autoSavedOutputJobsRef = useRef(new Set());
@@ -84,6 +88,7 @@ const Legacy21ToolsPage = () => {
               cm13_deployment_type: defaultPlatform,
               cm16_deployment_type: defaultPlatform,
               cm17_deployment_type: defaultPlatform,
+              cm21_deployment_type: defaultPlatform,
               ...(sshEntry.has_secret || sshEntry.local_windows_docker
                 ? {
                     cm16_source_mode: 'ssh',
@@ -173,6 +178,13 @@ const Legacy21ToolsPage = () => {
     cm17_deploy_configs_ssh: true,
     cm17_delay_ms: 200,
     cm17_batch_size: 100,
+    cm21_server_type: 'bahmni',
+    cm21_deployment_type: 'centos',
+    cm21_base_url: '',
+    cm21_docker_container: '',
+    cm21_ssh_remote_dir: '',
+    cm21_output_dir: '/data/exports/legacy-unlock-readonly',
+    cm21_deploy_configs_ssh: true,
   });
 
   const isDockerMode = (mode) => mode === 'docker' || mode === 'windows_docker';
@@ -206,6 +218,10 @@ const Legacy21ToolsPage = () => {
   const isCm17LocalWindowsDocker =
     savedSshConn?.host_os === 'windows' &&
     inputs.cm17_deployment_type === 'windows_docker' &&
+    isLocalHostTarget(savedSshConn?.base_url || '');
+  const isCm21LocalWindowsDocker =
+    savedSshConn?.host_os === 'windows' &&
+    inputs.cm21_deployment_type === 'windows_docker' &&
     isLocalHostTarget(savedSshConn?.base_url || '');
   const savedBahmniHostLabel = (() => {
     const raw = String(savedBahmniConn?.base_url || '').trim();
@@ -546,6 +562,8 @@ const Legacy21ToolsPage = () => {
         ? inputs.cm16_output_dir
         : selectedToolId === 'cm17_tabular_import'
         ? inputs.cm17_output_dir
+        : selectedToolId === 'cm21_unlock_readonly_forms'
+        ? inputs.cm21_output_dir
         : '';
     if (!String(activeOutDir || '').startsWith('[Local')) return;
 
@@ -725,6 +743,52 @@ const Legacy21ToolsPage = () => {
           : null,
       ssh_remote_dir: inputs.cm13_ssh_remote_dir?.trim() || null,
     });
+  };
+
+  const cm21FormKey = (item) => `${String(item.name || '').trim().toLowerCase()}|${String(item.uuid || '').trim().toLowerCase()}`;
+
+  const getSelectedCm21Forms = () => {
+    if (!cm21FetchResult?.locked_forms) return [];
+    return cm21FetchResult.locked_forms.filter((f) => Boolean(cm21SelectedKeys[cm21FormKey(f)]));
+  };
+
+  const handleFetchReadonlyForms = async () => {
+    setCm21Fetching(true);
+    try {
+      const res = await fetch('/api/concepts/legacy-readonly-forms-fetch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({
+          server_type: inputs.cm21_server_type || 'bahmni',
+          deployment_type: inputs.cm21_deployment_type || 'centos',
+          base_url: inputs.cm21_base_url?.trim() || null,
+          docker_container: isDockerMode(inputs.cm21_deployment_type)
+            ? inputs.cm21_docker_container?.trim() || null
+            : null,
+          ssh_remote_dir: inputs.cm21_ssh_remote_dir?.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data?.detail || 'Failed fetching read-only forms from server.', 'error');
+        return;
+      }
+      setCm21FetchResult(data);
+      setCm21SelectedKeys({});
+      setCm21SearchQuery('');
+      const cnt = data.count || 0;
+      const src = (data.source || 'server').toUpperCase();
+      showToast(
+        cnt > 0
+          ? `Found ${cnt} read-only locked form(s) via ${src}. Tick the form(s) you want to unlock.`
+          : `No IMNID read-only locked forms found via ${src}.`,
+        data.warnings?.length ? 'warning' : cnt > 0 ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast(`Failed fetching read-only forms: ${err.message}`, 'error');
+    } finally {
+      setCm21Fetching(false);
+    }
   };
 
   const handleRun = async () => {
@@ -907,6 +971,30 @@ const Legacy21ToolsPage = () => {
         ssh_remote_dir: inputs.cm17_ssh_remote_dir?.trim() || null,
         delay_ms: Number(inputs.cm17_delay_ms) || 200,
         batch_size: Number(inputs.cm17_batch_size) || 100,
+      });
+    } else if (selectedToolId === 'cm21_unlock_readonly_forms') {
+      const selected = getSelectedCm21Forms();
+      if (!selected.length) {
+        showToast('Fetch read-only forms and tick at least one form to unlock first.', 'warning');
+        return;
+      }
+      const totalLocked = cm21FetchResult?.locked_forms?.length || 0;
+      submitJob('/api/concepts/legacy-unlock-readonly-forms', {
+        selected_forms: selected.map((f) => ({
+          name: f.name,
+          uuid: f.uuid || '',
+          source: f.source || 'obs_templates',
+        })),
+        unlock_all: totalLocked > 0 && selected.length === totalLocked,
+        server_type: inputs.cm21_server_type || 'bahmni',
+        deployment_type: inputs.cm21_deployment_type || 'centos',
+        base_url: inputs.cm21_base_url?.trim() || null,
+        output_dir: inputs.cm21_output_dir || null,
+        deploy_configs_ssh: Boolean(inputs.cm21_deploy_configs_ssh),
+        docker_container: isDockerMode(inputs.cm21_deployment_type)
+          ? inputs.cm21_docker_container?.trim() || null
+          : null,
+        ssh_remote_dir: inputs.cm21_ssh_remote_dir?.trim() || null,
       });
     }
   };
@@ -2761,6 +2849,247 @@ const Legacy21ToolsPage = () => {
               </div>
             )}
 
+            {/* CM-21: Unlock Read-Only Forms */}
+            {selectedToolId === 'cm21_unlock_readonly_forms' && (
+              <div className="space-y-5">
+                <div className="flex flex-col gap-3 p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-850/80 border border-slate-200 dark:border-slate-800 border-l-[3px] border-l-teal-500 text-sm text-slate-800 dark:text-slate-200">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Unlock className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
+                      <span>
+                        Target Server:{' '}
+                        <strong>
+                          {isDockerMode(inputs.cm21_deployment_type)
+                            ? `Bahmni / OpenMRS 2.x (${platformLabel(inputs.cm21_deployment_type)})`
+                            : 'Bahmni 0.93 / OpenMRS 2.x (CentOS Bare-Metal)'}
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold">Platform:</span>
+                      <div className="flex flex-wrap rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-300 dark:border-slate-700">
+                        {[
+                          { value: 'centos', label: 'CentOS (Bare-Metal)' },
+                          { value: 'docker', label: 'Ubuntu (Docker)' },
+                          { value: 'windows_docker', label: 'Windows (Docker)' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => handleInputChange('cm21_deployment_type', opt.value)}
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                              inputs.cm21_deployment_type === opt.value
+                                ? 'bg-teal-600 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Fetches forms currently locked by CM-13 Option A inside <code>formConditions.js</code> and{' '}
+                    <code>customDisplayControl/js/customControl.js</code>. Tick the forms you want to unlock so clinicians
+                    can enter new data and edit saved records again. All other locked forms, hospital rules, and skip logic remain untouched.
+                  </p>
+                </div>
+
+                {/* Fetch & Checklist Panel */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                        Read-Only Forms on Server
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Read-only fetch — makes zero changes until you click Unlock.
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleFetchReadonlyForms}
+                      disabled={cm21Fetching || isRunning}
+                      icon={<Search className="w-3.5 h-3.5" />}
+                    >
+                      {cm21Fetching ? 'Fetching…' : 'Fetch Read-Only Forms'}
+                    </Button>
+                  </div>
+
+                  {cm21FetchResult && (
+                    <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-700/80">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                        <span>
+                          Loaded via <strong className="uppercase">{cm21FetchResult.source}</strong>
+                        </span>
+                        {(cm21FetchResult.sources_checked || []).map((srcName) => (
+                          <span
+                            key={srcName}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[10px]"
+                          >
+                            {srcName}
+                          </span>
+                        ))}
+                        {!cm21FetchResult.ssh_available && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800/60">
+                            SSH not configured — preview ZIP only
+                          </span>
+                        )}
+                      </div>
+
+                      {(cm21FetchResult.warnings || []).map((w, i) => (
+                        <div
+                          key={i}
+                          className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5"
+                        >
+                          {w}
+                        </div>
+                      ))}
+
+                      {Array.isArray(cm21FetchResult.lock_after_hours_forms) &&
+                        cm21FetchResult.lock_after_hours_forms.length > 0 && (
+                          <div className="text-[11px] text-sky-900 dark:text-sky-200 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60 rounded-lg px-2.5 py-2">
+                            <strong>Note:</strong> This server&apos;s <code>customControl.js</code> also contains custom hospital{' '}
+                            <code>LOCK_AFTER_HOURS</code> time-lock rules for:{' '}
+                            <strong>{cm21FetchResult.lock_after_hours_forms.join(', ')}</strong>. CM-21 never modifies those hospital rules automatically.
+                          </div>
+                        )}
+
+                      {(cm21FetchResult.locked_forms || []).length === 0 ? (
+                        <div className="text-xs text-slate-600 dark:text-slate-400 py-2">
+                          No forms are currently locked read-only by CM-13 Option A on this server.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <input
+                              type="text"
+                              value={cm21SearchQuery}
+                              onChange={(e) => setCm21SearchQuery(e.target.value)}
+                              placeholder="Filter locked forms by name…"
+                              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                            />
+                            <div className="flex items-center gap-2 text-[11px] shrink-0">
+                              <span className="font-semibold text-teal-700 dark:text-teal-300">
+                                {getSelectedCm21Forms().length} / {cm21FetchResult.locked_forms.length} selected
+                              </span>
+                              <span className="text-slate-300 dark:text-slate-700">|</span>
+                              <button
+                                type="button"
+                                className="text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                onClick={() => {
+                                  const next = {};
+                                  for (const f of cm21FetchResult.locked_forms || []) next[cm21FormKey(f)] = true;
+                                  setCm21SelectedKeys(next);
+                                }}
+                              >
+                                Select all
+                              </button>
+                              <span className="text-slate-300 dark:text-slate-700">|</span>
+                              <button
+                                type="button"
+                                className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                                onClick={() => setCm21SelectedKeys({})}
+                              >
+                                Clear all
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+                            {(cm21FetchResult.locked_forms || [])
+                              .filter((f) =>
+                                !cm21SearchQuery.trim()
+                                  ? true
+                                  : String(f.name || '').toLowerCase().includes(cm21SearchQuery.trim().toLowerCase())
+                              )
+                              .map((f) => {
+                                const k = cm21FormKey(f);
+                                return (
+                                  <label
+                                    key={k}
+                                    className="flex items-start gap-2.5 px-3 py-2 text-xs cursor-pointer hover:bg-teal-50/40 dark:hover:bg-teal-950/20"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(cm21SelectedKeys[k])}
+                                      onChange={(e) =>
+                                        setCm21SelectedKeys((prev) => ({ ...prev, [k]: e.target.checked }))
+                                      }
+                                      className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-semibold text-slate-900 dark:text-slate-100">{f.name}</span>
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                          {f.source === 'obs_templates' ? 'Obs Templates' : 'Form Builder'}
+                                        </span>
+                                        {(f.found_in || []).map((loc) => (
+                                          <span
+                                            key={loc}
+                                            className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800/60"
+                                          >
+                                            {loc}
+                                          </span>
+                                        ))}
+                                      </div>
+                                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        {f.replacement ? (
+                                          <>Previously replaced by <strong>{f.replacement}</strong></>
+                                        ) : (
+                                          'Read-only UI lock'
+                                        )}
+                                        {f.uuid ? <span className="ml-2 font-mono text-[10px] opacity-75">{f.uuid}</span> : null}
+                                      </div>
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Output Directory & SSH Deploy Controls */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <DirectoryPicker
+                    label="Output Folder (Backup & Unlocked Files ZIP)"
+                    value={inputs.cm21_output_dir}
+                    onChange={(val) => handleInputChange('cm21_output_dir', val)}
+                    placeholder="/data/exports/legacy-unlock-readonly"
+                  />
+                  <OptionCard
+                    id="cm21-deploy-ssh"
+                    title="Auto-deploy unlocked configs via SSH"
+                    description="Backs up formConditions.js & customControl.js remotely, deploys unlocked files, and flushes cache. Turn off to generate a preview ZIP only."
+                    checked={Boolean(inputs.cm21_deploy_configs_ssh)}
+                    onChange={(e) => handleInputChange('cm21_deploy_configs_ssh', e.target.checked)}
+                    footer={
+                      sshReady || isCm21LocalWindowsDocker ? (
+                        <span className="font-mono text-[10px]">
+                          Target:{' '}
+                          {(savedSshConn?.local_windows_docker || isCm21LocalWindowsDocker) && !savedSshConn?.has_secret
+                            ? `Local Windows Docker (${savedSshConn?.base_url || 'localhost'})`
+                            : `${savedSshConn?.username || 'root'} @ ${savedSshConn?.base_url}`}
+                        </span>
+                      ) : (
+                        <span>
+                          Configure <Link to="/settings" className="underline font-semibold text-teal-700 dark:text-teal-300">Bahmni Server (SSH) in Settings</Link> to auto-deploy.
+                        </span>
+                      )
+                    }
+                  />
+                </div>
+
+                {renderServerPathOverrides('cm21')}
+              </div>
+            )}
+
             <RunSummaryBar
               items={[
                 { label: 'Tool', value: currentTool.code || currentTool.name },
@@ -2781,6 +3110,12 @@ const Legacy21ToolsPage = () => {
                       { label: 'Source', value: inputs.cm16_source_mode.toUpperCase() },
                       { label: 'Platform', value: platformLabel(inputs.cm16_deployment_type) },
                     ]
+                  : selectedToolId === 'cm21_unlock_readonly_forms'
+                  ? [
+                      { label: 'Mode', value: inputs.cm21_deploy_configs_ssh ? 'Unlock & Deploy' : 'Preview ZIP', tone: inputs.cm21_deploy_configs_ssh ? 'warning' : 'accent' },
+                      { label: 'Platform', value: platformLabel(inputs.cm21_deployment_type) },
+                      { label: 'Selected', value: `${getSelectedCm21Forms().length} form(s)` },
+                    ]
                   : []),
               ]}
             />
@@ -2800,6 +3135,7 @@ const Legacy21ToolsPage = () => {
                 variant={
                   (inputs.cm13_apply && selectedToolId === 'cm13_legacy_import') ||
                   (inputs.cm17_apply && selectedToolId === 'cm17_tabular_import') ||
+                  (inputs.cm21_deploy_configs_ssh && selectedToolId === 'cm21_unlock_readonly_forms') ||
                   (selectedToolId === 'cm16_legacy_config_merge' &&
                     ((inputs.cm16_source_mode === 'ssh' && inputs.cm16_ssh_deploy) ||
                       (inputs.cm16_source_mode === 'live' && inputs.cm16_live_ssh_deploy && (sshReady || isCm16LocalWindowsDocker))))
@@ -2836,6 +3172,10 @@ const Legacy21ToolsPage = () => {
                     inputs.cm16_live_ssh_deploy &&
                     (sshReady || isCm16LocalWindowsDocker)
                   ? 'Fetch via HTTPS, Merge & Deploy'
+                  : selectedToolId === 'cm21_unlock_readonly_forms'
+                  ? inputs.cm21_deploy_configs_ssh
+                    ? `Unlock ${getSelectedCm21Forms().length} Form(s) & Deploy`
+                    : `Generate Unlocked Preview ZIP (${getSelectedCm21Forms().length})`
                   : `Execute ${currentTool.name}`}
               </Button>
             </div>
@@ -2863,7 +3203,7 @@ const Legacy21ToolsPage = () => {
           </div>
         )}
 
-        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import') &&
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import' || selectedToolId === 'cm21_unlock_readonly_forms') &&
           jobState?.artifacts?.ssh_deployment?.ok && (
           <Card className="border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20">
             <CardHeader className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -2910,7 +3250,7 @@ const Legacy21ToolsPage = () => {
           </Card>
         )}
 
-        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import') &&
+        {(selectedToolId === 'cm13_legacy_import' || selectedToolId === 'cm16_legacy_config_merge' || selectedToolId === 'cm17_tabular_import' || selectedToolId === 'cm21_unlock_readonly_forms') &&
           Array.isArray(jobState?.artifacts?.merged_config_files) &&
           jobState.artifacts.merged_config_files.length > 0 && (
             <Card className="border-teal-300 dark:border-teal-800">

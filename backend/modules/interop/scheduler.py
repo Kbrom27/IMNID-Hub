@@ -144,6 +144,8 @@ def _normalize_dhis2_target_label(raw: Any) -> str:
     low = str(raw or "online").strip().lower()
     if "offline" in low or "local" in low:
         return "offline"
+    if "moh" in low:
+        return "moh"
     return "online"
 
 

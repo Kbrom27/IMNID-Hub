@@ -1,12 +1,25 @@
 from __future__ import annotations
 
 import csv
+import logging
 import re
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+
+def _is_auth_or_tls_error(exc: BaseException) -> bool:
+    if isinstance(exc, requests.exceptions.SSLError):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in (401, 403)
+    return False
 
 try:
     from clients.openmrs_client import ApiClient
@@ -350,7 +363,7 @@ def flatten_obs(
         inherited_encounter: Optional[Dict],
         template_label: str = "",
     ) -> None:
-        if not isinstance(obs, dict):
+        if not isinstance(obs, dict) or obs.get("voided"):
             return
         encounter = obs.get("encounter")
         if not isinstance(encounter, dict) or not encounter:
@@ -359,8 +372,18 @@ def flatten_obs(
         current_template_label = template_label
         group_members = obs.get("groupMembers")
         has_group_members = isinstance(group_members, list) and bool(group_members)
-        if not current_template_label and has_group_members:
-            current_template_label = extract_obs_concept(obs)
+        if has_group_members:
+            grp_concept = extract_obs_concept(obs)
+            if not current_template_label:
+                current_template_label = grp_concept
+            elif grp_concept:
+                # Allow an inner Delivery Summary / NICU Admission obsGroup to override a generic outer wrapper
+                try:
+                    from backend.modules.hmis.eligibility import is_delivery_summary_label, is_nicu_admission_label
+                    if is_delivery_summary_label(grp_concept) or is_nicu_admission_label(grp_concept):
+                        current_template_label = grp_concept
+                except ImportError:
+                    pass
 
         concept = extract_obs_concept(obs)
         value = extract_obs_value(obs)
@@ -716,7 +739,13 @@ def build_patient_row(
 
     obs_list = api.get_patient_obs(patient_uuid)
     encounters = api.get_patient_encounters(patient_uuid)
-    direct_orders = api.get_patient_orders(patient_uuid)
+    try:
+        direct_orders = api.get_patient_orders(patient_uuid) or []
+    except Exception as exc:
+        if _is_auth_or_tls_error(exc):
+            raise
+        logger.warning("Skipping direct orders for Bahmni patient %s: %s", patient_uuid, exc)
+        direct_orders = []
 
     effective_windows: List[Tuple[str, str]] = []
     if visit_windows:
@@ -784,12 +813,9 @@ def build_patient_row(
 
     combined_obs_entries = encounter_obs_entries + standalone_obs_entries
     if require_form_completion and program_value in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
-        try:
-            from backend.modules.hmis.eligibility import has_required_form_obs
-            if not has_required_form_obs(combined_obs_entries, program_value):
-                return [], {}
-        except ImportError:
-            pass
+        from backend.modules.hmis.eligibility import has_required_form_obs
+        if not has_required_form_obs(combined_obs_entries, program_value):
+            return [], {}
     diagnoses = extract_diagnoses(combined_obs_entries)
     orders, medications, lab_results = collect_orders_and_medications(direct_orders, encounters)
 
@@ -986,10 +1012,13 @@ def write_patients_csv(
     fetch_concurrency: int = 12,
     cancel_event=None,
     progress_callback=None,
+    log_callback=None,
 ) -> int:
     all_obs_columns: List[str] = []
     seen_obs_columns = set()
     buffered_rows: List[Tuple[List[str], Dict[str, str]]] = []
+    filtered_out = 0
+    failed_patients: List[Tuple[str, str]] = []
 
     try:
         from backend.core.jobs.resume import get_active_checkpoint, make_stream_key
@@ -1052,10 +1081,18 @@ def write_patients_csv(
             processed_now += 1
             try:
                 fixed_row, obs_values = future.result()
-            except Exception:
+            except Exception as exc:
+                if _is_auth_or_tls_error(exc):
+                    cancelled = True
+                    raise
+                err_msg = f"{type(exc).__name__}: {exc}"
+                failed_patients.append((p_uuid, err_msg))
+                logger.warning("Skipped Bahmni patient %s due to extraction error: %s", p_uuid, err_msg)
+                if log_callback and len(failed_patients) <= 10:
+                    log_callback(f"Warning: skipped Bahmni patient {p_uuid} due to extraction error: {err_msg}")
                 # Do not abort an entire hospital extraction if one patient fails
                 if progress_callback and (processed_now % 5 == 0 or processed_now >= total_patients):
-                    progress_callback(processed_now, max(total_patients, 1), f"Extracted {processed_now}/{total_patients} patient(s)...")
+                    progress_callback(processed_now, max(total_patients, 1), f"Extracted {processed_now}/{total_patients} patient(s) ({len(failed_patients)} errors)...")
                 continue
             if fixed_row:
                 for column in obs_values:
@@ -1065,6 +1102,8 @@ def write_patients_csv(
                 buffered_rows.append((fixed_row, obs_values))
                 if ckpt:
                     ckpt.append_records(ns, [{"fixed_row": fixed_row, "obs_values": obs_values}])
+            else:
+                filtered_out += 1
             if progress_callback and (processed_now % 5 == 0 or processed_now >= total_patients):
                 progress_callback(processed_now, max(total_patients, 1), f"Extracted {processed_now}/{total_patients} patient(s)...")
             if ckpt:
@@ -1087,6 +1126,19 @@ def write_patients_csv(
                 total=len(patients),
             )
 
+    if log_callback and total_patients > 0:
+        log_callback(
+            f"Bahmni extraction summary: {len(buffered_rows)} exported, "
+            f"{filtered_out} filtered (eligibility/required form), "
+            f"{len(failed_patients)} failed (from {total_patients} visit(s))."
+        )
+    if total_patients > 0 and len(buffered_rows) == 0 and failed_patients:
+        sample_uuid, sample_err = failed_patients[0]
+        raise RuntimeError(
+            f"All {len(failed_patients)} attempted Bahmni patient extraction(s) failed "
+            f"(first failure on {sample_uuid}: {sample_err})."
+        )
+
     import os
     import tempfile
 
@@ -1106,6 +1158,7 @@ def write_patients_csv(
                     else:
                         row.append(clean_csv_cell(raw_v))
                 writer.writerow(row)
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, output_filename)
     except Exception:
         try:

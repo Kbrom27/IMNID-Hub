@@ -1260,6 +1260,168 @@ def merge_readonly_forms_into_custom_control_js(
 
 
 # ---------------------------------------------------------------------------
+# Unlock / Restore Read-Only Forms (CM-21: reverse of Option A 'readonly_ui')
+# ---------------------------------------------------------------------------
+_LOCK_AFTER_HOURS_RE = re.compile(r"var\s+LOCK_AFTER_HOURS\s*=\s*\{([^}]*)\}", re.S)
+_LOCK_AFTER_HOURS_KEY_RE = re.compile(r"""['"]([^'"]+)['"]\s*:""")
+
+
+def detect_lock_after_hours_forms(cc_text: Optional[str]) -> List[str]:
+    """Read-only detector for custom hospital ``LOCK_AFTER_HOURS`` rules in ``customControl.js``.
+
+    Never mutates those hospital rules — returns form names solely for informational notice.
+    """
+    m = _LOCK_AFTER_HOURS_RE.search(cc_text or "")
+    if not m:
+        return []
+    out: List[str] = []
+    seen: Set[str] = set()
+    for km in _LOCK_AFTER_HOURS_KEY_RE.finditer(m.group(1)):
+        nm = km.group(1).strip()
+        k = _norm(nm)
+        if nm and k not in seen:
+            seen.add(k)
+            out.append(nm)
+    return out
+
+
+def collect_readonly_forms_from_texts(
+    fc_text: Optional[str],
+    cc_text: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Union locked IMNID read-only forms across ``formConditions.js`` and ``customControl.js``.
+
+    Records ``found_in`` so operators can verify which live files enforce each lock.
+    """
+    fc_entries = extract_readonly_forms_entries(fc_text)
+    cc_entries = extract_readonly_forms_entries(cc_text)
+    by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    order: List[Tuple[str, str]] = []
+
+    def _add(entry: Dict[str, str], origin: str) -> None:
+        name = str(entry.get("name") or "").strip()
+        uid = str(entry.get("uuid") or "").strip()
+        if not name:
+            return
+        key = (_norm(name), uid.lower())
+        if key not in by_key:
+            order.append(key)
+            by_key[key] = {
+                "name": name,
+                "uuid": uid,
+                "source": str(entry.get("source") or "obs_templates").strip(),
+                "replacement": str(entry.get("replacement") or "").strip(),
+                "found_in": [origin],
+            }
+        else:
+            rec = by_key[key]
+            if origin not in rec["found_in"]:
+                rec["found_in"].append(origin)
+            if not rec["replacement"] and entry.get("replacement"):
+                rec["replacement"] = str(entry["replacement"]).strip()
+
+    for e in fc_entries:
+        _add(e, "formConditions.js")
+    for e in cc_entries:
+        _add(e, "customControl.js")
+
+    out = [by_key[k] for k in order]
+    out.sort(key=lambda x: (x["source"], _norm(x["name"]), x["uuid"].lower()))
+    return out
+
+
+def remove_readonly_forms_entries(
+    existing_entries: Sequence[Dict[str, str]],
+    to_unlock: Sequence[Dict[str, Any]],
+) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+    """Remove user-selected forms from an ``IMNID_LOCKED_FORMS`` list.
+
+    Returns ``(remaining, removed)``. Matches by exact ``(norm(name), uuid)`` first,
+    then by exact UUID (when both sides have one), or by exact ``norm(name)`` when the
+    unlock request omits a UUID. Never removes unrelated forms.
+    """
+    unlock_pairs: Set[Tuple[str, str]] = set()
+    unlock_uuids: Set[str] = set()
+    unlock_names_no_uuid: Set[str] = set()
+    for item in (to_unlock or []):
+        if not isinstance(item, dict):
+            continue
+        nm = _norm(item.get("name") or item.get("existing_name") or "")
+        uid = str(item.get("uuid") or item.get("existing_uuid") or "").strip().lower()
+        if nm and uid:
+            unlock_pairs.add((nm, uid))
+            unlock_uuids.add(uid)
+        elif uid:
+            unlock_uuids.add(uid)
+        elif nm:
+            unlock_names_no_uuid.add(nm)
+
+    remaining: List[Dict[str, str]] = []
+    removed: List[Dict[str, str]] = []
+    for entry in (existing_entries or []):
+        enm = _norm(entry.get("name") or "")
+        euid = str(entry.get("uuid") or "").strip().lower()
+        matched = False
+        if (enm, euid) in unlock_pairs:
+            matched = True
+        elif euid and euid in unlock_uuids:
+            matched = True
+        elif enm and enm in unlock_names_no_uuid:
+            matched = True
+        if matched:
+            removed.append({
+                "name": str(entry.get("name") or "").strip(),
+                "uuid": str(entry.get("uuid") or "").strip(),
+                "source": str(entry.get("source") or "obs_templates").strip(),
+                "replacement": str(entry.get("replacement") or "").strip(),
+            })
+        else:
+            remaining.append({
+                "name": str(entry.get("name") or "").strip(),
+                "uuid": str(entry.get("uuid") or "").strip(),
+                "source": str(entry.get("source") or "obs_templates").strip(),
+                "replacement": str(entry.get("replacement") or "").strip(),
+            })
+    return remaining, removed
+
+
+def replace_readonly_forms_in_fc(
+    fc_text: Optional[str],
+    remaining_entries: Sequence[Dict[str, str]],
+) -> str:
+    """Replace the ``IMNID_READONLY_FORMS`` block in ``formConditions.js`` with ``remaining_entries``.
+
+    When ``remaining_entries`` is empty, cleanly removes the block while keeping all hospital
+    and IMNID skip-logic rules intact (emitting an empty rules stub if the file would be 0 bytes).
+    """
+    base = strip_readonly_forms_block(fc_text)
+    if not remaining_entries:
+        if not base.strip():
+            return "Bahmni.ConceptSet.FormConditions.rules = {};\n"
+        return base + "\n"
+    updated, _ = merge_readonly_forms_into_fc(base, remaining_entries)
+    return updated
+
+
+def replace_readonly_forms_in_custom_control_js(
+    cc_text: Optional[str],
+    remaining_entries: Sequence[Dict[str, str]],
+) -> str:
+    """Replace the ``IMNID_READONLY_FORMS`` block in ``customControl.js`` with ``remaining_entries``.
+
+    When ``remaining_entries`` is empty, cleanly removes the block while keeping all hospital
+    custom display controls intact (emitting a non-empty JS comment if the file would be 0 bytes).
+    """
+    base = strip_readonly_forms_block(cc_text)
+    if not remaining_entries:
+        if not base.strip():
+            return "// IMNID read-only forms removed (no locked forms remain).\n"
+        return base + "\n"
+    updated, _ = merge_readonly_forms_into_custom_control_js(base, remaining_entries)
+    return updated
+
+
+# ---------------------------------------------------------------------------
 # Option B ('archive_dashboard'): Dashboard sections + safe archive & backup
 # ---------------------------------------------------------------------------
 def _safe_section_key(prefix: str, name: str, uid: str) -> str:

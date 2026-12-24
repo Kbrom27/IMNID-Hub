@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import csv
+import logging
 import re
 from collections import OrderedDict
 from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from backend.modules.interop.core.context import PipelineContext
@@ -210,6 +213,7 @@ def transform_rows(
     output_path: Path,
     progress_callback=None,
     pipeline_ctx: Optional["PipelineContext"] = None,
+    log_callback=None,
 ) -> tuple[int, Dict[str, int], Dict[str, List[str]]]:
     try:
         from config import normalize_program_value
@@ -322,13 +326,10 @@ def transform_rows(
                     counts["skipped"] += 1
                     continue
                 if program_value in (MATERNAL_PROGRAM, NEONATAL_PROGRAM):
-                    try:
-                        from backend.modules.hmis.eligibility import has_required_form_in_row
-                        if not has_required_form_in_row(row, program_value):
-                            counts["skipped"] += 1
-                            continue
-                    except ImportError:
-                        pass
+                    from backend.modules.hmis.eligibility import has_required_form_in_row
+                    if not has_required_form_in_row(row, program_value):
+                        counts["skipped"] += 1
+                        continue
                 if program_value not in resolved_fields:
                     counts["skipped"] += 1
                     continue
@@ -387,11 +388,12 @@ def transform_rows(
                             break
 
                     if not raw_value and _term_by_de:
-                        # Fallback: match DHIS2 UID or target field name via standard terminology binding
+                        # Fallback: match DHIS2 UID or exact normalized field name via standard terminology binding
+                        th_low = target_header.lower()
+                        th_field_low = target_header.split(" :: ", 1)[-1].strip().lower()
                         for de_uid, (bound_val, binding_obj) in _term_by_de.items():
-                            th_low = target_header.lower()
-                            fname_low = str(binding_obj.get("dhis2_field_name") or "").lower()
-                            if de_uid.lower() in th_low or (fname_low and fname_low in th_low):
+                            fname_low = str(binding_obj.get("dhis2_field_name") or "").strip().lower()
+                            if de_uid.lower() in th_low or (fname_low and fname_low == th_field_low):
                                 vmap = binding_obj.get("value_map") or {}
                                 raw_value = str(vmap.get(bound_val, bound_val))
                                 break
@@ -424,8 +426,11 @@ def transform_rows(
                 counts[program_value] += 1
             except Exception as exc:
                 counts["skipped"] += 1
-                if pipeline_ctx is not None and getattr(pipeline_ctx, "log_callback", None):
-                    pipeline_ctx.log_callback(f"Warning: skipped malformed row #{row_idx} during transform: {exc}")
+                msg = f"Warning: skipped malformed row #{row_idx} during transform: {exc}"
+                logger.warning(msg)
+                cb = log_callback or (getattr(pipeline_ctx, "log_callback", None) if pipeline_ctx is not None else None)
+                if cb:
+                    cb(msg)
             if progress_callback and (row_idx == total_input_rows or row_idx == 1 or row_idx % 25 == 0):
                 progress_callback(
                     row_idx,
@@ -452,6 +457,7 @@ def transform_rows(
             )
             writer.writeheader()
             writer.writerows(rows_to_write)
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, output_path)
     except Exception:
         try:
