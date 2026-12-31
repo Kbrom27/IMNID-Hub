@@ -188,6 +188,12 @@ const Settings = () => {
       if (data && data.status === 'tls_error') {
         setShowTlsAdvanced(prev => ({ ...prev, [conn.system]: true }));
       }
+      if (data && data.ok && isOperator && dirtySystems.has(conn.system)) {
+        await saveConnection(conn, {
+          preserveTestResult: true,
+          successMessage: 'Connection verified & saved to vault',
+        });
+      }
     } catch (e) {
       setTestResults(prev => ({
         ...prev,
@@ -198,7 +204,8 @@ const Settings = () => {
     }
   };
 
-  const saveConnection = async (conn) => {
+  const saveConnection = async (conn, opts = {}) => {
+    const { preserveTestResult = false, successMessage = 'Saved & Encrypted' } = opts;
     setSaving(prev => ({ ...prev, [conn.system]: true }));
     setFeedback(prev => ({ ...prev, [conn.system]: null }));
     try {
@@ -219,8 +226,10 @@ const Settings = () => {
         body: JSON.stringify(payload)
       });
       if (res.ok) {
-        setFeedback(prev => ({ ...prev, [conn.system]: { success: true, message: 'Saved & Encrypted' } }));
-        setTestResults(prev => ({ ...prev, [conn.system]: null }));
+        setFeedback(prev => ({ ...prev, [conn.system]: { success: true, message: successMessage } }));
+        if (!preserveTestResult) {
+          setTestResults(prev => ({ ...prev, [conn.system]: null }));
+        }
         setChangingSecret(prev => ({ ...prev, [conn.system]: false }));
         setDirtySystems(prev => {
           const next = new Set(prev);
@@ -743,7 +752,11 @@ const Settings = () => {
                   className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-teal-700 dark:text-teal-300 bg-teal-50/90 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200/90 dark:border-teal-800/80 rounded-xl transition disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
-                  <span>{isTesting ? 'Testing...' : 'Test Connection'}</span>
+                  <span>
+                    {isTesting
+                      ? (isOperator && isDirty ? 'Testing & Saving...' : 'Testing...')
+                      : (isOperator && isDirty ? 'Test & Save' : 'Test Connection')}
+                  </span>
                 </button>
 
                 {isOperator && (

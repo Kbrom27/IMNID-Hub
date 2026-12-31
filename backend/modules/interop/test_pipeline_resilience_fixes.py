@@ -302,3 +302,44 @@ def test_transform_rows_logs_malformed_row_via_callback(tmp_path: Path):
     assert written == 0
     assert counts["skipped"] == 1
     assert any("bad row" in msg for msg in logs)
+
+
+def test_strip_dhis2_web_login_suffix_in_connections_and_client():
+    from backend.core.connections import _normalize_dhis2_info_url, strip_dhis2_web_suffix
+    from backend.modules.interop.clients.dhis2_client import normalize_dhis2_base_url
+
+    assert strip_dhis2_web_suffix("https://imnid.mohdigitalhealth.gov.et/dhis-web-login/") == "https://imnid.mohdigitalhealth.gov.et"
+    assert strip_dhis2_web_suffix("https://example.org/dhis/dhis-web-dashboard/index.html") == "https://example.org/dhis"
+    assert strip_dhis2_web_suffix("https://example.org/dhis") == "https://example.org/dhis"
+    assert _normalize_dhis2_info_url("https://imnid.mohdigitalhealth.gov.et/dhis-web-login/") == "https://imnid.mohdigitalhealth.gov.et/api/system/info"
+    assert normalize_dhis2_base_url("https://imnid.mohdigitalhealth.gov.et/dhis-web-login/") == "https://imnid.mohdigitalhealth.gov.et/api"
+    assert normalize_dhis2_base_url("https://example.org/dhis/dhis-web-login") == "https://example.org/dhis/api"
+    assert normalize_dhis2_base_url("https://example.org/dhis/api") == "https://example.org/dhis/api"
+
+
+def test_scheduler_defaults_system_mapping_and_records_dispatch_error(tmp_path: Path, monkeypatch):
+    from datetime import datetime, timezone
+    from backend.core import config as cfg_mod
+    from backend.core import database as db_mod
+    from backend.modules.interop import scheduler as sched_mod
+
+    monkeypatch.setattr(cfg_mod.settings, "DATA_DIR", str(tmp_path))
+    db_mod.init_db()
+    sched = sched_mod.create_schedule(
+        name="Test Bahmni Sched",
+        system="bahmni",
+        facility_name="Debre Birhan Referral Hospital",
+        facility_code="DBR",
+        visit_type_names=["OBS"],
+        cron_expr="* * * * *",
+    )
+    assert sched["mapping_mode"] == "system"
+
+    runner = sched_mod.InteropScheduler(poll_seconds=30)
+    with patch.object(sched_mod, "trigger_schedule_now", side_effect=RuntimeError("bad target")):
+        runner.tick(now=datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc))
+
+    refreshed = sched_mod.get_schedule(sched["id"])
+    assert refreshed is not None
+    assert refreshed["last_status"] == "failed"
+    assert refreshed["last_run_at"]

@@ -120,9 +120,14 @@ def save_connection_settings(system: str, update: ConnectionUpdate, user: Dict[s
         existing = get_server_connection(system)
         secret_val = existing.get("secret", "") if existing else ""
 
+    clean_base_url = update.base_url
+    if system.lower().startswith("dhis2") and clean_base_url:
+        from backend.core.connections import strip_dhis2_web_suffix
+        clean_base_url = strip_dhis2_web_suffix(clean_base_url)
+
     update_server_connection(
         system=system,
-        base_url=update.base_url,
+        base_url=clean_base_url,
         username=update.username,
         secret=secret_val,
         name=update.name,
@@ -136,9 +141,9 @@ def save_connection_settings(system: str, update: ConnectionUpdate, user: Dict[s
         action="connection_updated",
         target=system,
         status="success",
-        details=f"url={update.base_url}, username={update.username or ''}, tls_verify={update.tls_verify}",
+        details=f"url={clean_base_url}, username={update.username or ''}, tls_verify={update.tls_verify}",
     )
-    return {"ok": True, "message": f"Saved connection settings for {system}"}
+    return {"ok": True, "base_url": clean_base_url, "message": f"Saved connection settings for {system}"}
 
 
 @router.get("/audit-logs")

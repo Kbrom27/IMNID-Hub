@@ -218,7 +218,7 @@ class ScheduleCreateRequest(BaseModel):
     dhis2_target: str = "online"
     cron_expr: str = "0 2 * * *"
     lookback_days: int = Field(default=1, ge=0, le=365)
-    mapping_mode: str = "upload"
+    mapping_mode: str = "system"
     dry_run: bool = False
     use_tracker_api: bool = True
     batch_size: int = Field(default=50, ge=1, le=200)

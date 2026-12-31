@@ -254,7 +254,7 @@ def create_schedule(
     extraction_mode: str = "auto",
     dhis2_target: str = "online",
     lookback_days: int = 1,
-    mapping_mode: str = "upload",
+    mapping_mode: str = "system",
     dry_run: bool = False,
     use_tracker_api: bool = True,
     batch_size: int = 50,
@@ -631,6 +631,17 @@ class InteropScheduler:
                         logger.info("Dispatched scheduled sync '%s' -> job %s", sched["name"], res["job_id"])
                 except Exception as exc:
                     logger.error("Scheduled sync '%s' failed to dispatch: %s", sched["name"], exc)
+                    try:
+                        now_iso = get_local_now().isoformat()
+                        conn = get_db_connection()
+                        conn.execute(
+                            "UPDATE interop_schedules SET last_run_at = ?, last_status = ?, updated_at = ? WHERE id = ?",
+                            (now_iso, "failed", now_iso, sid),
+                        )
+                        conn.commit()
+                        conn.close()
+                    except Exception as db_exc:
+                        logger.debug("Could not persist failed dispatch status for %s: %s", sid, db_exc)
         return dispatched
 
     def _loop(self) -> None:

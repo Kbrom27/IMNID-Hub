@@ -87,6 +87,8 @@ def normalize_dhis2_base_url(raw: str) -> str:
         raise ValueError("DHIS2 URL is required.")
     if not value.startswith(("http://", "https://")):
         value = f"http://{value}"
+    # Strip pasted DHIS2 web UI paths (e.g. /dhis-web-login/) while preserving valid context paths (e.g. /dhis)
+    value = re.sub(r"/dhis-web-[a-z0-9-]+(?:/.*)?$", "", value, flags=re.IGNORECASE).rstrip("/")
     lower = value.lower()
     if lower.endswith("/api"):
         return value
@@ -97,12 +99,14 @@ def normalize_dhis2_base_url(raw: str) -> str:
 
 def today_date() -> str:
     import os
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     tz_name = os.environ.get("APP_TIMEZONE") or os.environ.get("TZ") or "Africa/Addis_Ababa"
     try:
         from zoneinfo import ZoneInfo
         return datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
     except Exception:
+        if tz_name == "Africa/Addis_Ababa":
+            return datetime.now(timezone(timedelta(hours=3))).strftime("%Y-%m-%d")
         return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 

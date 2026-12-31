@@ -96,8 +96,20 @@ def normalize_container_url(url: str) -> str:
 
     return url
 
+_DHIS2_WEB_SUFFIX_RE = re.compile(r"/dhis-web-[a-z0-9-]+(?:/.*)?$", re.IGNORECASE)
+
+
+def strip_dhis2_web_suffix(url: str) -> str:
+    """Strip DHIS2 web UI suffixes such as ``/dhis-web-login/`` while keeping context paths like ``/dhis``."""
+    clean = str(url or "").strip().rstrip("/")
+    if not clean:
+        return clean
+    stripped = _DHIS2_WEB_SUFFIX_RE.sub("", clean).rstrip("/")
+    return stripped or clean
+
+
 def _normalize_dhis2_info_url(norm_base: str) -> str:
-    clean = norm_base.rstrip("/")
+    clean = strip_dhis2_web_suffix(norm_base)
     if clean.lower().endswith("/api"):
         return f"{clean}/system/info"
     return f"{clean}/api/system/info"
